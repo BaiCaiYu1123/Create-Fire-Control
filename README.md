@@ -187,6 +187,11 @@ Create: Fire Control 为 Create、Sable 与 Create Aeronautics 生态提供一�
 
 除虎式 I 发动机音效外，仓库内第三方内容均以 MIT 提供；该例外不会因为与火控代码打包在同一 JAR 或资源命名空间中而改变。虎式 I 发动机音效另有独立来源说明，不属于上述许可范围，详见 [音效 NOTICE](src/main/resources/assets/create_fire_control/sounds/engine/tiger_i/NOTICE.md)。
 
+## 贡献者
+
+- **BaiCaiYu** — 项目作者与维护者
+- **ChatGPT** — 代码、文档与调试协助
+
 ## 致谢
 
 - [CopyPoly](third_party/copypoly) — caca（MIT）

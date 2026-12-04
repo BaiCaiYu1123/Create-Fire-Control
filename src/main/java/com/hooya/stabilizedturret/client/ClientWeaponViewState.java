@@ -1,5 +1,7 @@
 package com.hooya.stabilizedturret.client;
 
+import com.hooya.stabilizedturret.content.controller.MianbaoRackScale;
+
 import com.hooya.stabilizedturret.StabilizedTurret;
 import com.hooya.stabilizedturret.network.WeaponViewPayload;
 import com.mojang.blaze3d.systems.RenderSystem;
@@ -62,6 +64,7 @@ public final class ClientWeaponViewState {
                     : mc.gameRenderer.getMainCamera().getYRot();
             pitch = 15.0F;
         }
+        MianbaoRackScale.apply(visual, payload.scale());
         if (MOTION.accept(payload.serverTick(), payload.position(), payload.velocity(), clientTime(
                 mc.getTimer().getGameTimeDeltaPartialTick(true)))) receivedTick = clientTick;
     }
@@ -121,6 +124,7 @@ public final class ClientWeaponViewState {
     }
 
     public static boolean observes(java.util.UUID id) { return isActive() && visual.getUUID().equals(id); }
+    static boolean isObservedModel(Entity model) { return visual == model && isActive(); }
 
     @SubscribeEvent public static void tick(ClientTickEvent.Post event) {
         Minecraft mc = Minecraft.getInstance();
@@ -141,30 +145,39 @@ public final class ClientWeaponViewState {
     private static void prepareModel(Vec3 world) {
         Vec3 velocity = weaponVelocity();
         visual.setPos(world); visual.setDeltaMovement(velocity);
+        Entity mathematicalModel = MathematicalMissileVisuals.find(visual.getUUID());
+        if (mathematicalModel != null) {
+            visual.setYRot(mathematicalModel.getYRot());
+            visual.setXRot(mathematicalModel.getXRot());
+            visual.yRotO = mathematicalModel.yRotO;
+            visual.xRotO = mathematicalModel.xRotO;
+            return;
+        }
         visual.setYRot((float) Math.toDegrees(Math.atan2(velocity.x, velocity.z)));
         visual.setXRot((float) Math.toDegrees(Math.atan2(velocity.y, velocity.horizontalDistance())));
         visual.yRotO = visual.getYRot(); visual.xRotO = visual.getXRot();
     }
 
     @SubscribeEvent public static void render(RenderLevelStageEvent event) {
-        if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_LEVEL) return;
-        if (!isActive()) {
+        if (event.getStage() == RenderLevelStageEvent.Stage.AFTER_LEVEL) {
             WeaponViewExhaust.renderParticles(event);
             return;
         }
+        // Join the world entity pass before Iris composites/finalizes its scene and depth buffers.
+        if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_ENTITIES || !isActive()) return;
         Minecraft mc = Minecraft.getInstance();
         float partial = event.getPartialTick().getGameTimeDeltaPartialTick(true);
         Vec3 world = weaponPosition(partial);
         prepareModel(world);
         Vec3 relative = world.subtract(event.getCamera().getPosition());
-        RenderSystem.getModelViewStack().pushMatrix().identity(); RenderSystem.applyModelViewMatrix();
+        // Match LevelRenderer: keep camera rotation out of the model's world-space lighting normals.
+        RenderSystem.getModelViewStack().pushMatrix().set(event.getModelViewMatrix()); RenderSystem.applyModelViewMatrix();
         try {
-            PoseStack pose = new PoseStack(); pose.mulPose(event.getModelViewMatrix());
+            PoseStack pose = new PoseStack();
             var buffers = mc.renderBuffers().bufferSource();
             mc.getEntityRenderDispatcher().render(visual, relative.x, relative.y, relative.z,
                     visual.getYRot(), partial, pose, buffers, LightTexture.FULL_BRIGHT);
             buffers.endBatch();
-            WeaponViewExhaust.renderParticles(event);
         } finally { RenderSystem.getModelViewStack().popMatrix(); RenderSystem.applyModelViewMatrix(); }
     }
 
@@ -178,6 +191,8 @@ public final class ClientWeaponViewState {
         visual = null; level = null;
         frameReady = false; MOTION.clear();
     }
-    public static float requiredTrailFarDistance() { return WeaponViewExhaust.requiredFarDistance(); }
+    public static float requiredTrailFarDistance() {
+        return Math.max(WeaponViewExhaust.requiredFarDistance(), MianbaoMissileExhaust.requiredFarDistance());
+    }
     private ClientWeaponViewState() {}
 }

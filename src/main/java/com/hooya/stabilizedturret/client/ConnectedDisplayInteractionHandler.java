@@ -1,6 +1,7 @@
 package com.hooya.stabilizedturret.client;
 
 import com.hooya.stabilizedturret.StabilizedTurret;
+import com.hooya.stabilizedturret.client.remote.WirelessControllerClient;
 import com.hooya.stabilizedturret.content.controller.BindingRef;
 import com.hooya.stabilizedturret.content.display.ConnectedDisplayBlock;
 import com.hooya.stabilizedturret.content.display.ConnectedDisplayBlockEntity;
@@ -41,6 +42,7 @@ public final class ConnectedDisplayInteractionHandler {
                 || minecraft.player.isShiftKeyDown()
                 || AllItems.WRENCH.isIn(minecraft.player.getMainHandItem())
                 || AllItems.WRENCH.isIn(minecraft.player.getOffhandItem())
+                || WirelessControllerClient.blocks(true, GLFW.GLFW_MOUSE_BUTTON_RIGHT)
                 || GLFW.glfwGetMouseButton(
                 minecraft.getWindow().getWindow(),
                 GLFW.GLFW_MOUSE_BUTTON_RIGHT) != GLFW.GLFW_PRESS

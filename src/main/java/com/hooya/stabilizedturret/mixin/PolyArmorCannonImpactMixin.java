@@ -1,6 +1,6 @@
 package com.hooya.stabilizedturret.mixin;
 
-import com.caca.copypoly.PolyBlock;
+import com.hooya.stabilizedturret.copypoly.PolyBlock;
 import com.hooya.stabilizedturret.content.armor.ArmorRicochet;
 import com.hooya.stabilizedturret.content.armor.EquivalentArmorStopAccess;
 import com.hooya.stabilizedturret.content.armor.PolyArmorImpacts;

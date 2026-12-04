@@ -168,6 +168,11 @@ final class RocketTerrainCache {
     static Snapshot decode(CompoundTag tag) {
         String status = tag.getString("Status");
         if (!status.equals("minecraft:full") && !status.equals("full")) return null;
+        return decodeSections(tag);
+    }
+
+    // Radar can use terrain already written by an intermediate generation stage.
+    static Snapshot decodeSections(CompoundTag tag) {
         if (!tag.contains("sections", 9)) return null;
         Map<Integer, PalettedContainer<BlockState>> sections = new HashMap<>();
         ListTag list = tag.getList("sections", 10);

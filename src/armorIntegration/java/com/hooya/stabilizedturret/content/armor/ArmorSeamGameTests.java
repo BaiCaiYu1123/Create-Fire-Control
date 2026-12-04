@@ -1,6 +1,7 @@
 package com.hooya.stabilizedturret.content.armor;
 
-import com.caca.copypoly.*;
+import com.hooya.stabilizedturret.config.FireControlSettings;
+import com.hooya.stabilizedturret.copypoly.*;
 import com.hooya.stabilizedturret.content.cannon.munition.StabilizedApfsdsProjectile;
 import com.hooya.stabilizedturret.registry.ModCbcContent;
 import dev.ryanhcode.sable.api.SubLevelAssemblyHelper;
@@ -11,11 +12,14 @@ import net.minecraft.core.*;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.gametest.framework.*;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.*;
+import net.minecraft.world.phys.shapes.CollisionContext;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 import org.joml.Quaterniond;
 import org.joml.Vector3d;
+import rbasamoyai.createbigcannons.config.CBCConfigs;
 import rbasamoyai.createbigcannons.config.CBCCfgMunitions.GriefState;
 import rbasamoyai.createbigcannons.munitions.*;
 import java.util.*;
@@ -24,8 +28,14 @@ import static rbasamoyai.createbigcannons.munitions.AbstractCannonProjectile.Imp
 @PrefixGameTestTemplate(false)
 public final class ArmorSeamGameTests {
     private static final class Dart extends StabilizedApfsdsProjectile {
+        final List<ImpactResult.KinematicOutcome> outcomes = new ArrayList<>();
         Dart(net.minecraft.world.level.Level level){super(ModCbcContent.APFSDS_MEDIUM_CANNON_PROJECTILE.get(),level);}
         ImpactResult impact(BlockPos pos,Vec3 point){return calculateBlockPenetration(new ProjectileContext(this,GriefState.ALL_DAMAGE),level().getBlockState(pos),new BlockHitResult(point,Direction.NORTH,pos,false));}
+        @Override
+        protected boolean onImpact(HitResult hit, ImpactResult result, ProjectileContext context) {
+            outcomes.add(result.kinematics());
+            return super.onImpact(hit, result, context);
+        }
     }
     private static List<BlockPos> panel(GameTestHelper h,BlockPos root){
         var blocks=new ArrayList<BlockPos>();
@@ -53,7 +63,7 @@ public final class ArmorSeamGameTests {
         return removed;
     }
 
-    @GameTest(template="empty",templateNamespace="copypoly",batch="armor_seam_corner")
+    @GameTest(template="empty",templateNamespace="create_fire_control",batch="armor_seam_corner")
     public static void onePenetrationMakesAFullFourBlockHoleButDoesNotDrillTheRearLayer(GameTestHelper h){
         var root=new BlockPos(824,260,256);var front=panel(h,root);var rear=panel(h,root.south());var point=Vec3.atLowerCornerOf(root);
         var shot=dart(h,point,new Vec3(0,0,1));
@@ -66,7 +76,7 @@ public final class ArmorSeamGameTests {
         }finally{shot.discard();}
     }
 
-    @GameTest(template="empty",templateNamespace="copypoly",batch="armor_seam_flight")
+    @GameTest(template="empty",templateNamespace="create_fire_control",batch="armor_seam_flight")
     public static void actualFlightAcrossTheIntersectionWorksForTwoAndTenPixelRounds(GameTestHelper h){
         int i=0;
         for(var id:List.of("create_fire_control:apfsds_medium_shell","createbigcannons:ap_shot")){
@@ -78,7 +88,87 @@ public final class ArmorSeamGameTests {
         h.succeed();
     }
 
-    @GameTest(template="empty",templateNamespace="copypoly",batch="armor_seam_oblique")
+    @GameTest(template="empty",templateNamespace="create_fire_control",batch="armor_seam_oblique")
+    public static void intactSeamOfTwoBoredCubesUsesTheirFrontSurface(GameTestHelper h) {
+        var right = new BlockPos(1456, 260, 256);
+        var seam = Vec3.atLowerCornerOf(right).add(0, .35, 0);
+        var level = h.getLevel();
+        var depth = new Vec3(0, 0, 1);
+        for (var pos : List.of(right.west(), right)) {
+            level.setBlockAndUpdate(pos, Copypoly.POLY.get().defaultBlockState());
+            var be = (PolyBlockEntity) level.getBlockEntity(pos);
+            be.setMaterial(Blocks.IRON_BLOCK.defaultBlockState());
+            var access = (PolyArmorAccess) be;
+            access.fireControl$setArmorLevel(4);
+            h.assertTrue(access.fireControl$armorDamage().perforate(be.poly(),
+                    ArmorHole.along(new Vec3(.5, .75, .5), depth)), "Fixture did not form an old bore");
+            access.fireControl$armorChanged();
+        }
+
+        var shot = new Dart(level);
+        try {
+            for (double side : new double[]{-8, -.125, 0, .125, 8}) {
+                var delta = new Vec3(side, 0, 1);
+                for (double offset : new double[]{-1e-6, 0, 1e-6}) {
+                    var contact = seam.add(offset, 0, 0);
+                    var hit = level.clip(new ClipContext(contact.subtract(delta), contact.add(delta),
+                            ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, shot));
+                    h.assertTrue(hit instanceof ArmorHitResult exact
+                                    && exact.normal().distanceTo(depth.reverse()) < 1e-8
+                                    && exact.getLocation().distanceTo(contact) < 1e-8,
+                            "Solid seam selected an internal or rear face: side=" + side + " offset=" + offset
+                                    + " hit=" + hit.getLocation() + " normal="
+                                    + (hit instanceof ArmorHitResult exact ? exact.normal() : hit.getDirection()));
+                }
+            }
+            var bore = Vec3.atLowerCornerOf(right).add(.5, .75, 0);
+            var throughBore = level.clip(new ClipContext(bore.subtract(depth), bore.add(depth.scale(2)),
+                    ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, shot));
+            h.assertTrue(throughBore.getType() == HitResult.Type.MISS, "An old bore was treated as solid");
+
+            var shape = level.getBlockState(right).getCollisionShape(level, right, CollisionContext.of(shot));
+            var nextLayer = shape.clip(seam.add(0, 0, .5), seam.add(2, 0, .5), right);
+            h.assertTrue(nextLayer instanceof ArmorHitResult exact
+                            && exact.normal().distanceTo(new Vec3(-1, 0, 0)) < 1e-8
+                            && nextLayer.getLocation().distanceTo(seam.add(0, 0, .5)) < 1e-8,
+                    "A ray starting on the shared plane skipped entry into the next block");
+        } finally {
+            shot.discard();
+        }
+
+        var config = CBCConfigs.server().munitions;
+        boolean previousBounce = config.projectilesCanBounce.get();
+        var previousChance = config.baseProjectileBounceChance.get();
+        boolean previousEquivalent = FireControlSettings.equivalentArmorEnabled();
+        try {
+            config.projectilesCanBounce.set(true);
+            config.baseProjectileBounceChance.set(1.0);
+            for (boolean equivalent : new boolean[]{false, true}) {
+                FireControlSettings.EQUIVALENT_ARMOR.set(equivalent);
+                // CBC drag preserves the direction with gravity off. The fixed ID fixes the CTB roll.
+                var graze = dart(h, seam, new Vec3(-8, 0, 1));
+                graze.setUUID(new UUID(0, 8));
+                graze.setDeltaMovement(new Vec3(-8, 0, 1));
+                try {
+                    graze.tick();
+                    h.assertTrue(graze.outcomes.equals(List.of(BOUNCE)) && graze.position().z < seam.z,
+                            "Grazing the front of the seam did not bounce outward: " + graze.outcomes + " " + graze.position());
+                    for (int i = 0; i < 4; i++) graze.tick();
+                    h.assertTrue(graze.outcomes.equals(List.of(BOUNCE)) && graze.getDeltaMovement().z < 0,
+                            "The projectile repeatedly hit the seam after reflecting: " + graze.outcomes);
+                } finally {
+                    graze.discard();
+                }
+            }
+        } finally {
+            config.projectilesCanBounce.set(previousBounce);
+            config.baseProjectileBounceChance.set(previousChance);
+            FireControlSettings.EQUIVALENT_ARMOR.set(previousEquivalent);
+        }
+        h.succeed();
+    }
+
+    @GameTest(template="empty",templateNamespace="create_fire_control",batch="armor_seam_oblique")
     public static void obliqueCornerUsesOneContinuousAxisAndStoppedHitsLeaveNoNeighborHoles(GameTestHelper h){
         var root=new BlockPos(872,260,256);var blocks=panel(h,root);var point=Vec3.atLowerCornerOf(root);var direction=new Vec3(.35,.2,1).normalize();
         var shot=dart(h,point,direction);
@@ -98,7 +188,7 @@ public final class ArmorSeamGameTests {
         h.succeed();
     }
 
-    @GameTest(template="empty",templateNamespace="copypoly",batch="armor_seam_sable",timeoutTicks=200)
+    @GameTest(template="empty",templateNamespace="create_fire_control",batch="armor_seam_sable",timeoutTicks=200)
     public static void rotatedSableFourBlockIntersectionKeepsAllBoresInTheSameLocalFrame(GameTestHelper h){
         var root=h.absolutePos(new BlockPos(2,3,2));var blocks=panel(h,root);var level=h.getLevel();
         var body=SubLevelAssemblyHelper.assembleBlocks(level,root,blocks,new BoundingBox3i(root.offset(-1,-1,0),root));

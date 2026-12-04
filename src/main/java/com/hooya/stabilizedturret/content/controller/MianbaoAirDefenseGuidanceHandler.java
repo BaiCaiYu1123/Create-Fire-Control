@@ -213,22 +213,22 @@ public final class MianbaoAirDefenseGuidanceHandler {
                     SableMissileFuze.Contact contact = SableMissileFuze.firstBlockContact(
                             root, state.previousPosition, fusePosition);
                     if (contact != null) {
-                        selfDestruct(missile, contact.position());
+                        selfDestruct(missile, contact.position(), contact.subLevelId());
                         state.releaseTickets();
                         iterator.remove();
                         continue;
                     }
                     // Range zero still disables only the proximity channel;
                     // the exact per-block contact channel remains armed.
-                    if (!state.countermeasureDecoyed
-                            && state.proximityFuseRange > 0.0
-                            && SableMissileFuze.anyCenterOfMassWithinRange(
-                            root, state.previousPosition, fusePosition,
-                            state.proximityFuseRange)) {
-                        selfDestruct(missile, fusePosition);
-                        state.releaseTickets();
-                        iterator.remove();
-                        continue;
+                    if (!state.countermeasureDecoyed && state.proximityFuseRange > 0.0) {
+                        UUID nearby = SableMissileFuze.closestCenterOfMassWithinRange(
+                                root, state.previousPosition, fusePosition, state.proximityFuseRange);
+                        if (nearby != null) {
+                            selfDestruct(missile, fusePosition, nearby);
+                            state.releaseTickets();
+                            iterator.remove();
+                            continue;
+                        }
                     }
                 }
                 state.previousPosition = fusePosition;
@@ -273,11 +273,11 @@ public final class MianbaoAirDefenseGuidanceHandler {
     }
 
     private static void selfDestruct(Entity missile) {
-        selfDestruct(missile, MianbaoMissileCompat.getWorldPosition(missile));
+        selfDestruct(missile, MianbaoMissileCompat.getWorldPosition(missile), null);
     }
 
-    private static void selfDestruct(Entity missile, Vec3 position) {
-        MianbaoMissileDetonation.detonate(missile, position);
+    private static void selfDestruct(Entity missile, Vec3 position, UUID targetBody) {
+        MianbaoMissileDetonation.detonate(missile, position, MianbaoMissileDetonation.explosionStrength(missile), targetBody);
     }
 
     private static void saveControllerOwner(

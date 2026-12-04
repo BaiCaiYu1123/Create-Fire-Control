@@ -200,12 +200,24 @@ public final class CannonMountCompat {
         return age >= 0L && age <= FIRE_REQUEST_GRACE_TICKS;
     }
 
+    public static boolean isAutomaticFireActive(BlockEntity mount) {
+        var level = mount.getLevel();
+        Long requestedAt = ACTIVE_FIRE_REQUESTS.get(mount);
+        return requestedAt != null && level != null && level.getServer() != null
+                && isFireRequestFresh(requestedAt, level.getServer().getTickCount());
+    }
+
     private static boolean applyVirtualFireSignal(BlockEntity mount, boolean powered) {
         return applyVirtualFireSignal(mount, powered, powered ? 15 : 0);
     }
 
     private static boolean applyVirtualFireSignal(
             BlockEntity mount, boolean powered, int firePower) {
+        return powered ? ManagedCannonDamage.runLaunch(() -> updateVirtualFireSignal(mount, true, firePower))
+                : updateVirtualFireSignal(mount, false, firePower);
+    }
+
+    private static boolean updateVirtualFireSignal(BlockEntity mount, boolean powered, int firePower) {
         Boolean stateValue = readBooleanProperty(
                 mount.getBlockState(), "fire_powered");
         Boolean virtualPrevious = VIRTUAL_FIRE_STATES.get(mount);

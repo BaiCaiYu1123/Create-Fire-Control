@@ -191,7 +191,7 @@ public final class ControllerIntegration {
         require(Create.REDSTONE_LINK_NETWORK_HANDLER.hasAnyLoadedPower(tabFrequency),"Tab now powers a wireless frequency");
         if(ControllerWireBridge.available()) {
             var signals=edn.stratodonut.drivebywire.wire.WireNetworkManager.get(level).getSourceSignals(hub);
-            require(signals.getOrDefault(KEY,0)==0&&signals.getOrDefault(ControllerInput.DEFAULT_EXIT,0)==16,"wire rejects reserved exit but transmits Tab");
+            require(signals.getOrDefault(KEY,0)==0&&signals.getOrDefault(ControllerInput.DEFAULT_EXIT,0)==15,"wire rejects reserved exit but transmits Tab");
             require(actionPressed.equals(Set.of(ControllerInput.DEFAULT_EXIT)),"future actions reject reserved exit");
         }
         stop(player,session);require(actionPressed.isEmpty()&&!Create.REDSTONE_LINK_NETWORK_HANDLER.hasAnyLoadedPower(tabFrequency),"custom exit session cleanup");
@@ -238,7 +238,7 @@ public final class ControllerIntegration {
         edn.stratodonut.drivebywire.wire.WireNetworkManager.createConnection(level,hub,sink,Direction.WEST,MOUSE);
         invoke(session,"refresh");require(field(session,"effective").equals(Set.of(KEY,MOUSE)),"a wired mouse button enables independently");
         input(player,session,Set.of(KEY,MOUSE));
-        require(edn.stratodonut.drivebywire.wire.WireNetworkManager.get(level).getSourceSignals(hub).get(MOUSE)==16,"real wire output powers mouse channel");
+        require(edn.stratodonut.drivebywire.wire.WireNetworkManager.get(level).getSourceSignals(hub).get(MOUSE)==15,"real wire output powers mouse channel");
         edn.stratodonut.drivebywire.wire.WireNetworkManager.removeConnection(level,hub,sink,Direction.WEST,MOUSE);
         invoke(session,"refresh");require(field(session,"effective").equals(Set.of(KEY)),"unwiring removes mouse ownership");
         require(Create.REDSTONE_LINK_NETWORK_HANDLER.hasAnyLoadedPower(Couple.create(Frequency.of(new ItemStack(Items.IRON_INGOT)),Frequency.EMPTY)),"unwiring mouse preserves independent wireless key");

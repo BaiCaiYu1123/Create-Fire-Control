@@ -45,7 +45,7 @@ public class StabilizedApfsdsProjectile extends APFSDSMediumcannonProjectile {
             rbasamoyai.createbigcannons.munitions.ProjectileContext context,
             net.minecraft.world.level.block.state.BlockState state,
             net.minecraft.world.phys.BlockHitResult hit) {
-        if (!(state.getBlock() instanceof com.caca.copypoly.PolyBlock)
+        if (!com.hooya.stabilizedturret.content.armor.PolyArmorImpacts.usesBores(state)
                 && !com.hooya.stabilizedturret.content.armor.PolyArmorImpacts.active())
             return super.calculateBlockPenetration(context, state, hit);
         try (var scope = com.hooya.stabilizedturret.content.armor.PolyArmorImpacts.begin(this, state, hit)) {

@@ -1,6 +1,7 @@
 package com.hooya.stabilizedturret.content.armor;
 
-import com.caca.copypoly.geometry.Polyhedron;
+import com.hooya.stabilizedturret.copypoly.geometry.Polyhedron;
+import net.minecraft.core.BlockPos;
 import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.Test;
 import java.util.*;
@@ -57,11 +58,42 @@ class ArmorMeshOutlineTest {
                 if (i+j < n-1) faces.add(new ArmorMesh.Face(List.of(p.add(u),p.add(u).add(v),p.add(v))));
             }
         }
-        var shape = new ArmorVoxelShape(List.of(new net.minecraft.world.phys.AABB(0,0,0,1,1,1)), new ArmorMesh(faces));
+        var shape = ArmorSelectionShape.create(new ArmorMesh(faces));
         for (int frame = 0; frame < 3; frame++) {
             int[] count = {0};
             shape.forAllEdges((x0,y0,z0,x1,y1,z1) -> count[0]++);
             assertEquals(12, count[0]);
+        }
+    }
+
+    @Test void indexedPickingMatchesSurfaceIntersectionsAndKeepsHoleOpenWithOutlineFallback() {
+        var mesh = ArmorMesh.of(Polyhedron.CUBE)
+                .subtract(ArmorHole.along(new Vec3(.5,.5,.5), new Vec3(0,0,1)));
+        var faces = new ArrayList<>(mesh.faces());
+        // Reproduce a surface larger than the editable and outline budgets.
+        while (faces.size() < EditableArmorMesh.MAX_TRIANGLES) faces.addAll(mesh.faces());
+        var complex = new ArmorMesh(List.copyOf(faces));
+        var selection = ArmorSelectionShape.create(complex);
+        var pos = new BlockPos(-10, 90, 16);
+        var offset = Vec3.atLowerCornerOf(pos);
+        assertNull(selection.clip(offset.add(.5,.5,-1), offset.add(.5,.5,2), pos));
+        assertNotNull(selection.clip(offset.add(.5,.7,-1), offset.add(.5,.7,2), pos));
+        int[] lines = {0};
+        selection.forAllEdges((x0,y0,z0,x1,y1,z1) -> lines[0]++);
+        assertEquals(12, lines[0]);
+
+        var random = new Random(417);
+        var cut = ArmorMesh.of(Polyhedron.CUBE);
+        for (int i = 0; i < 24; i++) {
+            cut = cut.subtract(ArmorHole.along(new Vec3(random.nextDouble(), random.nextDouble(), .5),
+                    new Vec3(random.nextDouble() - .5, random.nextDouble() - .5, 1)));
+        }
+        var index = new ArmorMeshRayIndex(cut);
+        for (int i = 0; i < 400; i++) {
+            var from = new Vec3(random.nextDouble(), random.nextDouble(), -1);
+            var to = new Vec3(random.nextDouble(), random.nextDouble(), 2);
+            assertEquals(cut.clip(from, to), index.clip(from, to));
+            assertEquals(cut.clip(to, from), index.clip(to, from));
         }
     }
 

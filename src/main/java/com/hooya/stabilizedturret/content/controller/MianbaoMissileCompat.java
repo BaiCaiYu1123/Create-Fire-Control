@@ -1,6 +1,7 @@
 package com.hooya.stabilizedturret.content.controller;
 
 import com.hooya.stabilizedturret.StabilizedTurret;
+import com.hooya.stabilizedturret.config.FireControlSettings;
 import dev.ryanhcode.sable.Sable;
 import dev.ryanhcode.sable.sublevel.SubLevel;
 import net.minecraft.core.Direction;
@@ -358,6 +359,12 @@ public final class MianbaoMissileCompat {
             MianbaoMissileRemoteSync.broadcast(entity);
         }
         return advanced;
+    }
+
+    /** Flight and other tickets don't make an impact visible in a player's normal chunk range. */
+    public static boolean visualOnlyImpact(ServerLevel level, Vec3 impact) {
+        return !FireControlSettings.weaponBlockDamageEnabled()
+                && !MianbaoDeferredDetonation.isImpactLoadedByPlayer(level, impact);
     }
 
     /**

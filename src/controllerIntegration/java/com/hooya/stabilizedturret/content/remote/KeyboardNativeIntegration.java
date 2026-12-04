@@ -31,7 +31,7 @@ import java.util.*;
 @EventBusSubscriber(modid = StabilizedTurret.MOD_ID)
 public final class KeyboardNativeIntegration {
     private static final String START = "key_87", MOD = "key_340", DRIVE = "key_65", NEXT_DRIVE = "key_68";
-    private static final String FIRE = "mouse_3", SECOND_FIRE = "mouse_4";
+    private static final String FIRE = "key_50", SECOND_FIRE = "mouse_4";
     private static final BlockPos HUB = new BlockPos(10, 240, 10), SINK = HUB.north(2);
     private static final List<BlockPos> ENGINE_POS = List.of(new BlockPos(5,240,3), new BlockPos(5,240,5), new BlockPos(5,240,7));
     private static final List<BlockPos> FCC_POS = List.of(HUB.east(), HUB.south());

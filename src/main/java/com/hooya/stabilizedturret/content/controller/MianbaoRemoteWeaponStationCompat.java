@@ -361,8 +361,12 @@ public final class MianbaoRemoteWeaponStationCompat {
         }
         if (!(world instanceof ServerLevel level)) return false;
         Vec3 impact = new Vec3(x, y, z);
-        level.explode(null, impact.x, impact.y, impact.z,
-                EXPLOSION_POWER, Level.ExplosionInteraction.BLOCK);
+        if (MianbaoMissileCompat.visualOnlyImpact(level, impact)) {
+            MianbaoMissileEffects.broadcastVirtualRocketExplosion(level, impact, EXPLOSION_POWER);
+            source.discard();
+            return true;
+        }
+        MianbaoMissileDetonation.explode(level, impact, EXPLOSION_POWER);
         play(level, AUTOCANNON_EXPLOSION_SOUND, impact, 0.5F, 0.8F, 1.0F);
         play(level, AUTOCANNON_EXPLOSION_FAR_SOUND, impact, 0.5F, 0.7F, 1.0F);
         sendMianbaoParticle(level, AUTOCANNON_EXPLOSION_PARTICLE, impact,

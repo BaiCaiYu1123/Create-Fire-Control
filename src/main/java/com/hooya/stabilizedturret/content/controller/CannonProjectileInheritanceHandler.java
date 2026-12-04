@@ -184,6 +184,7 @@ public final class CannonProjectileInheritanceHandler {
         // hidden plot. Entity position and delta movement are both ordinary
         // world-space values, so no inverse sublevel rotation or carrier
         // subtraction belongs here.
+        ManagedCannonDamage.mark(projectile);
         projectile.setDeltaMovement(worldVelocity);
         projectile.hasImpulse = true;
         invokeCompatible(projectile, "setOrientation", worldVelocity.normalize());

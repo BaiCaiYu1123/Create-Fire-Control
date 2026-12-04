@@ -6,14 +6,27 @@ import net.neoforged.fml.ModList;
 
 public final class ModNetworking {
     public static void register(RegisterPayloadHandlersEvent event) {
-        // Binding candidates support continuation pages without silently dropping devices.
-        PayloadRegistrar registrar = event.registrar("66");
+        // Controller settings and live radar packets carry separate limits and search angles.
+        PayloadRegistrar registrar = event.registrar("81");
         registrar.playToClient(ArmorMeshSnapshotPayload.TYPE,ArmorMeshSnapshotPayload.STREAM_CODEC,ArmorMeshSnapshotPayload::handle);
         registrar.playToServer(ApplyArmorMeshPayload.TYPE,ApplyArmorMeshPayload.STREAM_CODEC,ApplyArmorMeshPayload::handle);
         registrar.playToServer(ApplyArmorGroupPayload.TYPE,ApplyArmorGroupPayload.CODEC,ApplyArmorGroupPayload::handle);
+        registrar.playToServer(ArmorBlueprintImportPayload.TYPE,ArmorBlueprintImportPayload.CODEC,ArmorBlueprintImportPayload::handle);
+        registrar.playToClient(ArmorBlueprintImportPayload.Rejected.TYPE,ArmorBlueprintImportPayload.Rejected.CODEC,
+            ArmorBlueprintImportPayload.Rejected::handle);
         registrar.playToClient(ArmorMeshResultPayload.TYPE,ArmorMeshResultPayload.STREAM_CODEC,ArmorMeshResultPayload::handle);
         registrar.playToClient(FireControlConfigStatePayload.TYPE, FireControlConfigStatePayload.STREAM_CODEC,
                 FireControlConfigStatePayload::handle);
+        registrar.optional().playToClient(FireControlConfigStatePayload.WithMissileSmoke.TYPE,
+                FireControlConfigStatePayload.WithMissileSmoke.STREAM_CODEC, FireControlConfigStatePayload.WithMissileSmoke::handle);
+        registrar.optional().playToClient(FireControlConfigStatePayload.WithArmorLimits.TYPE,
+                FireControlConfigStatePayload.WithArmorLimits.STREAM_CODEC, FireControlConfigStatePayload.WithArmorLimits::handle);
+        registrar.optional().playToClient(FireControlConfigStatePayload.WithArmorBoreLimit.TYPE,
+                FireControlConfigStatePayload.WithArmorBoreLimit.STREAM_CODEC, FireControlConfigStatePayload.WithArmorBoreLimit::handle);
+        registrar.optional().playToClient(FireControlConfigStatePayload.WithWeaponBlockDamage.TYPE,
+                FireControlConfigStatePayload.WithWeaponBlockDamage.STREAM_CODEC, FireControlConfigStatePayload.WithWeaponBlockDamage::handle);
+        registrar.optional().playToClient(FireControlConfigStatePayload.WithAirToAirHitEffect.TYPE,
+                FireControlConfigStatePayload.WithAirToAirHitEffect.STREAM_CODEC, FireControlConfigStatePayload.WithAirToAirHitEffect::handle);
         registrar.playToServer(SetFireControlConfigPayload.TYPE, SetFireControlConfigPayload.STREAM_CODEC,
                 SetFireControlConfigPayload::handle);
         registrar.playToServer(RequestStructurePreviewPayload.TYPE, RequestStructurePreviewPayload.STREAM_CODEC,
@@ -58,6 +71,12 @@ public final class ModNetworking {
                 AimGroupSessionPayload::handle);
         registrar.playToClient(RadarSessionPayload.TYPE, RadarSessionPayload.STREAM_CODEC, RadarSessionPayload::handle);
         registrar.playToClient(MissileExplosionPayload.TYPE, MissileExplosionPayload.STREAM_CODEC, MissileExplosionPayload::handle);
+        registrar.optional().playToClient(AircraftHitEffectPayload.TYPE, AircraftHitEffectPayload.STREAM_CODEC,
+                AircraftHitEffectPayload::handle);
+        registrar.optional().playToClient(AircraftHitEffectPayload.SmokeOnly.TYPE, AircraftHitEffectPayload.SmokeOnly.STREAM_CODEC,
+                AircraftHitEffectPayload.SmokeOnly::handle);
+        registrar.optional().playToClient(AircraftHitEffectPayload.Motion.TYPE, AircraftHitEffectPayload.Motion.STREAM_CODEC,
+                AircraftHitEffectPayload.Motion::handle);
         registrar.playToClient(MianbaoDetonationVisualPayload.TYPE,
                 MianbaoDetonationVisualPayload.STREAM_CODEC,
                 MianbaoDetonationVisualPayload::handle);
@@ -79,6 +98,7 @@ public final class ModNetworking {
                     MaidLoadingAnimationPayload::handle);
         }
         registrar.playToClient(MissileRemoteStatePayload.TYPE, MissileRemoteStatePayload.STREAM_CODEC, MissileRemoteStatePayload::handle);
+        registrar.optional().playToClient(AircraftCarrierPayload.TYPE, AircraftCarrierPayload.STREAM_CODEC, AircraftCarrierPayload::handle);
         registrar.playToClient(MissileRemoteRemovalPayload.TYPE, MissileRemoteRemovalPayload.STREAM_CODEC, MissileRemoteRemovalPayload::handle);
         registrar.playToClient(VirtualMissileStatePayload.TYPE, VirtualMissileStatePayload.STREAM_CODEC, VirtualMissileStatePayload::handle);
         registrar.playToClient(OpenControllerPayload.TYPE, OpenControllerPayload.STREAM_CODEC, OpenControllerPayload::handle);
@@ -98,6 +118,7 @@ public final class ModNetworking {
         registrar.playToServer(SetCannonMountModePayload.TYPE, SetCannonMountModePayload.STREAM_CODEC, SetCannonMountModePayload::handle);
         registrar.playToServer(SetPodCannonLimitsPayload.TYPE, SetPodCannonLimitsPayload.STREAM_CODEC, SetPodCannonLimitsPayload::handle);
         registrar.playToServer(RadarLockPayload.TYPE, RadarLockPayload.STREAM_CODEC, RadarLockPayload::handle);
+        registrar.playToServer(AircraftRadarControlPayload.TYPE, AircraftRadarControlPayload.STREAM_CODEC, AircraftRadarControlPayload::handle);
         registrar.playToClient(TelevisionGuidanceStatePayload.TYPE,
                 TelevisionGuidanceStatePayload.STREAM_CODEC,
                 TelevisionGuidanceStatePayload::handle);

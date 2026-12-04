@@ -8,7 +8,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.TicketType;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
@@ -245,15 +244,9 @@ public final class MianbaoMissileGuidanceHandler {
         ServerLevel serverLevel = MianbaoMissileCompat.getRootServerLevel(missile);
         if (serverLevel != null) {
             Vec3 position = MianbaoMissileCompat.getWorldPosition(missile);
-            if (MianbaoMissileCompat.areRootChunksLoaded(missile, position, 2.0)) {
-                serverLevel.explode(
-                        null,
-                        position.x,
-                        position.y,
-                        position.z,
-                        2.0F,
-                        Level.ExplosionInteraction.BLOCK
-                );
+            if (!MianbaoMissileCompat.visualOnlyImpact(serverLevel, position)
+                    && MianbaoMissileCompat.areRootChunksLoaded(missile, position, 2.0)) {
+                MianbaoMissileDetonation.explode(serverLevel, position, 2.0F);
             }
         }
         missile.discard();

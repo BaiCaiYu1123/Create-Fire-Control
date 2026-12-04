@@ -1,5 +1,7 @@
 package com.hooya.stabilizedturret.network;
 
+import com.hooya.stabilizedturret.content.controller.MianbaoRackScale;
+
 import com.hooya.stabilizedturret.StabilizedTurret;
 import com.hooya.stabilizedturret.client.ClientPayloadHandlers;
 import net.minecraft.network.RegistryFriendlyByteBuf;
@@ -29,8 +31,16 @@ public record MissileRemoteStatePayload(
         boolean df26,
         long serverGameTime,
         int airPoweredAge,
-        int landPoweredAge
+        int landPoweredAge,
+        float scale
 ) implements CustomPacketPayload {
+    public MissileRemoteStatePayload { scale = MianbaoRackScale.clamp(scale); }
+
+    public MissileRemoteStatePayload(UUID uuid, ResourceLocation entityType, double x, double y, double z,
+                                     double vx, double vy, double vz, float qx, float qy, float qz, float qw,
+                                     boolean df26, long serverGameTime, int airPoweredAge, int landPoweredAge) {
+        this(uuid, entityType, x, y, z, vx, vy, vz, qx, qy, qz, qw, df26, serverGameTime, airPoweredAge, landPoweredAge, 1F);
+    }
     public MissileRemoteStatePayload(UUID uuid, ResourceLocation entityType, double x, double y, double z,
                                      double vx, double vy, double vz, float qx, float qy, float qz, float qw,
                                      boolean df26, long serverGameTime) {
@@ -63,6 +73,7 @@ public record MissileRemoteStatePayload(
         buffer.writeLong(payload.serverGameTime);
         buffer.writeVarInt(payload.airPoweredAge);
         buffer.writeVarInt(payload.landPoweredAge);
+        buffer.writeFloat(payload.scale);
     }
 
     private static MissileRemoteStatePayload read(RegistryFriendlyByteBuf buffer) {
@@ -72,7 +83,7 @@ public record MissileRemoteStatePayload(
                 buffer.readDouble(), buffer.readDouble(), buffer.readDouble(),
                 buffer.readFloat(), buffer.readFloat(), buffer.readFloat(), buffer.readFloat(),
                 buffer.readBoolean(),
-                buffer.readLong(), buffer.readVarInt(), buffer.readVarInt());
+                buffer.readLong(), buffer.readVarInt(), buffer.readVarInt(), buffer.readFloat());
     }
 
     public static void handle(MissileRemoteStatePayload payload, IPayloadContext context) {

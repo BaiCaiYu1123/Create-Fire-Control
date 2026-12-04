@@ -1,7 +1,13 @@
 package com.hooya.stabilizedturret.client;
 
+import com.hooya.stabilizedturret.content.controller.MianbaoRackScale;
+
+import com.hooya.stabilizedturret.config.FireControlSettings;
 import com.hooya.stabilizedturret.StabilizedTurret;
+import com.hooya.stabilizedturret.content.controller.AirToAirMissileFlight;
 import com.hooya.stabilizedturret.content.controller.GuidedMissileFlight;
+import com.hooya.stabilizedturret.content.controller.MianbaoAircraftCompat;
+import com.hooya.stabilizedturret.content.controller.MianbaoBallisticMissileCompat;
 import com.hooya.stabilizedturret.content.controller.MianbaoMissileFlightProfile;
 import com.hooya.stabilizedturret.content.controller.LandAttackMissileFlight;
 import com.hooya.stabilizedturret.mixin.client.NativeMissileParticleFactory;
@@ -26,6 +32,8 @@ import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
+import org.joml.Quaternionf;
+import org.joml.Vector3f;
 import java.util.*;
 
 /** Original entity renderers and original particle providers, with a one-tick prepared timeline. */
@@ -48,6 +56,56 @@ public final class MathematicalMissileVisuals {
 
     public static Entity find(UUID id) { Visual visual = ACTIVE.get(id); return visual == null ? null : visual.model; }
 
+    /** Native models read motion for their orientation. Supply the flight pose only during drawing. */
+    public static Vec3 rendererMotion(Entity model, float partial, Vec3 movement) {
+        var type = MianbaoAircraftCompat.typeOf(model);
+        if (type == null) return movement;
+        boolean airToAir = MianbaoAircraftCompat.isAirToAir(type);
+        Visual visual = ACTIVE.get(model.getUUID());
+        boolean observed = ClientWeaponViewState.isObservedModel(model);
+        double speed = Math.max(1.0e-3, movement.length());
+        if (visual != null && (model == visual.model || observed)) {
+            var state = visual.state;
+            double elapsed = renderElapsed(visual, partial);
+            float poseTime = airToAir ? (float) Math.min(elapsed, 1.0) : partial;
+            float yaw = Mth.rotLerp(poseTime, state.previousYaw(), state.yaw());
+            float pitch = Mth.rotLerp(poseTime, state.previousPitch(), state.pitch());
+            Vec3 attitude = Vec3.directionFromRotation(-pitch, -yaw);
+            if (airToAir) {
+                double age = state.airEngineAge() < 0 ? state.airEngineAge() : state.airEngineAge() + elapsed - 1;
+                Vec3 travel = movement;
+                if (!observed) travel = elapsed < 1 ? state.position().subtract(state.previous()) : state.velocity();
+                attitude = flightVisualDirection(type, attitude, travel, movement, age);
+            }
+            return attitude.scale(speed);
+        }
+        Entity remote = observed ? MissileLongRangeEffects.getRemoteVisual(model.getUUID()) : model;
+        var rotation = MianbaoBallisticMissileCompat.remoteRenderRotation(remote);
+        if (rotation == null) return movement;
+        Vector3f axis = rotation.transform(new Vector3f(0, 1, 0));
+        Vec3 attitude = new Vec3(axis.x, axis.y, axis.z);
+        if (airToAir && AirToAirMissileFlight.managed(remote)) {
+            int age = AirToAirMissileFlight.poweredAge(remote);
+            Vec3 travel = observed ? movement : remote.position().subtract(MissileLongRangeEffects.remoteRenderStart(remote));
+            attitude = flightVisualDirection(type, attitude, travel, movement, age < 0 ? age : age + partial - 1);
+        }
+        return attitude.scale(speed);
+    }
+
+    private static Vec3 flightVisualDirection(MianbaoAircraftCompat.WeaponType type, Vec3 attitude,
+                                             Vec3 travel, Vec3 velocity, double poweredAge) {
+        // The launch pose owns the initial frames. Join the displayed trajectory as it enters maneuvering flight.
+        double blend = Mth.clamp(poweredAge - MianbaoAircraftCompat.maneuverDelayTicks(type), 0, 1);
+        if (blend == 0) return attitude;
+        if (travel.lengthSqr() < 1.0e-8) travel = velocity;
+        if (travel.lengthSqr() < 1.0e-8) return attitude;
+        Vec3 tangent = travel.normalize();
+        if (blend == 1) return tangent;
+        var axis = attitude.toVector3f();
+        var turn = new Quaternionf().rotationTo(axis, tangent.toVector3f());
+        return new Vec3(new Quaternionf().slerp(turn, (float) blend).transform(axis));
+    }
+
     static void beginObservation(UUID id) {
         Visual visual = ACTIVE.get(id);
         if (visual != null) visual.cancelFuture();
@@ -61,10 +119,14 @@ public final class MathematicalMissileVisuals {
     }
 
     private static Vec3 renderPosition(Visual visual, float partial) {
-        double elapsed = Mth.clamp(animationTick - visual.received + partial, 0, 2);
+        double elapsed = renderElapsed(visual, partial);
         var s = visual.state;
-        return elapsed <= 1 ? s.previous().lerp(s.position(), elapsed)
+        return elapsed < 1 ? s.previous().lerp(s.position(), elapsed)
                 : s.position().add(s.velocity().scale(elapsed - 1));
+    }
+
+    private static double renderElapsed(Visual visual, float partial) {
+        return Mth.clamp(animationTick - visual.received + partial, 0, 2);
     }
 
     static Boolean emitting(UUID id) {
@@ -124,6 +186,7 @@ public final class MathematicalMissileVisuals {
             if (visual.state != null && visual.state.position().add(visual.state.velocity())
                     .distanceToSqr(state.position()) > 1.0e-10) visual.cancelFuture();
             visual.prepared.removeIf(particle -> particle.started || !particle.isAlive());
+            MianbaoRackScale.apply(visual.model, state.scale());
             visual.state = state; visual.received = animationTick; visual.serverTick = payload.tick();
             visual.model.setYRot(state.yaw()); visual.model.yRotO = state.previousYaw();
             visual.model.setXRot(state.pitch()); visual.model.xRotO = state.previousPitch();
@@ -159,15 +222,28 @@ public final class MathematicalMissileVisuals {
             if (animationTick - visual.received <= 40) return false;
             visual.cancelFuture(); visual.model.discard(); return true;
         });
+        if (!FireControlSettings.ribbonMissileSmoke()) return;
+        for (Visual visual : ACTIVE.values()) {
+            UUID id = visual.state.id();
+            if (!MianbaoMissileExhaust.handles(visual.model) || ClientWeaponViewState.observes(id)) continue;
+            boolean burning = animationTick - visual.received <= 2 && Boolean.TRUE.equals(emitting(id))
+                    && AirToAirMissileFlight.emitting(visual.model);
+            Vec3 movement = visual.state.velocity();
+            Vec3 nozzleMotion = MianbaoMissileExhaust.usesStraightFlame(visual.model)
+                    ? rendererMotion(visual.model, .5F, movement) : movement;
+            MianbaoMissileExhaust.submit(visual.model, id, renderPosition(visual, 0), renderPosition(visual, 1),
+                    nozzleMotion, burning);
+        }
     }
 
     @SubscribeEvent public static void render(RenderLevelStageEvent event) {
         if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_LEVEL || ACTIVE.isEmpty()) return;
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null) return;
-        RenderSystem.getModelViewStack().pushMatrix().identity(); RenderSystem.applyModelViewMatrix();
+        // Entity shaders light world-space normals; the camera belongs in the shader model-view matrix.
+        RenderSystem.getModelViewStack().pushMatrix().set(event.getModelViewMatrix()); RenderSystem.applyModelViewMatrix();
         try {
-            PoseStack pose = new PoseStack(); pose.mulPose(event.getModelViewMatrix());
+            PoseStack pose = new PoseStack();
             var buffers = mc.renderBuffers().bufferSource();
             Vec3 camera = event.getCamera().getPosition();
             float partial = event.getPartialTick().getGameTimeDeltaPartialTick(true);
@@ -219,20 +295,25 @@ public final class MathematicalMissileVisuals {
         if (!com.hooya.stabilizedturret.content.controller.AirToAirMissileFlight.managed(visual.model))
             visual.sounds.add(new ScheduledSound("missile_engine_far", end, volume,
                     1 + level.random.nextFloat() * .5F, visual.received + 2));
-        // Same post-AbstractArrow velocity used by the native smoke procedure.
-        Vec3 smokeVelocity = s.velocity().scale(0.99F);
-        double speed = smokeVelocity.length();
-        int count = GuidedMissileFlight.smokeCount(smokeVelocity);
-        for (int i = 0; i < count; i++) {
-            Vec3 position = GuidedMissileFlight.smokePosition(end, smokeVelocity, i);
-            double fraction = GuidedMissileFlight.smokeTimeFraction(smokeVelocity, i);
-            schedule(level, visual, large ? "newsmoke_3" : "newsmoke_2", position,
-                    new Vec3((level.random.nextDouble() * 2 - 1) * .75,
-                            (level.random.nextDouble() * 2 - 1) * .75,
-                            (level.random.nextDouble() * 2 - 1) * .75), visual.received + 1 + fraction);
+        boolean ribbon = MianbaoMissileExhaust.ribbonEnabled(visual.model);
+        Vec3 nozzle = MianbaoRackScale.trailOrigin(visual.model, end, s.velocity());
+        if (!ribbon) {
+            // Same post-AbstractArrow velocity used by the native smoke procedure.
+            Vec3 smokeVelocity = s.velocity().scale(0.99F);
+            int count = GuidedMissileFlight.smokeCount(smokeVelocity);
+            for (int i = 0; i < count; i++) {
+                Vec3 position = GuidedMissileFlight.smokePosition(nozzle, smokeVelocity, i);
+                double fraction = GuidedMissileFlight.smokeTimeFraction(smokeVelocity, i);
+                schedule(level, visual, large ? "newsmoke_3" : "newsmoke_2", position,
+                        new Vec3((level.random.nextDouble() * 2 - 1) * .75,
+                                (level.random.nextDouble() * 2 - 1) * .75,
+                                (level.random.nextDouble() * 2 - 1) * .75), visual.received + 1 + fraction);
+            }
         }
-        schedule(level, visual, path.equals("antiairmissiletanshe")
-                ? "newrocketmissiletrailsmall" : "newrocketmissiletrail", end, Vec3.ZERO, visual.received + 2);
+        if (!ribbon || !MianbaoMissileExhaust.ownsFlame(visual.model)) {
+            schedule(level, visual, path.equals("antiairmissiletanshe")
+                    ? "newrocketmissiletrailsmall" : "newrocketmissiletrail", nozzle, Vec3.ZERO, visual.received + 2);
+        }
     }
 
     private record ScheduledSound(String name, Vec3 position, float volume, float pitch, double at) {
@@ -253,6 +334,7 @@ public final class MathematicalMissileVisuals {
         Particle original = ((NativeMissileParticleFactory) engine).createFireControl$makeParticle(options,
                 position.x, position.y, position.z, velocity.x, velocity.y, velocity.z);
         if (original == null) return;
+        if (visual.state.scale() != 1F) original.scale(visual.state.scale());
         ScheduledParticle particle = new ScheduledParticle(level, position, original, at);
         visual.prepared.add(particle); engine.add(particle);
     }

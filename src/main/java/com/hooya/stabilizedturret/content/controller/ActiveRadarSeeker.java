@@ -1,7 +1,6 @@
 package com.hooya.stabilizedturret.content.controller;
 
 import com.hooya.stabilizedturret.StabilizedTurret;
-import dev.ryanhcode.sable.Sable;
 import dev.ryanhcode.sable.api.sublevel.SubLevelContainer;
 import dev.ryanhcode.sable.sublevel.ServerSubLevel;
 import dev.ryanhcode.sable.sublevel.SubLevel;
@@ -173,26 +172,16 @@ public final class ActiveRadarSeeker {
                     ? weighted.scale(1.0 / totalMass) : centers > 0 ? unweighted.scale(1.0 / centers) : bounds.getCenter();
             return new Observation(center, null, bounds, ids);
         }
-        Entity entity = MathematicalMissileManager.find(root, target);
-        if (entity == null) entity = root.getEntity(target);
-        if (entity == null) for (SubLevel part : container.getAllSubLevels()) {
-            if (part != null && !part.isRemoved() && part.getLevel() instanceof ServerLevel source) {
-                entity = source.getEntity(target);
-                if (entity != null) break;
-            }
+        Entity entity = RadarMissileTarget.findEntity(root, target);
+        if (entity == null) {
+            var missile = RadarMissileTarget.findVirtual(root, target);
+            return missile == null ? null
+                    : new Observation(missile.virtual().position(), missile.virtual().velocity(), missile.bounds(), Set.of());
         }
-        if (entity == null || entity.isRemoved() || !entity.isAlive()) return null;
-        Vec3 center = MianbaoMissileCompat.getWorldPosition(entity);
-        // Entity origins and bounding boxes may be expressed in a Sable plot.
-        AABB local = entity.getBoundingBox(), box = null;
-        for (int i = 0; i < 8; i++) {
-            Vec3 point = Sable.HELPER.projectOutOfSubLevel(entity.level(), new Vec3(
-                    (i & 1) == 0 ? local.minX : local.maxX,
-                    (i & 2) == 0 ? local.minY : local.maxY,
-                    (i & 4) == 0 ? local.minZ : local.maxZ));
-            AABB corner = new AABB(point, point);
-            box = box == null ? corner : box.minmax(corner);
-        }
+        if (!entity.isAlive()) return null;
+        AABB box = RadarMissileTarget.worldBounds(entity);
+        Vec3 center = RadarMissileTarget.isRadarMissile(entity)
+                ? box.getCenter() : MianbaoMissileCompat.getWorldPosition(entity);
         return new Observation(center, MianbaoMissileCompat.getWorldVelocity(entity), box, Set.of());
     }
 

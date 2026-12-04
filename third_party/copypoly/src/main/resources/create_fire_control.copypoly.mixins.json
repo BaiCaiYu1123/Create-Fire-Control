@@ -1,0 +1,10 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.hooya.stabilizedturret.copypoly.mixin",
+  "plugin": "com.hooya.stabilizedturret.copypoly.compat.OptionalPhysicsMixinPlugin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": ["VoxelShapeAccessor", "sable.PolyRapierPipelineMixin"],
+  "client": ["client.EditorMouseHandlerInvoker", "client.EditorGameRendererMixin", "sable.PolySingleBlockRenderMixin"],
+  "injectors": { "defaultRequire": 1 }
+}

@@ -1,6 +1,6 @@
 package com.hooya.stabilizedturret.mixin.client;
 
-import com.caca.copypoly.client.PolyScreen;
+import com.hooya.stabilizedturret.copypoly.client.PolyScreen;
 import com.hooya.stabilizedturret.client.StabilizerControllerScreen;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
@@ -17,7 +17,7 @@ public abstract class PolyArmorEditorButtonMixin {
     @Inject(method="renderWidget",at=@At("HEAD"),cancellable=true)
     private void fireControl$brass(GuiGraphics g,int mouseX,int mouseY,float partial,CallbackInfo ci){
         if(Minecraft.getInstance().screen instanceof PolyScreen&&(Object)this instanceof Button button){
-            boolean apply=button.getMessage().getContents() instanceof TranslatableContents text&&text.getKey().equals("screen.copypoly.apply");
+            boolean apply=button.getMessage().getContents() instanceof TranslatableContents text&&text.getKey().equals("screen.create_fire_control.polyhedron.apply");
             StabilizerControllerScreen.renderBrassButton(g,button,apply);ci.cancel();
         }
     }

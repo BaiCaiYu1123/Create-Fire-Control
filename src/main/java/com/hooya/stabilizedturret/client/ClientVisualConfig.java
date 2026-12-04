@@ -14,7 +14,7 @@ public final class ClientVisualConfig {
     static {
         var b = new ModConfigSpec.Builder();
         b.push("missileSmoke");
-        SMOKE_LIFETIME_MULTIPLIER = b.comment("Multiplier of each missile smoke particle's original lifetime, including native randomness. 1 preserves the installed provider exactly.")
+        SMOKE_LIFETIME_MULTIPLIER = b.comment("Lifetime multiplier for new missile smoke particles and ribbon samples. At 1, ribbons last ten seconds and particles use their original lifetimes.")
                 .defineInRange("lifetimeMultiplier", 1.0, .05, 10.0);
         b.pop().push("aircraftHud");
         SHOW_BOMB_INDICATOR = b.define("showBombIndicator", true);

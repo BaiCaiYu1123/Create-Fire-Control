@@ -1,5 +1,7 @@
 package com.hooya.stabilizedturret.network;
 
+import com.hooya.stabilizedturret.content.controller.MianbaoRackScale;
+
 import com.hooya.stabilizedturret.StabilizedTurret;
 import com.hooya.stabilizedturret.client.MathematicalMissileVisuals;
 import net.minecraft.network.RegistryFriendlyByteBuf;
@@ -22,7 +24,16 @@ public record MathematicalMissilePayload(ResourceLocation dimension, long tick, 
             StreamCodec.of(MathematicalMissilePayload::write, MathematicalMissilePayload::read);
     public record State(UUID id, ResourceLocation type, Vec3 previous, Vec3 position, Vec3 velocity,
                         float yaw, float pitch, float previousYaw, float previousPitch, int age,
-                        double airEngineAge, double groundEngineAge, double cruiseEngineAge) {}
+                        double airEngineAge, double groundEngineAge, double cruiseEngineAge, float scale) {
+        public State { scale = MianbaoRackScale.clamp(scale); }
+
+        public State(UUID id, ResourceLocation type, Vec3 previous, Vec3 position, Vec3 velocity,
+                     float yaw, float pitch, float previousYaw, float previousPitch, int age,
+                     double airEngineAge, double groundEngineAge, double cruiseEngineAge) {
+            this(id, type, previous, position, velocity, yaw, pitch, previousYaw, previousPitch,
+                    age, airEngineAge, groundEngineAge, cruiseEngineAge, 1F);
+        }
+    }
     public MathematicalMissilePayload {
         states = List.copyOf(states); removed = List.copyOf(removed);
         if (states.size() > MAX_STATES || removed.size() > 4096) throw new IllegalArgumentException("Missile packet too large");
@@ -32,7 +43,7 @@ public record MathematicalMissilePayload(ResourceLocation dimension, long tick, 
         for (State s : p.states) {
             b.writeUUID(s.id); b.writeResourceLocation(s.type); vec(b, s.previous); vec(b, s.position); vec(b, s.velocity);
             b.writeFloat(s.yaw); b.writeFloat(s.pitch); b.writeFloat(s.previousYaw); b.writeFloat(s.previousPitch);
-            b.writeVarInt(s.age); b.writeDouble(s.airEngineAge); b.writeDouble(s.groundEngineAge); b.writeDouble(s.cruiseEngineAge);
+            b.writeVarInt(s.age); b.writeDouble(s.airEngineAge); b.writeDouble(s.groundEngineAge); b.writeDouble(s.cruiseEngineAge); b.writeFloat(s.scale);
         }
         b.writeVarInt(p.removed.size()); p.removed.forEach(b::writeUUID);
     }
@@ -40,7 +51,7 @@ public record MathematicalMissilePayload(ResourceLocation dimension, long tick, 
         var dimension = b.readResourceLocation(); long tick = b.readLong(); int size = count(b, MAX_STATES);
         List<State> states = new ArrayList<>(size);
         for (int i = 0; i < size; i++) states.add(new State(b.readUUID(), b.readResourceLocation(), vec(b), vec(b), vec(b),
-                b.readFloat(), b.readFloat(), b.readFloat(), b.readFloat(), b.readVarInt(), b.readDouble(), b.readDouble(), b.readDouble()));
+                b.readFloat(), b.readFloat(), b.readFloat(), b.readFloat(), b.readVarInt(), b.readDouble(), b.readDouble(), b.readDouble(), b.readFloat()));
         size = count(b, 4096); List<UUID> removed = new ArrayList<>(size);
         for (int i = 0; i < size; i++) removed.add(b.readUUID());
         return new MathematicalMissilePayload(dimension, tick, states, removed);

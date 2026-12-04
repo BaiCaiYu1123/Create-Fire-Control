@@ -9,16 +9,23 @@ import dev.ryanhcode.sable.companion.math.Pose3d;
 import dev.ryanhcode.sable.sublevel.SubLevel;
 import dev.ryanhcode.sable.sublevel.storage.SubLevelRemovalReason;
 import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.PalettedContainer;
+import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.level.ChunkEvent;
 
 import java.lang.reflect.Method;
+import java.nio.file.Files;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 
@@ -32,6 +39,7 @@ public final class RadarVisibilityIntegrationChecks {
         boolean originalRaycastSetting = raycastSetting.get();
         raycastSetting.set(true);
         try {
+            checkGeneratedTerrain(level);
             RadarMotionMatrixChecks.check(level);
             RadarLateralMotionIntegrationChecks.check(level);
             RadarLongRangeIntegrationChecks.check(level);
@@ -162,20 +170,6 @@ public final class RadarVisibilityIntegrationChecks {
             require(!sees(scanner, level, farFrom, target(UUID.randomUUID(), farTo, Set.of()), Set.of()), "saved unloaded mountain blocks radar");
             require(level.getChunkSource().getLoadedChunksCount() == loaded, "saved terrain does not install a live chunk");
 
-            // Cold unknown terrain queues async I/O and hides the target instead of loading/generating chunks.
-            Vec3 cold = farFrom.add(1024, 0, 0);
-            scanner.clear(); next(level, 5);
-            var coldTarget = target(UUID.randomUUID(), cold.add(8, 0, 0), Set.of());
-            require(!sees(scanner, level, cold, coldTarget, Set.of()), "unknown terrain waits for confirmation");
-            require(level.getChunkSource().getLoadedChunksCount() == loaded, "cold query creates zero chunks");
-            boolean ready = false;
-            for (int i = 0; i < 100 && !ready; i++) {
-                Thread.sleep(2); next(level, 1);
-                ready = sees(scanner, level, cold, coldTarget, Set.of());
-            }
-            require(ready && level.getChunkSource().getLoadedChunksCount() == loaded,
-                    "async missing-chunk read completes without generating or installing a chunk");
-
             List<RadarVisibility.Target> crowd = new ArrayList<>();
             Vec3 crowdOrigin = from.add(1, 0, 0);
             for (int i = 0; i < 20_000; i++) crowd.add(target(new UUID(0, i + 1), crowdOrigin.add(2, 0, (i % 8) * .05), Set.of()));
@@ -211,6 +205,84 @@ public final class RadarVisibilityIntegrationChecks {
             for (SubLevel body : bodies) SubLevelContainer.getContainer(level).removeSubLevel(body, SubLevelRemovalReason.REMOVED);
             level.getServer().getWorldData().overworldData().setGameTime(originalTime);
         }
+    }
+
+    private static void checkGeneratedTerrain(ServerLevel level) throws Exception {
+        Vec3 from = new Vec3(-3_071_999.5, 200.75, 3_072_000.5);
+        ChunkPos water = new ChunkPos(BlockPos.containing(from.add(1_200, 0, 0)));
+        ChunkPos empty = new ChunkPos(BlockPos.containing(from.add(2_400, 0, 0)));
+        Vec3 blockedFrom = from.add(0, 0, 64);
+        ChunkPos hill = new ChunkPos(BlockPos.containing(blockedFrom.add(3_720, 0, 0)));
+        writeTerrain(level, water, "full", "water");
+        writeTerrain(level, empty, "structure_starts", null);
+        writeTerrain(level, hill, "noise", "stone");
+        level.getChunkSource().chunkMap.flushWorker();
+
+        var first = new ChunkPos(BlockPos.containing(from));
+        var missingRegion = level.getServer().getWorldPath(LevelResource.ROOT).resolve("region")
+                .resolve("r." + first.getRegionX() + "." + first.getRegionZ() + ".mca");
+        require(Files.notExists(missingRegion), "first region has never contained terrain");
+        int loaded = level.getChunkSource().getLoadedChunksCount();
+        var clearTarget = target(UUID.randomUUID(), from.add(4096, 0, 0), Set.of());
+        require(awaitVisibility(level, from, clearTarget), "4km ray skips unsaved gaps and an empty generation stage");
+        var blockedTarget = target(UUID.randomUUID(), blockedFrom.add(4096, 0, 0), Set.of());
+        require(!awaitVisibility(level, blockedFrom, blockedTarget), "saved terrain after unsaved gaps still blocks");
+        require(Files.notExists(missingRegion), "scanning absent terrain does not create an empty region file");
+
+        next(level, 1);
+        require(sees(new RadarVisibility(), level, from, clearTarget, Set.of()), "another radar shares cached region data");
+        var worlds = RadarVisibility.class.getDeclaredField("WORLDS"); worlds.setAccessible(true);
+        Object terrain = ((Map<?, ?>) worlds.get(null)).get(level);
+        var reads = terrain.getClass().getDeclaredField("reads"); reads.setAccessible(true);
+        require(reads.getInt(terrain) == 0, "the same clear path reuses its region and chunk results without new reads");
+        var saved = terrain.getClass().getDeclaredField("saved"); saved.setAccessible(true);
+        require(((Map<?, ?>) saved.get(terrain)).size() == 3, "only the three stored chunks are read into the palette cache");
+
+        next(level, 101);
+        var shortTarget = target(UUID.randomUUID(), from.add(8, 0, 0), Set.of());
+        require(sees(new RadarVisibility(), level, from, shortTarget, Set.of()),
+                "refreshing a known empty region does not interrupt visibility");
+
+        ChunkPos newlySaved = new ChunkPos(BlockPos.containing(from.add(160, 0, 0)));
+        writeTerrain(level, newlySaved, "full", "stone");
+        level.getChunkSource().chunkMap.flushWorker();
+        NeoForge.EVENT_BUS.post(new ChunkEvent.Unload(new LevelChunk(level, newlySaved)));
+        require(!awaitVisibility(level, from, clearTarget), "a generated chunk invalidates a prior absent result on unload");
+        require(level.getChunkSource().getLoadedChunksCount() == loaded, "no ray loads or generates chunks");
+        StabilizedTurret.LOGGER.info("RADAR GENERATED TERRAIN PASS: 4km sparse save, empty generation stage, water, saved terrain beyond gaps, first unload invalidates absence, shared cache, zero chunk loads");
+    }
+
+    private static void writeTerrain(ServerLevel level, ChunkPos pos, String status, String block) {
+        CompoundTag chunk = new CompoundTag();
+        chunk.putInt("xPos", pos.x);
+        chunk.putInt("zPos", pos.z);
+        chunk.putString("Status", "minecraft:" + status);
+        ListTag sections = new ListTag();
+        if (block != null) {
+            CompoundTag state = new CompoundTag();
+            state.putString("Name", "minecraft:" + block);
+            ListTag palette = new ListTag();
+            palette.add(state);
+            CompoundTag states = new CompoundTag();
+            states.put("palette", palette);
+            CompoundTag section = new CompoundTag();
+            section.putByte("Y", (byte) (200 >> 4));
+            section.put("block_states", states);
+            sections.add(section);
+        }
+        chunk.put("sections", sections);
+        level.getChunkSource().chunkMap.write(pos, chunk).join();
+    }
+
+    private static boolean awaitVisibility(ServerLevel level, Vec3 from, RadarVisibility.Target target) throws InterruptedException {
+        RadarVisibility scanner = new RadarVisibility();
+        for (int i = 0; i < 20; i++) {
+            next(level, 1);
+            boolean visible = sees(scanner, level, from, target, Set.of());
+            if (!scanner.isPending(target.id())) return visible;
+            Thread.sleep(25);
+        }
+        throw new AssertionError("saved terrain ray did not finish: " + from);
     }
 
     @SuppressWarnings("unchecked")

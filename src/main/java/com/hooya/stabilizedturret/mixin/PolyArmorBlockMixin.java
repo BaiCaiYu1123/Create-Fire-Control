@@ -1,6 +1,6 @@
 package com.hooya.stabilizedturret.mixin;
 
-import com.caca.copypoly.PolyBlock;
+import com.hooya.stabilizedturret.copypoly.PolyBlock;
 import com.hooya.stabilizedturret.content.armor.*;
 import com.hooya.stabilizedturret.registry.ModArmorUpgrades;
 import net.minecraft.core.*;
@@ -24,7 +24,7 @@ import java.util.*;
 public abstract class PolyArmorBlockMixin {
     @Inject(method="openEditor",at=@At("HEAD"),cancellable=true)
     private void fireControl$editablePerforation(Level level,BlockPos pos,Player player,CallbackInfo ci){
-        if(level.getBlockEntity(pos) instanceof com.caca.copypoly.PolyBlockEntity be&&be instanceof PolyArmorAccess armor&&armor.fireControl$armorDamage().damaged()){
+        if(level.getBlockEntity(pos) instanceof com.hooya.stabilizedturret.copypoly.PolyBlockEntity be&&be instanceof PolyArmorAccess armor&&armor.fireControl$armorDamage().damaged()){
             if(player instanceof net.minecraft.server.level.ServerPlayer server&&player.mayBuild()&&level.mayInteract(player,pos))
                 com.hooya.stabilizedturret.registry.PolyArmorMenus.open(server,pos,be);
             ci.cancel();

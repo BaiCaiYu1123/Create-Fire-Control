@@ -4,11 +4,15 @@
 
 ## 基础环境（Sable 2.x）
 
+开发环境默认使用 NeoForge 21.1.248。航空学 1.3.3 要求 NeoForge 21.1.247 或更高。测试旧组合可用 `-Paeronautics_version=1.3.2 -Pneo_version=21.1.230`，并提供对应版本的航空学与 Simulated JAR。
+
 多面体装甲的可选终端弹道兼容编译接口需要本地
 `libs/cbc_terminal_ballistics-0.3.5-neoforge.jar`（也可用 `-PterminalBallisticsJar=完整路径`）。
 此 JAR 仅用于编译，不进入发行包；安装终端弹道学时才启用对应 mixin。
 开发运行时用 `-PterminalBallisticsRuntime=true`，同时提供其必需前置
 `libs/copycats-3.0.11+mc.1.21.1-neoforge.jar` 或 `-PcopycatsJar=完整路径`。
+测试终端弹道学 `2.3.0`（模组内部版本 `0.4.0`）时，用
+`-PterminalBallisticsRuntimeJar=完整路径` 指向该 JAR，编译仍使用 `0.3.5-neoforge` 的接口。
 
 多面体装甲的放置粒子回归可用 `-PeffortlessJar=完整路径` 临时加载本地
 Effortless 3.4.0（LGPLv3）作为测试运行依赖。省略此参数即可验证未安装环境；
@@ -16,11 +20,11 @@ Effortless 3.4.0（LGPLv3）作为测试运行依赖。省略此参数即可验�
 
 - `libs/create-1.21.1-6.0.10.jar`
 - `libs/compat-latest/sable-neoforge-1.21.1-2.0.6.jar`
-- `libs/compat-latest/create-aeronautics-bundled-1.21.1-1.3.2.jar`
-- `libs/compat-latest/simulated-neoforge-1.21.1-1.3.2.jar`（从 Aeronautics bundled JAR 中提取，仅供编译；运行时由航空学内置，无需单独安装）
+- `libs/compat-latest/create-aeronautics-bundled-1.21.1-1.3.3.jar`
+- `libs/compat-latest/simulated-neoforge-1.21.1-1.3.3.jar`（从航空学 JAR 的 ``META-INF/jarjar/`` 中提取，供编译和部分开发测试使用。正式运行时随航空学加载）
 - `libs/compat-latest/sable-rapier-1.21.1-2.0.6.jar`（从 Sable 主 JAR 的 `META-INF/jarjar/` 中提取，仅供编译）
 
-面包军火库（Mianbao's NewModernWarfare）是模组发行运行时的必需依赖，版本必须大于等于 2.7.1，对应 NeoForge 版本范围 `[2.7.1,)`。由于本仓库不分发其 JAR，请在需要本地启动或编译其公开类型时传入符合此版本要求的 JAR：
+面包军火库（Mianbao's NewModernWarfare）是模组发行运行时的必需依赖，最低版本为正式版 `2.7.1`，对应 NeoForge 版本范围 `[2.7.1,)`。由于本仓库不分发其 JAR，请在需要本地启动或编译其公开类型时传入符合此版本要求的 JAR。
 
 ```powershell
 .\gradlew.bat runClient -PmianbaoJar='D:\mods\mianbaos-modernwarfare.jar'

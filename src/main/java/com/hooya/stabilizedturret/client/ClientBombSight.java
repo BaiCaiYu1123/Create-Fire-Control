@@ -108,7 +108,7 @@ public final class ClientBombSight {
         float interpolation = Mth.clamp((minecraft.level.getGameTime() - impactTick + partial) / 2.0F, 0, 1);
         Vec3 impact = previousImpact == null ? state.impact() : previousImpact.lerp(state.impact(), interpolation);
         Vec3 camera = event.getCamera().getPosition();
-        double radius = BombSightScale.worldRadius(impact.add(0, BombSightGeometry.SURFACE_LIFT, 0).subtract(camera),
+        double radius = 0.5 * BombSightScale.worldRadius(impact.add(0, BombSightGeometry.SURFACE_LIFT, 0).subtract(camera),
                 event.getModelViewMatrix(), event.getProjectionMatrix(), (double) minecraft.getWindow().getWidth() / minecraft.getWindow().getHeight());
         if (radius <= 0 || !Double.isFinite(radius)) return;
         long now = minecraft.level.getGameTime();

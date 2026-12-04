@@ -9,7 +9,9 @@ import dev.ryanhcode.sable.sublevel.ServerSubLevel;
 import dev.simulated_team.simulated.util.SimAssemblyHelper;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.gametest.framework.GameTestServer;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.FullChunkStatus;
 import net.minecraft.world.entity.Entity;
@@ -22,6 +24,7 @@ import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import org.joml.Vector3d;
 
 import java.lang.reflect.Method;
@@ -33,24 +36,42 @@ import java.nio.file.Path;
 public final class RadarScanIntegration {
     @SubscribeEvent
     public static void start(ServerStartedEvent event) {
+        if (!(event.getServer() instanceof GameTestServer)) runChecks(event.getServer());
+    }
+
+    @SubscribeEvent
+    public static void firstGameTestTick(ServerTickEvent.Post event) {
+        MinecraftServer server = event.getServer();
+        // The socket-free server initializes its shutdown test tracker during its first tick.
+        if (server instanceof GameTestServer && server.getTickCount() == 1) runChecks(server);
+    }
+
+    private static void runChecks(MinecraftServer server) {
         Throwable failure = null;
         try {
-            if (Boolean.getBoolean("create_fire_control.radarMemoryChecks"))
-                com.hooya.stabilizedturret.content.controller.RadarMemoryIntegrationChecks.check(event.getServer().overworld());
+            ServerLevel level = server.overworld();
+            if (Boolean.getBoolean("create_fire_control.radarDiscoveryChecks")) {
+                if (Boolean.getBoolean("create_fire_control.radarColdCrowdOnly"))
+                    com.hooya.stabilizedturret.content.controller.RadarColdAcquisitionChecks.check(level);
+                com.hooya.stabilizedturret.content.controller.RadarDiscoverySchedulingChecks.check(level);
+            } else if (Boolean.getBoolean("create_fire_control.radarMemoryChecks"))
+                com.hooya.stabilizedturret.content.controller.RadarMemoryIntegrationChecks.check(level);
             else if (Boolean.getBoolean("create_fire_control.missileLockToggleChecks"))
-                com.hooya.stabilizedturret.content.controller.MissileLockToggleIntegrationChecks.check(event.getServer().overworld());
+                com.hooya.stabilizedturret.content.controller.MissileLockToggleIntegrationChecks.check(level);
             else if (Boolean.getBoolean("create_fire_control.radarColdAcquisitionOnly"))
-                com.hooya.stabilizedturret.content.controller.RadarColdAcquisitionChecks.check(event.getServer().overworld());
+                com.hooya.stabilizedturret.content.controller.RadarColdAcquisitionChecks.check(level);
             else if (Boolean.getBoolean("create_fire_control.radarOcclusionChecks"))
-                com.hooya.stabilizedturret.content.controller.RadarVisibilityIntegrationChecks.check(event.getServer().overworld());
-            else check(event.getServer().overworld());
+                com.hooya.stabilizedturret.content.controller.RadarVisibilityIntegrationChecks.check(level);
+            else check(level);
         } catch (Throwable error) {
             failure = error;
             StabilizedTurret.LOGGER.error("DISPLAY RADAR SCAN CHECK FAILED", error);
         } finally {
             try {
                 String result = failure == null
-                        ? Boolean.getBoolean("create_fire_control.radarMemoryChecks")
+                        ? Boolean.getBoolean("create_fire_control.radarDiscoveryChecks")
+                        ? "PASS: cold 4km target acquisition while a different target is tracked in motion, fixed read cap and zero chunk loads"
+                        : Boolean.getBoolean("create_fire_control.radarMemoryChecks")
                         ? "PASS: radar 3/2-second memory, reacquisition, expiry, manual cancel, power off, real-contact/guidance/RWR separation"
                         : Boolean.getBoolean("create_fire_control.missileLockToggleChecks")
                         ? "PASS: shared radar/IR/AGM occlusion switch; default off; initial acquisition, sustained locks, same-tick launch readiness; repeated toggles behind one unchanged wall; both AGM types; fluids; no chunk loads"
@@ -68,7 +89,7 @@ public final class RadarScanIntegration {
             } catch (Exception error) {
                 throw new RuntimeException(error);
             } finally {
-                event.getServer().halt(false);
+                server.halt(false);
             }
         }
     }

@@ -16,55 +16,17 @@ remote weapon control.
 [[mixins]]
 config="create_fire_control.mixins.json"
 
-# MIT component kept in third_party/copypoly; this does not relicense Fire Control.
-[[mods]]
-modId="copypoly"
-version="1.9.1"
-displayName="CopyPoly (bundled with Fire Control)"
-authors="caca"
-license="MIT"
-description='''
-CopyPoly 1.9.1 by caca, bundled under the MIT License.
-Full in-world polyhedron editor, material copying, topology and Sable physics.
-Only com.caca.copypoly and the identified CopyPoly resources are MIT licensed.
-See META-INF/licenses/copypoly-MIT.txt and META-INF/notices/copypoly.txt.
-'''
-
 [[mixins]]
-config="copypoly.mixins.json"
+config="create_fire_control.custom_bearing.mixins.json"
 
-[[dependencies.copypoly]]
-modId="neoforge"
-type="required"
-versionRange="[21.1.125,21.2)"
-ordering="NONE"
-side="BOTH"
-
-[[dependencies.copypoly]]
-modId="minecraft"
-type="required"
-versionRange="[1.21.1,1.21.2)"
-ordering="NONE"
-side="BOTH"
-
-[[dependencies.copypoly]]
-modId="create"
-type="required"
-versionRange="[6.0.0,6.1)"
-ordering="AFTER"
-side="BOTH"
-
-[[dependencies.copypoly]]
-modId="sable"
-type="optional"
-versionRange="[2.0.6,2.1)"
-ordering="AFTER"
-side="BOTH"
+# See META-INF/notices/copypoly.txt for the MIT armor editor.
+[[mixins]]
+config="create_fire_control.copypoly.mixins.json"
 
 [[dependencies.${mod_id}]]
 modId="neoforge"
 type="required"
-versionRange="[${neo_version},)"
+versionRange="${neo_version_range}"
 ordering="NONE"
 side="BOTH"
 
@@ -92,14 +54,14 @@ side="BOTH"
 [[dependencies.${mod_id}]]
 modId="aeronautics_bundled"
 type="required"
-versionRange="[1.2.1,1.2.2),[1.3.0,1.3.3)"
+versionRange="[1.2.1,1.2.2),[1.3.0,1.3.4)"
 ordering="AFTER"
 side="BOTH"
 
 [[dependencies.${mod_id}]]
 modId="simulated"
 type="required"
-versionRange="[1.2.1,1.2.2),[1.3.0,1.3.3)"
+versionRange="[1.2.1,1.2.2),[1.3.0,1.3.4)"
 ordering="AFTER"
 side="BOTH"
 
@@ -163,6 +125,13 @@ modId="mianbaos_modernwarfare"
 type="required"
 versionRange="[2.7.1,)"
 ordering="AFTER"
+side="BOTH"
+
+[[dependencies.${mod_id}]]
+modId="create_flight_control"
+type="optional"
+versionRange="[0.8.5,)"
+ordering="NONE"
 side="BOTH"
 
 [[dependencies.${mod_id}]]

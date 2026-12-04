@@ -29,7 +29,8 @@ dependencies {
             .map { file(it) }.getOrElse(file('libs/cbc_terminal_ballistics-0.3.5-neoforge.jar'))
     compileOnly files(terminalBallisticsJar)
     if (providers.gradleProperty('terminalBallisticsRuntime').getOrElse('false').toBoolean()) {
-        localRuntime files(terminalBallisticsJar)
+        localRuntime files(providers.gradleProperty('terminalBallisticsRuntimeJar')
+                .map { file(it) }.getOrElse(terminalBallisticsJar))
         localRuntime files(providers.gradleProperty('copycatsJar')
                 .getOrElse('libs/copycats-3.0.11+mc.1.21.1-neoforge.jar'))
     }
@@ -79,14 +80,14 @@ if (providers.gradleProperty('copypolyGameTests').getOrElse('false').toBoolean()
         copypolyGameTestServer {
             runType 'gameTestServer'
             modSource project.sourceSets.copypolyGameTest
-            systemProperty 'neoforge.enabledGameTestNamespaces', 'copypoly'
+            systemProperty 'neoforge.enabledGameTestNamespaces', 'create_fire_control'
             systemProperty 'copypoly.persistencePhase',
                     providers.gradleProperty('copypolyPersistencePhase').getOrElse('')
         }
     }
     // The upstream Sable tests exercise real native physics.
     dependencies {
-        localRuntime files('libs/compat-latest/simulated-neoforge-1.21.1-1.3.2.jar',
+        localRuntime files(project.simulatedJar,
                 'libs/compat-latest/sable-rapier-1.21.1-2.0.6.jar')
     }
     def gameTestLog = layout.projectDirectory.dir(providers.gradleProperty('runRoot').getOrElse('run'))
@@ -105,7 +106,7 @@ if (providers.gradleProperty('copypolyGameTests').getOrElse('false').toBoolean()
 }
 if (providers.gradleProperty('copypolyClientSmoke').getOrElse('false').toBoolean()) {
     dependencies {
-        localRuntime files('libs/compat-latest/simulated-neoforge-1.21.1-1.3.2.jar',
+        localRuntime files(project.simulatedJar,
                 'libs/compat-latest/sable-rapier-1.21.1-2.0.6.jar')
     }
     runs.client {
@@ -126,7 +127,7 @@ if (providers.gradleProperty('copypolyClientSmoke').getOrElse('false').toBoolean
         argument '1280'
         argument '--height'
         argument '800'
-        ['clientSmoke', 'editorSmoke', 'collisionSmoke', 'collisionControl', 'sableEditorSmoke',
+        ['clientSmoke', 'fusionTextureSmoke', 'editorSmoke', 'cameraRecoverySmoke', 'collisionSmoke', 'collisionControl', 'sableEditorSmoke',
          'vertexClipboardSmoke', 'freeformSmoke', 'customVertexSmoke', 'topologySmoke', 'lineSmoke'].each { key ->
             systemProperty "copypoly.${key}", providers.gradleProperty("copypoly.${key}").getOrElse('false')
         }
@@ -248,10 +249,15 @@ tasks.register('verifyCopypolyJar') {
             read('META-INF/notices/drivebywire-model.txt')
             read('META-INF/licenses/drivebywire-model-MIT.txt')
             def metadata = read('META-INF/neoforge.mods.toml')
-            if (!metadata.contains('modId="copypoly"') || !metadata.contains('modId="create_fire_control"')
-                    || !metadata.contains('config="copypoly.mixins.json"')
+            if ((metadata =~ /(?m)^\s*modId\s*=\s*"copypoly"\s*$/).find()
+                    || !metadata.contains('modId="create_fire_control"')
+                    || !metadata.contains('config="create_fire_control.copypoly.mixins.json"')
                     || !metadata.contains('license="Original Fire Control work All Rights Reserved;'))
-                throw new GradleException('Missing bundled mod identity, mixin configuration or distinct license declaration.')
+                throw new GradleException('Incorrect Fire Control identity, armor mixin configuration or license declaration.')
+            if (zip.entries().any { entry ->
+                ['com/caca/copypoly/', 'assets/copypoly/', 'data/copypoly/'].any { entry.name.startsWith(it) }
+                    || entry.name == 'copypoly.mixins.json'
+            }) throw new GradleException('The standalone CopyPoly package or resources are present in the Fire Control JAR.')
             def tag = new groovy.json.JsonSlurper().parseText(read(sharedPickaxeTag))
             if (!tag.values.containsAll(['create_fire_control:camouflaged_polyhedral_armor', 'create_fire_control:tiger_i_engine']))
                 throw new GradleException('The shared pickaxe tag must include both components.')

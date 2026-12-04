@@ -1,6 +1,7 @@
 package com.hooya.stabilizedturret.registry;
 
 import com.hooya.stabilizedturret.StabilizedTurret;
+import com.hooya.stabilizedturret.content.bearing.custom.CustomBearings;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.CreativeModeTab;
@@ -22,6 +23,7 @@ public final class ModCreativeTabs {
                         output.accept(ModItems.WIRELESS_CONTROLLER.get());
                         output.accept(ModItems.WIRELESS_SIGNAL_PROCESSOR.get());
                         output.accept(ModItems.STABILIZER_CONTROLLER.get());
+                        output.accept(CustomBearings.ITEM.get());
                         output.accept(ModItems.CONNECTED_DISPLAY.get());
                         output.accept(ModItems.CONNECTED_DISPLAY_CONSOLE.get());
                         output.accept(ModItems.IFF_TRANSPONDER.get());
@@ -29,8 +31,9 @@ public final class ModCreativeTabs {
                         output.accept(ModItems.ZTZ99A_DIESEL_ENGINE.get());
                         output.accept(ModItems.TIGER_I_ENGINE.get());
                         output.accept(ModItems.DF_26_BALLISTIC_MISSILE.get());
-                        output.accept(com.caca.copypoly.Copypoly.ITEM.get());
+                        output.accept(com.hooya.stabilizedturret.copypoly.Copypoly.ITEM.get());
                         output.accept(ModItems.COMPOSITE_ARMOR_PLATE.get());
+                        output.accept(ModItems.FOLDING_MAGAZINE.get());
 
                         boolean cbcModernWarfareLoaded =
                                 ModList.get().isLoaded("cbcmodernwarfare");

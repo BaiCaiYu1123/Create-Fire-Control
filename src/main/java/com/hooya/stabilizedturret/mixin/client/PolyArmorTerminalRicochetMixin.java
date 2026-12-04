@@ -1,6 +1,6 @@
 package com.hooya.stabilizedturret.mixin.client;
 
-import com.caca.copypoly.PolyBlock;
+import com.hooya.stabilizedturret.copypoly.PolyBlock;
 import com.cbc_terminal_ballistics.network.ClientboundImpactOutcomePacket;
 import com.hooya.stabilizedturret.content.armor.ArmorRicochet;
 import net.minecraft.client.Minecraft;

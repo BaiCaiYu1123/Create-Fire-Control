@@ -1,8 +1,10 @@
 package com.hooya.stabilizedturret.content.armor;
 
-import com.caca.copypoly.Copypoly;
-import com.caca.copypoly.PolyBlockEntity;
+import com.hooya.stabilizedturret.copypoly.Copypoly;
+import com.hooya.stabilizedturret.copypoly.PolyBlockEntity;
+import com.hooya.stabilizedturret.copypoly.geometry.Polyhedron;
 import com.hooya.stabilizedturret.registry.ModItems;
+import com.mojang.authlib.GameProfile;
 import com.simibubi.create.AllBlocks;
 import com.simibubi.create.AllItems;
 import com.simibubi.create.AllRecipeTypes;
@@ -22,8 +24,15 @@ import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
+import net.minecraft.network.Connection;
+import net.minecraft.network.PacketSendListener;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.PacketFlow;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.network.CommonListenerCookie;
+import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.inventory.ContainerLevelAccess;
@@ -42,14 +51,106 @@ import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.fml.ModList;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 import rbasamoyai.createbigcannons.block_armor_properties.BlockArmorPropertiesHandler;
 
 import java.util.List;
+import java.util.UUID;
 
 @PrefixGameTestTemplate(false)
 public final class CompositeArmorGameTests {
     private static final BlockPos POS = new BlockPos(2, 2, 2);
+
+    @GameTest(template = "empty", templateNamespace = "create_fire_control")
+    public static void plateRepairsOnlyBoresOnTheClickedArmor(GameTestHelper helper) {
+        var first = damagedArmor(helper, POS);
+        var neighbor = damagedArmor(helper, POS.east());
+        var block = (PolyBlockEntity) helper.getBlockEntity(POS);
+        var damage = first.fireControl$armorDamage();
+        damage.install(EditableArmorMesh.from(ArmorMesh.of(Polyhedron.CUBE))
+                .transform(p -> p.multiply(1, .75, 1), false));
+        damage.add(ArmorHole.along(new Vec3(.5, .4, 0), new Vec3(0, 0, 1)));
+        block.setMaterial(Blocks.IRON_BLOCK.defaultBlockState());
+        first.fireControl$setArmorLevel(4);
+        var original = damage.meshWithoutHoles(block.poly());
+        int revision = block.revision();
+        var player = repairPlayer(helper, block.getBlockPos());
+        var plate = new ItemStack(ModItems.COMPOSITE_ARMOR_PLATE.get(), 2);
+        player.setItemInHand(InteractionHand.OFF_HAND, plate);
+
+        helper.assertTrue(repairClick(player, InteractionHand.OFF_HAND, block.getBlockPos()), "Single repair did not consume the click");
+        helper.assertTrue(damage.holes().isEmpty() && damage.mesh(block.poly()).equals(original), "Repair discarded the edited surface");
+        helper.assertTrue(first.fireControl$armorLevel() == 4 && block.getMaterial().is(Blocks.IRON_BLOCK)
+                && block.revision() > revision, "Repair lost armor data or did not publish its update");
+        helper.assertTrue(!neighbor.fireControl$armorDamage().holes().isEmpty() && plate.getCount() == 1,
+                "Ordinary right-click repaired a neighbor or paid the wrong amount");
+        helper.assertTrue(!repairClick(player, InteractionHand.OFF_HAND, block.getBlockPos()) && plate.getCount() == 1,
+                "Undamaged armor consumed a plate");
+
+        player.getAbilities().instabuild = true;
+        helper.assertTrue(repairClick(player, InteractionHand.OFF_HAND, block.getBlockPos().east())
+                && neighbor.fireControl$armorDamage().holes().isEmpty() && plate.getCount() == 1,
+                "Creative repair did not remove the bore for free");
+        helper.succeed();
+    }
+
+    @GameTest(template = "empty", templateNamespace = "create_fire_control")
+    public static void ultimineKeyRepairsTheSelectedArmorUntilPlatesRunOut(GameTestHelper helper) {
+        if (!ModList.get().isLoaded("ftbultimine")) {
+            helper.succeed();
+            return;
+        }
+        var first = damagedArmor(helper, POS);
+        var second = damagedArmor(helper, POS.east());
+        var third = damagedArmor(helper, POS.east(2));
+        var pos = helper.absolutePos(POS);
+        var player = repairPlayer(helper, pos);
+        var plate = new ItemStack(ModItems.COMPOSITE_ARMOR_PLATE.get(), 2);
+        player.setItemInHand(InteractionHand.MAIN_HAND, plate);
+        UltimineProbe.press(player);
+        helper.assertTrue(repairClick(player, InteractionHand.MAIN_HAND, pos), "Ultimine repair did not consume the click");
+        helper.assertTrue(first.fireControl$armorDamage().holes().isEmpty() && second.fireControl$armorDamage().holes().isEmpty(),
+                "The actual Ultimine right-click hook did not repair both selected blocks");
+        helper.assertTrue(!third.fireControl$armorDamage().holes().isEmpty() && plate.isEmpty(),
+                "Chain repair continued after the player ran out of plates");
+        helper.succeed();
+    }
+
+    private static final class UltimineProbe {
+        static void press(ServerPlayer player) {
+            dev.ftb.mods.ftbultimine.FTBUltimine.getInstance().getOrCreatePlayerData(player).setPressed(true);
+        }
+    }
+
+    private static PolyArmorAccess damagedArmor(GameTestHelper helper, BlockPos pos) {
+        helper.setBlock(pos, Copypoly.POLY.get());
+        var armor = (PolyArmorAccess) helper.getBlockEntity(pos);
+        armor.fireControl$armorDamage().add(ArmorHole.along(new Vec3(.5, .5, 0), new Vec3(0, 0, 1)));
+        armor.fireControl$armorChanged();
+        return armor;
+    }
+
+    private static ServerPlayer repairPlayer(GameTestHelper helper, BlockPos anchor) {
+        var level = helper.getLevel();
+        var profile = new GameProfile(UUID.randomUUID(), "armor-test");
+        var cookie = CommonListenerCookie.createInitial(profile, false);
+        var player = new ServerPlayer(level.getServer(), level, profile, cookie.clientInformation());
+        player.connection = new ServerGamePacketListenerImpl(level.getServer(),
+                new Connection(PacketFlow.SERVERBOUND), player, cookie) {
+            @Override public void send(Packet<?> packet, PacketSendListener listener) {
+                // Ultimine sends cooldown sync on a successful action. This probe has no client.
+            }
+        };
+        player.moveTo(anchor.getX() + .2, anchor.getY() + .5 - player.getEyeHeight(), anchor.getZ() - 1.5, 0, 0);
+        return player;
+    }
+
+    private static boolean repairClick(ServerPlayer player, InteractionHand hand, BlockPos pos) {
+        var hit = new BlockHitResult(Vec3.atLowerCornerOf(pos).add(.2, .5, 0), Direction.NORTH, pos, false);
+        return NeoForge.EVENT_BUS.post(new PlayerInteractEvent.RightClickBlock(player, hand, pos, hit)).isCanceled();
+    }
 
     @GameTest(template = "empty", templateNamespace = "copypoly")
     public static void smithingConsumesOnlyPlatesUsed(GameTestHelper helper) {

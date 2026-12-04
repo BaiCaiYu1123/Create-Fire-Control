@@ -23,7 +23,12 @@ public final class NativeArticulatedServoPredictionChecks {
             for(double dt:new double[]{1.0/40,1.0/120})for(double yaw:new double[]{.5,1.5})for(double rootGoal:new double[]{0,.06})for(double linear:new double[]{0,.04})for(double cap:new double[]{20,10000})for(int mask:new int[]{63,47})for(boolean staffFirst:new boolean[]{false,true})run(dt,yaw,rootGoal,linear,cap,mask,staffFirst);
             for(double dt:new double[]{1.0/40,1.0/120})for(boolean springOnly:new boolean[]{false,true})for(double cap:new double[]{20,10000})runSingleGainWorldMotor(dt,springOnly,cap);
             for(double dt:new double[]{1.0/40,1.0/120})for(double yaw:new double[]{2.9,3.3})for(double childTilt:new double[]{0,.06})runMutableGenericWorldFrames(dt,yaw,childTilt);
-            for(double dt:new double[]{1.0/40,1.0/120})for(double angle:new double[]{-.1,.1})runChildOnlyActuator(dt,angle);
+            for (double dt : new double[]{1.0/40, 1.0/120}) {
+                for (double angle : new double[]{-.1, .1}) {
+                    runChildOnlyActuator(dt, angle, false);
+                    runChildOnlyActuator(dt, angle, true);
+                }
+            }
             for(double dt:new double[]{1.0/40,1.0/120})for(double angle:new double[]{-.5,-Math.toRadians(10),0,Math.toRadians(20),.5})
                 for(double goal:new double[]{-.6,.6})runPitchStop(dt,angle,goal);
             for(double dt:new double[]{1.0/40,1.0/120})for(boolean generic:new boolean[]{false,true})
@@ -193,34 +198,50 @@ public final class NativeArticulatedServoPredictionChecks {
             cases++;
         } finally {Rapier3D.dispose(scene);}
     }
-    private static void runChildOnlyActuator(double dt,double angle) {
+    private static void runChildOnlyActuator(double dt,double angle,boolean reinforced) {
         long scene=Rapier3D.initialize(0,0,0,0);
         try {
             Rapier3D.configFrequencyAndDamping(40,5);Rapier3D.configSolverIterations(18,2,2);Rapier3D.configMinIslandSize(128);
             Quaterniond frame=BearingServoMath.hingeFrame(new Quaterniond(),0);
+            Vector3d parentAnchor = reinforced ? new Vector3d(.3, .7, .1) : new Vector3d();
+            Vector3d childAnchor = reinforced ? new Vector3d(-.4, .1, .25) : new Vector3d();
+            Vector3d childCenter = reinforced ? new Vector3d(.69, .61, -.16) : new Vector3d();
             Rapier3D.createBox(scene,1,7.5,.5,.5,.5,pose(new Vector3d(),new Quaterniond()));
-            Rapier3D.createBox(scene,2,3,.5,.5,.5,pose(new Vector3d(),new Quaterniond()));
-            long hinge=Rapier3D.addGenericConstraint(scene,1,2,0,0,0,frame.x,frame.y,frame.z,frame.w,
-                    0,0,0,frame.x,frame.y,frame.z,frame.w,0b110111);
+            Rapier3D.createBox(scene,2,3,.5,.5,.5,pose(childCenter,new Quaterniond()));
+            long hinge=Rapier3D.addGenericConstraint(scene,1,2,parentAnchor.x,parentAnchor.y,parentAnchor.z,
+                    frame.x,frame.y,frame.z,frame.w,childAnchor.x,childAnchor.y,childAnchor.z,
+                    frame.x,frame.y,frame.z,frame.w,reinforced ? 0b110000 : 0b110111);
             Rapier3D.setConstraintContactsEnabled(scene,hinge,false);
             Rapier3D.setConstraintMotor(scene,hinge,3,0,0,0,true,0);
+            if (reinforced) {
+                for (int axis = 0; axis < 3; axis++) {
+                    Rapier3D.setConstraintMotor(scene, hinge, axis, 0, BearingHinge.POSITION_STIFFNESS,
+                            BearingHinge.POSITION_DAMPING, false, 0);
+                }
+            }
             long actuator=Rapier3D.addGenericConstraint(scene,-1,2,0,0,0,frame.x,frame.y,frame.z,frame.w,
                     0,0,0,frame.x,frame.y,frame.z,frame.w,0);
             Rapier3D.setConstraintMotor(scene,actuator,3,angle,120000,1000,true,10000);
             var input=List.of(new ArticulatedServoPredictor.BodyState(7.5,new Matrix3d().scaling(1.25),new Vector3d(),new Quaterniond(),new Vector3d(),new Vector3d()),
-                    new ArticulatedServoPredictor.BodyState(3,new Matrix3d().scaling(.5),new Vector3d(),new Quaterniond(),new Vector3d(),new Vector3d()));
-            var drive=new ArticulatedServoPredictor.HingeMotor(0,1,new Vector3d(),new Vector3d(),frame,frame,angle,120000,1000,10000,0,true,1);
+                    new ArticulatedServoPredictor.BodyState(3,new Matrix3d().scaling(.5),childCenter,new Quaterniond(),new Vector3d(),new Vector3d()));
+            var drive=new ArticulatedServoPredictor.HingeMotor(0,1,parentAnchor,childAnchor,frame,frame,angle,120000,1000,10000,0,true,1);
+            if (reinforced) drive = drive.withReinforcedPosition();
             var predicted=ArticulatedServoPredictor.predict(input,List.of(drive),null,new Vector3d(),dt,18,2,2,550,4,false).bodies();
             Rapier3D.step(scene,dt);
             double[] parent=new double[7],child=new double[7],omega=new double[3];
             Rapier3D.getPose(scene,1,parent);Rapier3D.getPose(scene,2,child);Rapier3D.getAngularVelocity(scene,1,omega);
             double rootError=error(new Quaterniond(parent[3],parent[4],parent[5],parent[6]),predicted.get(0).orientation());
             double childError=error(new Quaterniond(child[3],child[4],child[5],child[6]),predicted.get(1).orientation());
-            if(rootError>=.001 || childError>=.001)throw new AssertionError("Child-only native prediction mismatch: "+rootError+" / "+childError);
-            if(new Vector3d(omega[0],omega[1],omega[2]).length()>1e-7)throw new AssertionError("Actuator feeds rotational reaction to carrier");
+            double positionError = Math.max(predicted.get(0).position().distance(parent[0], parent[1], parent[2]),
+                    predicted.get(1).position().distance(child[0], child[1], child[2]));
+            if(rootError>=.001 || childError>=.001 || positionError>=1e-6)
+                throw new AssertionError("Child-only native prediction mismatch (reinforced=" + reinforced + "): "
+                        + rootError + " / " + childError + " / " + positionError);
+            if(!reinforced && new Vector3d(omega[0],omega[1],omega[2]).length()>1e-7)throw new AssertionError("Actuator feeds rotational reaction to carrier");
             if(error(new Quaterniond(child[3],child[4],child[5],child[6]),new Quaterniond())<.01)throw new AssertionError("Child-only actuator did not rotate the child");
             maximumRotationError=Math.max(maximumRotationError,Math.max(rootError,childError));cases++;
-            System.out.printf(Locale.ROOT,"child-only drive %.0f Hz: child prediction %.9f degrees; carrier omega %.12f rad/s%n",1/dt,childError,new Vector3d(omega[0],omega[1],omega[2]).length());
+            maximumPositionError = Math.max(maximumPositionError, positionError);
+            System.out.printf(Locale.ROOT,"child-only drive %.0f Hz (reinforced=%s): child prediction %.9f degrees; carrier omega %.12f rad/s%n",1/dt,reinforced,childError,new Vector3d(omega[0],omega[1],omega[2]).length());
         } finally {Rapier3D.dispose(scene);}
     }
     private static void runMutableGenericWorldFrames(double dt,double yaw,double childTilt) {

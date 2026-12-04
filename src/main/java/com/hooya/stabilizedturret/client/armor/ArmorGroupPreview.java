@@ -1,9 +1,11 @@
 package com.hooya.stabilizedturret.client.armor;
 
-import com.caca.copypoly.PolyBlockEntity;
-import com.caca.copypoly.client.PolyModel;
-import com.caca.copypoly.client.PolyScreen;
-import com.caca.copypoly.geometry.Polyhedron;
+import com.hooya.stabilizedturret.copypoly.PolyBlockEntity;
+import com.hooya.stabilizedturret.copypoly.TextureConnections;
+import com.hooya.stabilizedturret.copypoly.client.PolyModel;
+import com.hooya.stabilizedturret.copypoly.client.PolyScreen;
+import com.hooya.stabilizedturret.copypoly.geometry.Polyhedron;
+import com.hooya.stabilizedturret.copypoly.geometry.TextureSurface;
 import com.hooya.stabilizedturret.content.armor.ArmorGroupMenu;
 import com.hooya.stabilizedturret.content.armor.ArmorMesh;
 import com.mojang.blaze3d.systems.RenderSystem;
@@ -21,12 +23,11 @@ import net.minecraft.core.Direction;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
-import net.neoforged.neoforge.client.model.data.ModelData;
 import org.joml.Matrix4d;
 import org.joml.Matrix4f;
 
 import java.util.ArrayList;
-import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -34,7 +35,7 @@ import java.util.stream.Collectors;
 
 /** Bakes the draft's outer surface in the same material coordinates as the saved blocks. */
 final class ArmorGroupPreview {
-    private record Source(BlockPos pos,BlockPos offset,BlockState material,BakedModel model) {}
+    private record Source(BlockPos pos,BlockPos offset,BlockState material,BakedModel model,boolean connected) {}
     private record Surface(Direction side,ArmorMesh.Face face,AABB bounds) {}
     private record Tile(Source source,Map<RenderType,List<BakedQuad>> layers) {}
     private enum Pass { SOLID, CUTOUT, TRANSLUCENT }
@@ -62,18 +63,25 @@ final class ArmorGroupPreview {
         var sources=new ArrayList<Source>(cells.size());
         for (var member : menu.members()) {
             var pos=member.pos();
-            var material=level.getBlockEntity(pos) instanceof PolyBlockEntity entity
-                ? entity.getMaterial() : AllBlocks.COPYCAT_BASE.getDefaultState();
-            sources.add(new Source(pos,pos.subtract(menu.origin()),material,mc.getBlockRenderer().getBlockModel(material)));
+            var entity = level.getBlockEntity(pos) instanceof PolyBlockEntity poly ? poly : null;
+            var material = entity==null ? AllBlocks.COPYCAT_BASE.getDefaultState() : entity.getMaterial();
+            sources.add(new Source(pos,pos.subtract(menu.origin()),material,mc.getBlockRenderer().getBlockModel(material),
+                entity==null || entity.connectedTextures()));
         }
         if (draft==cachedDraft && sources.equals(cachedSources)) return;
 
         var surfaces=draft.faces().stream().map(ArmorGroupPreview::surface).toList();
+        var draftCells = new HashMap<BlockPos,TextureConnections.Cell>();
+        for (var source : sources) {
+            var surface = new TextureSurface(inCell(surfaces,source.offset),draft.renderBothSides());
+            draftCells.put(source.pos,new TextureConnections.Cell(surface,source.material,source.connected));
+        }
         var baked=new ArrayList<Tile>(sources.size());
         var preview=new ArrayList<PolyScreen.MaterialPreview>(sources.size());
         for (var source : sources) {
-            var layers=PolyArmorModel.bakeMaterial(inCell(surfaces,source.offset),source.material,source.model,
-                source.model.getModelData(level,source.pos,source.material,ModelData.EMPTY),source.material.getSeed(source.pos));
+            var cell = draftCells.get(source.pos);
+            var neighborhood = new TextureConnections.Neighborhood(level,source.pos,cell,draftCells);
+            var layers = PolyModel.previewLayers(cell,source.model,source.pos,neighborhood,draft.renderBothSides());
             baked.add(new Tile(source,layers));
             var quads=layers.values().stream().flatMap(List::stream).toList();
             preview.add(new PolyScreen.MaterialPreview(source.pos,source.material,Vec3.atLowerCornerOf(source.offset),quads));
@@ -93,7 +101,7 @@ final class ArmorGroupPreview {
         pose.mulPose(view);
         pose.mulPose(new Matrix4f(relative));
         var buffers=mc.renderBuffers().bufferSource();
-        boolean open=!draft.closed();
+        boolean open=draft.renderBothSides();
         RenderSystem.getModelViewStack().pushMatrix().identity();
         RenderSystem.applyModelViewMatrix();
         try {
@@ -148,8 +156,8 @@ final class ArmorGroupPreview {
         return new Surface(PolyModel.direction(source.plane()),new ArmorMesh.Face(points),new AABB(x0,y0,z0,x1,y1,z1));
     }
 
-    private Map<Direction,List<ArmorMesh.Face>> inCell(List<Surface> surfaces,BlockPos offset) {
-        var result=new EnumMap<Direction,List<ArmorMesh.Face>>(Direction.class);
+    private List<TextureSurface.Face> inCell(List<Surface> surfaces,BlockPos offset) {
+        var result=new ArrayList<TextureSurface.Face>();
         var origin=Vec3.atLowerCornerOf(offset);
         for (var surface : surfaces) {
             var b=surface.bounds;
@@ -167,7 +175,7 @@ final class ArmorGroupPreview {
             }
             if (polygon.size()>=3) {
                 var local=polygon.stream().map(p->p.subtract(origin)).toList();
-                result.computeIfAbsent(surface.side,side->new ArrayList<>()).add(new ArmorMesh.Face(local,surface.face.normal()));
+                result.add(new TextureSurface.Face(surface.side,surface.face.normal(),local));
             }
         }
         return result;

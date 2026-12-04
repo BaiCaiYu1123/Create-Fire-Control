@@ -1,5 +1,6 @@
 package com.hooya.stabilizedturret.mixin.client;
 
+import com.hooya.stabilizedturret.client.AircraftHitParticles;
 import com.hooya.stabilizedturret.client.ClientAimState;
 import com.hooya.stabilizedturret.client.RemoteImpactRenderManager;
 import com.hooya.stabilizedturret.client.MathematicalMissileVisuals;
@@ -62,7 +63,8 @@ public abstract class FogRendererMixin {
             CallbackInfo ci
     ) {
         if (camera.getFluidInCamera() != FogType.NONE) return;
-        float far = Math.max(RemoteImpactRenderManager.requiredFarDistance(),
+        float impacts = Math.max(RemoteImpactRenderManager.requiredFarDistance(), AircraftHitParticles.requiredFarDistance());
+        float far = Math.max(impacts,
                 Math.max(MathematicalMissileVisuals.antiRadiationFarDistance(),
                         com.hooya.stabilizedturret.client.ClientWeaponViewState.requiredTrailFarDistance()));
         if (far <= 0.0F) return;

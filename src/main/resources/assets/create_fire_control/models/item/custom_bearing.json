@@ -1,0 +1,9 @@
+{
+  "parent": "create_fire_control:block/custom_bearing",
+  "display": {
+    "gui": {"rotation": [35, 45, 0], "translation": [0, 16, 11.2], "scale": [2.6, 2.6, 2.6]},
+    "ground": {"translation": [0, 4, 0], "scale": [1, 1, 1]},
+    "firstperson_righthand": {"rotation": [20, -30, 0], "translation": [0, 5, 0], "scale": [1.4, 1.4, 1.4]},
+    "thirdperson_righthand": {"translation": [0, 5, 0], "scale": [1.4, 1.4, 1.4]}
+  }
+}

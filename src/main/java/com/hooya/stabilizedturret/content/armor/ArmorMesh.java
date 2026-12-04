@@ -1,6 +1,6 @@
 package com.hooya.stabilizedturret.content.armor;
 
-import com.caca.copypoly.geometry.Polyhedron;
+import com.hooya.stabilizedturret.copypoly.geometry.Polyhedron;
 import net.minecraft.world.phys.Vec3;
 import java.util.*;
 
@@ -43,20 +43,42 @@ public record ArmorMesh(List<Face> faces) {
         return intervals;
     }
     public Hit clip(Vec3 start, Vec3 end) {
-        Vec3 ray = end.subtract(start); Hit nearest = null;
+        Vec3 ray = end.subtract(start);
+        Hit nearest = null;
         for (var face : faces) {
-            double denominator = face.normal.dot(ray);
-            if (Math.abs(denominator) < EPS) continue;
-            double t = face.normal.dot(face.vertices.getFirst().subtract(start)) / denominator;
-            if (t < 1e-8 || t > 1+EPS || nearest != null && t >= nearest.fraction) continue;
-            Vec3 point = start.add(ray.scale(t)); boolean inside = true;
-            for (int i=0; i<face.vertices.size(); i++) {
-                Vec3 a=face.vertices.get(i), b=face.vertices.get((i+1)%face.vertices.size());
-                if (b.subtract(a).cross(point.subtract(a)).dot(face.normal) < -EPS) { inside=false; break; }
-            }
-            if (inside) nearest = new Hit(t, face.normal);
+            double fraction = hitFraction(face, start, ray, nearest == null ? 1 + EPS : nearest.fraction);
+            if (Double.isFinite(fraction) && (nearest == null || fraction < nearest.fraction))
+                nearest = new Hit(fraction, face.normal);
         }
         return nearest;
+    }
+    static double hitFraction(Face face, Vec3 start, Vec3 ray, double limit) {
+        return hitFraction(face, start, ray, EPS, limit);
+    }
+
+    static double hitFraction(Face face, Vec3 start, Vec3 ray, double minimum, double limit) {
+        Vec3 normal = face.normal;
+        double denominator = normal.dot(ray);
+        if (Math.abs(denominator) < EPS) return Double.POSITIVE_INFINITY;
+        double t = normal.dot(face.vertices.getFirst().subtract(start)) / denominator;
+        if (t < minimum || t > limit) return Double.POSITIVE_INFINITY;
+        return containsOnFace(face, start.add(ray.scale(t))) ? t : Double.POSITIVE_INFINITY;
+    }
+
+    static boolean containsOnFace(Face face, Vec3 point) {
+        for (int i = 0; i < face.vertices.size(); i++) {
+            Vec3 a = face.vertices.get(i), b = face.vertices.get((i + 1) % face.vertices.size());
+            if (edgeSide(a, b, point, face.normal) < -EPS) return false;
+        }
+        return true;
+    }
+
+    static double edgeSide(Vec3 a, Vec3 b, Vec3 point, Vec3 normal) {
+        double ex = b.x - a.x, ey = b.y - a.y, ez = b.z - a.z;
+        double px = point.x - a.x, py = point.y - a.y, pz = point.z - a.z;
+        return (ey * pz - ez * py) * normal.x
+                + (ez * px - ex * pz) * normal.y
+                + (ex * py - ey * px) * normal.z;
     }
     public ArmorMesh subtract(ArmorHole hole) {
         if (faces.isEmpty()) return this;

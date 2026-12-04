@@ -1,6 +1,8 @@
 package com.hooya.stabilizedturret.content.missile.impact;
 
 import com.hooya.stabilizedturret.StabilizedTurret;
+import com.hooya.stabilizedturret.config.FireControlSettings;
+import com.hooya.stabilizedturret.content.controller.MianbaoMissileCompat;
 import com.hooya.stabilizedturret.content.controller.MianbaoMissileEffects;
 import com.hooya.stabilizedturret.network.MianbaoDetonationVisualPayload;
 import net.minecraft.server.level.ServerLevel;
@@ -16,9 +18,11 @@ public final class BallisticImpact {
     private static volatile boolean activeResolved;
     public static boolean detonate(ServerLevel level, UUID id, Vec3 position) {
         if(level==null||position==null||level.isClientSide())return false;
+        boolean visualOnly = MianbaoMissileCompat.visualOnlyImpact(level, position);
         MianbaoMissileEffects.broadcastDetonationVisual(level, position,
                 MianbaoDetonationVisualPayload.BALLISTIC_NUCLEAR,
-                level.getRandom().nextLong(), true);
+                level.getRandom().nextLong(), !visualOnly);
+        if (visualOnly) return true;
         try {
             Class<?> c=Class.forName(CLASS);
             Method m=c.getMethod("detonate", net.minecraft.world.level.LevelAccessor.class, Vec3.class);
@@ -32,7 +36,7 @@ public final class BallisticImpact {
 
     /** True while Mianbao is still applying the paced native terrain effect. */
     public static boolean isTerrainWorkActive(ServerLevel level, Vec3 position) {
-        if (level == null || position == null) return false;
+        if (level == null || position == null || !FireControlSettings.weaponBlockDamageEnabled()) return false;
         if (!activeResolved) {
             synchronized (BallisticImpact.class) {
                 if (!activeResolved) {

@@ -1,5 +1,6 @@
 package com.hooya.stabilizedturret.client;
 
+import com.electronwill.nightconfig.core.Config;
 import com.electronwill.nightconfig.core.UnmodifiableConfig;
 import com.hooya.stabilizedturret.StabilizedTurret;
 import com.hooya.stabilizedturret.config.FireControlSettings;
@@ -7,10 +8,7 @@ import net.createmod.catnip.config.ui.ConfigHelper;
 import net.createmod.catnip.config.ui.ConfigScreen;
 import net.createmod.catnip.config.ui.ConfigScreenList;
 import net.createmod.catnip.config.ui.SubMenuConfigScreen;
-import net.createmod.catnip.config.ui.entries.BooleanEntry;
 import net.createmod.catnip.config.ui.entries.EnumEntry;
-import net.createmod.catnip.config.ui.entries.NumberEntry;
-import net.createmod.catnip.config.ui.entries.StringEntry;
 import net.createmod.catnip.config.ui.entries.SubMenuEntry;
 import net.createmod.catnip.config.ui.entries.ValueEntry;
 import net.createmod.catnip.gui.ConfirmationScreen;
@@ -24,9 +22,11 @@ import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.resources.language.I18n;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.locale.Language;
 import net.neoforged.fml.config.ModConfig;
 import net.neoforged.neoforge.common.ModConfigSpec;
+import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -36,13 +36,17 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /** Translates Catnip's generated entries and routes server changes through our instance-wide config. */
 public final class FireControlConfigScreen extends SubMenuConfigScreen {
     private final boolean serverSettings;
     private final String category;
     private final Component localizedTitle;
+    private final List<Category> categories;
     private Language renderedLanguage;
+    private boolean renderedEditable;
+    private boolean renderedArmorHoleLimit;
     private List<String> groupPath;
     private final List<ConfigScreenList.Entry> translatedEntries = new ArrayList<>();
     private final Map<ConfigScreenList.Entry, String> searchNames = new IdentityHashMap<>();
@@ -51,11 +55,17 @@ public final class FireControlConfigScreen extends SubMenuConfigScreen {
 
     FireControlConfigScreen(Screen parent, Component title, ModConfigSpec spec, UnmodifiableConfig group,
                             boolean serverSettings, String category) {
-        this(parent, title, spec, group, serverSettings, category, List.of());
+        this(parent, title, spec, group, serverSettings, category, List.of(), List.of());
+    }
+
+    FireControlConfigScreen(Screen parent, String category, String title, List<Category> categories) {
+        this(parent, FireControlConfigMenu.text(title), FireControlSettings.SERVER_SPEC, Config.inMemory(),
+                category.equals("server"), category, List.of(), categories);
     }
 
     private FireControlConfigScreen(Screen parent, Component title, ModConfigSpec spec, UnmodifiableConfig group,
-                                    boolean serverSettings, String category, List<String> groupPath) {
+                                    boolean serverSettings, String category, List<String> groupPath,
+                                    List<Category> categories) {
         // Native SERVER editing saves into a world and uses Catnip's single-spec packet. Our explicit
         // COMMON spec is persisted in config/ and synced by FireControlSettings instead.
         super(parent, title.getString(), ModConfig.Type.COMMON, spec, group);
@@ -63,6 +73,7 @@ public final class FireControlConfigScreen extends SubMenuConfigScreen {
         this.serverSettings = serverSettings;
         this.category = category;
         this.groupPath = groupPath;
+        this.categories = categories;
         // Catnip automatically opens a plain (untranslated) screen for single-group specs. Flatten
         // those levels ourselves so every descendant continues to use this translated editor.
         while (this.configGroup.valueMap().size() == 1) {
@@ -86,11 +97,27 @@ public final class FireControlConfigScreen extends SubMenuConfigScreen {
         ConfigScreen.modID = StabilizedTurret.MOD_ID;
         title = localizedTitle.getString();
         super.init();
+        // Catnip constructs the widgets for its own API version. Reuse those widgets for translated rows.
+        var nativeValues = new IdentityHashMap<ModConfigSpec.ConfigValue<?>, ValueEntry<?>>();
+        for (var entry : list.children()) {
+            if (entry instanceof ValueEntry<?> valueEntry) {
+                nativeValues.put(((ConfigValueRow) valueEntry).fireControl$configValue(), valueEntry);
+            }
+        }
         renderedLanguage = Language.getInstance();
+        renderedEditable = editable();
+        renderedArmorHoleLimit = FireControlSettings.armorHoleLimitAvailable();
         translatedEntries.clear();
         searchNames.clear();
         valueFields.clear();
         observedValues.clear();
+        for (Category target : categories) {
+            Component name = FireControlConfigMenu.text(target.key());
+            var entry = new TranslatedSubMenuEntry(this, name, spec, configGroup, target.key(),
+                    () -> target.open().accept(this));
+            translatedEntries.add(entry);
+            searchNames.put(entry, name.getString() + " " + target.key());
+        }
         for (var pair : configGroup.valueMap().entrySet()) {
             String key = pair.getKey();
             Object setting = pair.getValue();
@@ -98,30 +125,40 @@ public final class FireControlConfigScreen extends SubMenuConfigScreen {
                 var path = new ArrayList<>(groupPath);
                 path.add(key);
                 Component name = FireControlConfigLanguage.label(path, spec.getLevelTranslationKey(path));
-                var entry = new TranslatedSubMenuEntry(this, name, spec, nested, path);
+                var entry = new TranslatedSubMenuEntry(this, name, spec, nested, String.join(".", path),
+                        () -> Minecraft.getInstance().setScreen(new FireControlConfigScreen(
+                                this, name, spec, nested, serverSettings, category, path, List.of())));
                 translatedEntries.add(entry);
                 searchNames.put(entry, name.getString() + " " + String.join(".", path));
             } else if (setting instanceof ModConfigSpec.ConfigValue<?> value) {
+                if (value == FireControlSettings.ARMOR_MAX_HOLES_PER_BLOCK && !renderedArmorHoleLimit) continue;
                 ModConfigSpec.ValueSpec valueSpec = spec.getSpec().get(value.getPath());
-                String label = label(value.getPath(), valueSpec.getTranslationKey());
-                ConfigScreenList.Entry entry = entry(label, value, valueSpec);
-                if (entry instanceof ValueEntry<?> valueEntry) {
+                MutableComponent label = FireControlConfigLanguage.label(value.getPath(), valueSpec.getTranslationKey());
+                ValueEntry<?> valueEntry = nativeValues.get(value);
+                ConfigScreenList.LabeledEntry entry;
+                if (valueEntry == null) {
+                    entry = new ConfigScreenList.LabeledEntry(label.getString());
+                } else {
+                    entry = valueEntry;
+                    ((ConfigValueRow) valueEntry).fireControl$setLabel(label);
                     valueFields.put(valueEntry, value);
                     observedValues.put(valueEntry, value.get());
-                }
-                if (entry instanceof ConfigScreenList.LabeledEntry labeled) {
-                    String tooltip = FireControlConfigLanguage.tooltipKey(value.getPath(), valueSpec.getTranslationKey());
-                    labeled.getLabelTooltip().clear();
-                    labeled.getLabelTooltip().add(Component.literal(label));
-                    if (tooltip != null) {
-                        labeled.getLabelTooltip().addAll(FontHelper.cutTextComponent(
-                                Component.translatable(tooltip), FontHelper.Palette.ALL_GRAY));
+                    if (valueEntry instanceof EnumEntry enumEntry) {
+                        ((ConfigEnumRow) enumEntry).fireControl$setTranslation(FireControlConfigLanguage::value);
+                        enumEntry.onValueChange();
                     }
-                    labeled.getLabelTooltip().add(Component.translatable("screen.create_fire_control.config.default_value",
-                            FireControlConfigLanguage.value(value.getDefault())));
                 }
+                String tooltip = FireControlConfigLanguage.tooltipKey(value.getPath(), valueSpec.getTranslationKey());
+                entry.getLabelTooltip().clear();
+                entry.getLabelTooltip().add(label);
+                if (tooltip != null) {
+                    entry.getLabelTooltip().addAll(FontHelper.cutTextComponent(
+                            Component.translatable(tooltip), FontHelper.Palette.ALL_GRAY));
+                }
+                entry.getLabelTooltip().add(Component.translatable("screen.create_fire_control.config.default_value",
+                        FireControlConfigLanguage.value(value.getDefault())));
                 translatedEntries.add(entry);
-                searchNames.put(entry, label + " " + String.join(".", value.getPath()));
+                searchNames.put(entry, label.getString() + " " + String.join(".", value.getPath()));
             }
         }
         list.children().clear();
@@ -143,7 +180,9 @@ public final class FireControlConfigScreen extends SubMenuConfigScreen {
         localizeControl(goBack, "back");
         saveChanges.withCallback(() -> FireControlConfigMenu.interact(() -> confirm("save_prompt", this::saveChanges)));
         discardChanges.withCallback(() -> FireControlConfigMenu.interact(() -> confirm("discard_prompt", this::clearChanges)));
-        resetAll.withCallback(() -> FireControlConfigMenu.interact(() -> confirm("reset_prompt", () -> resetConfig(spec.getValues()))));
+        resetAll.withCallback(() -> FireControlConfigMenu.interact(() -> confirm("reset_prompt",
+                () -> resetConfig(isPolyhedralArmorPage() || isWeaponBlockDamagePage() || isAirToAirHitEffectPage()
+                        ? configGroup : spec.getValues()))));
         goBack.withCallback(() -> FireControlConfigMenu.interact(this::onClose));
         applyReadOnly();
         search.setValue(previousQuery);
@@ -174,7 +213,8 @@ public final class FireControlConfigScreen extends SubMenuConfigScreen {
     @Override
     public void onClose() {
         ConfigScreenList.currentText = null;
-        if (ConfigHelper.changes.isEmpty() || parent instanceof FireControlConfigScreen) {
+        if (ConfigHelper.changes.isEmpty()
+                || parent instanceof FireControlConfigScreen configParent && configParent.categories.isEmpty()) {
             Minecraft.getInstance().setScreen(parent);
             return;
         }
@@ -186,8 +226,18 @@ public final class FireControlConfigScreen extends SubMenuConfigScreen {
         });
     }
 
+    @Override
+    public boolean keyPressed(int key, int scanCode, int modifiers) {
+        if (key == GLFW.GLFW_KEY_BACKSPACE && !(getFocused() instanceof EditBox)
+                && parent instanceof FireControlConfigScreen configParent && !configParent.categories.isEmpty()) {
+            onClose();
+            return true;
+        }
+        return super.keyPressed(key, scanCode, modifiers);
+    }
+
     private void applyReadOnly() {
-        if (!editable()) {
+        if (!renderedEditable) {
             resetAll.active = false;
             for (var entry : translatedEntries) {
                 if (entry instanceof ValueEntry<?>) {
@@ -202,7 +252,8 @@ public final class FireControlConfigScreen extends SubMenuConfigScreen {
 
     @Override
     public void tick() {
-        if (renderedLanguage != Language.getInstance()) {
+        if (renderedLanguage != Language.getInstance() || renderedEditable != editable()
+                || (isPolyhedralArmorPage() && renderedArmorHoleLimit != FireControlSettings.armorHoleLimitAvailable())) {
             rebuildWidgets();
         }
         super.tick();
@@ -220,19 +271,34 @@ public final class FireControlConfigScreen extends SubMenuConfigScreen {
         applyReadOnly();
     }
 
-    @SuppressWarnings({"unchecked", "rawtypes"})
-    private ConfigScreenList.Entry entry(String label, ModConfigSpec.ConfigValue<?> value,
-                                         ModConfigSpec.ValueSpec valueSpec) {
-        Object current = value.get();
-        if (current instanceof Boolean) return new BooleanEntry(label, (ModConfigSpec.ConfigValue) value, valueSpec);
-        if (current instanceof Enum<?>) return new LocalizedEnumEntry(label, (ModConfigSpec.ConfigValue) value, valueSpec);
-        if (current instanceof Number) return NumberEntry.create(current, label, value, valueSpec);
-        if (current instanceof String) return new StringEntry(label, (ModConfigSpec.ConfigValue) value, valueSpec);
-        return new ConfigScreenList.LabeledEntry(label);
+    private boolean isPolyhedralArmorPage() {
+        return configGroup.get("maxEditBlocks") == FireControlSettings.ARMOR_MAX_EDIT_BLOCKS;
+    }
+
+    private boolean isWeaponBlockDamagePage() {
+        return configGroup.get("blockDamage") == FireControlSettings.WEAPON_BLOCK_DAMAGE;
+    }
+
+    private boolean isAirToAirHitEffectPage() {
+        return configGroup.get("enabled") == FireControlSettings.AIR_TO_AIR_HIT_EFFECT;
     }
 
     private boolean editable() {
-        return !serverSettings || FireControlSettings.canEditServer() && FireControlSettings.serverValuesSynced();
+        if (!categories.isEmpty()) return false;
+        if (!serverSettings) return true;
+        if (isWeaponBlockDamagePage()) {
+            return FireControlSettings.canEditServer() && FireControlSettings.weaponBlockDamageAvailable();
+        }
+        if (isAirToAirHitEffectPage()) {
+            return FireControlSettings.canEditServer() && FireControlSettings.airToAirHitEffectAvailable();
+        }
+        if (isPolyhedralArmorPage()) {
+            return FireControlSettings.canEditPolyhedralArmor();
+        }
+        if (configGroup.get("type") == FireControlSettings.MISSILE_SMOKE_TYPE) {
+            return FireControlSettings.canEditMissileSmokeType();
+        }
+        return FireControlSettings.canEditServer() && FireControlSettings.serverValuesSynced();
     }
 
     @Override
@@ -258,40 +324,48 @@ public final class FireControlConfigScreen extends SubMenuConfigScreen {
 
     @Override
     protected void renderWindow(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        var heading = FireControlConfigMenu.text("mod_name").append(" · ").append(FireControlConfigMenu.text(category));
+        var heading = FireControlConfigMenu.text("mod_name").append(" > ").append(FireControlConfigMenu.text(category));
         if (!localizedTitle.getString().equals(FireControlConfigMenu.text(category).getString()))
-            heading.append(" · ").append(localizedTitle);
-        graphics.drawCenteredString(font, heading, width / 2, 15, 0x8AB5CC);
-        if (serverSettings && !editable()) {
+            heading.append(" > ").append(localizedTitle);
+        graphics.drawCenteredString(font, heading, width / 2, 15, 0xFFFFFF);
+        if (serverSettings && (categories.isEmpty() ? !editable() : !FireControlSettings.canEditServer())) {
             graphics.drawCenteredString(font, FireControlConfigMenu.text("server_locked"),
                     width / 2, 27, 0xD8AA77);
         }
     }
 
-    static String label(List<String> path, String explicitKey) {
-        return FireControlConfigLanguage.label(path, explicitKey).getString();
+    public interface ConfigValueRow {
+        ModConfigSpec.ConfigValue<?> fireControl$configValue();
+        void fireControl$setLabel(MutableComponent text);
     }
 
-    private static final class LocalizedEnumEntry extends EnumEntry {
-        LocalizedEnumEntry(String label, ModConfigSpec.ConfigValue<Enum<?>> value, ModConfigSpec.ValueSpec spec) {
-            super(label, value, spec);
-            onValueChange();
+    public interface ConfigEnumRow {
+        void fireControl$setTranslation(Function<Enum<?>, MutableComponent> translation);
+    }
+
+    record Category(String key, Consumer<FireControlConfigScreen> open) {
+        static Category spec(String key, ModConfigSpec spec) {
+            return page(key, spec, spec.getValues());
         }
-        @Override public void onValueChange(Enum<?> value) {
-            super.onValueChange(value);
-            valueText.withText(FireControlConfigLanguage.value(value));
+
+        static Category group(String key, ModConfigSpec spec, String group) {
+            return page(key, spec, spec.getValues().get(group));
+        }
+
+        private static Category page(String key, ModConfigSpec spec, UnmodifiableConfig group) {
+            return new Category(key, parent -> Minecraft.getInstance().setScreen(new FireControlConfigScreen(
+                    parent, FireControlConfigMenu.text(key), spec, group, parent.serverSettings, parent.category)));
         }
     }
 
     private static final class TranslatedSubMenuEntry extends SubMenuEntry {
         private final Component name;
         TranslatedSubMenuEntry(FireControlConfigScreen parent, Component name, ModConfigSpec spec,
-                              UnmodifiableConfig group, List<String> path) {
+                              UnmodifiableConfig group, String path, Runnable open) {
             super(parent, name.getString(), spec, group);
             this.name = name;
-            this.path = String.join(".", path);
-            button.withCallback(() -> FireControlConfigMenu.interact(() -> Minecraft.getInstance().setScreen(new FireControlConfigScreen(
-                    parent, name, spec, group, parent.serverSettings, parent.category, path))));
+            this.path = path;
+            button.withCallback(() -> FireControlConfigMenu.interact(open));
         }
 
         @Override

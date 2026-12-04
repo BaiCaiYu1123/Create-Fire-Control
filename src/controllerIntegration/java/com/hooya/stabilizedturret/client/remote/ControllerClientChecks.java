@@ -1,13 +1,23 @@
 package com.hooya.stabilizedturret.client.remote;
 
 import com.hooya.stabilizedturret.StabilizedTurret;
+import com.hooya.stabilizedturret.client.ClientRadarState;
+import com.hooya.stabilizedturret.client.RadarKeyHandler;
+import com.hooya.stabilizedturret.content.controller.AircraftRadarCaptureAngles;
+import com.hooya.stabilizedturret.content.controller.AircraftRadarKeys;
 import com.hooya.stabilizedturret.content.remote.*;
+import com.hooya.stabilizedturret.network.AircraftRadarControlPayload;
+import com.hooya.stabilizedturret.network.AircraftRadarControlPayload.Action;
 import com.hooya.stabilizedturret.registry.ModItems;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelOutboundHandlerAdapter;
+import io.netty.channel.ChannelPromise;
 import net.minecraft.client.*;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.protocol.common.ServerboundCustomPayloadPacket;
 import net.minecraft.resources.ResourceLocation;
 import com.hooya.stabilizedturret.registry.ModBlocks;
 import com.hooya.stabilizedturret.network.WirelessControllerStatePayload;
@@ -26,6 +36,7 @@ import net.neoforged.neoforge.client.event.ClientTickEvent;
 import java.nio.file.*;
 import java.lang.reflect.*;
 import java.util.*;
+import java.util.concurrent.ConcurrentLinkedQueue;
 
 /** Disposable in-game UI rendering fixture, excluded from release jars. */
 @EventBusSubscriber(modid=StabilizedTurret.MOD_ID,value=Dist.CLIENT)
@@ -66,6 +77,8 @@ public final class ControllerClientChecks {
                 mc.player.getInventory().setItem(10,new ItemStack(Items.REDSTONE));
                 mc.player.getInventory().setItem(11,ModItems.WIRELESS_SIGNAL_PROCESSOR.get().getDefaultInstance());
                 testProcessorPresentation(mc);
+                testTakenOverGameplayKeys(mc, data);
+                testAircraftRadarKeys(mc, data);
                 testInputPriority(mc,data);testSneakRightClick(mc,data);testWheelRouting(mc,data);screen=new WirelessControllerScreen(data);mc.setScreen(screen);
                 for(String axis:List.of("xpos","ypos")) {
                     Field position=MouseHandler.class.getDeclaredField(axis);position.setAccessible(true);position.setDouble(mc.mouseHandler,0);
@@ -109,9 +122,16 @@ public final class ControllerClientChecks {
         for(int i=0;i<components.length;i++) {types[i]=components[i].getType();String name=components[i].getName();
             args[i]=types[i]==double.class?0D:types[i]==boolean.class?false:types[i]==int.class?0:
                 types[i]==BlockPos.class?mc.player.blockPosition():types[i]==java.util.UUID.class?null:
+                types[i]==String.class?"":
                 types[i]==net.minecraft.network.chat.Component.class?net.minecraft.network.chat.Component.literal("-"):
                 types[i]==java.util.List.class?(name.equals("devices")?List.of():java.util.Collections.nCopies(com.hooya.stabilizedturret.content.controller.StabilizerControllerBlockEntity.INPUT_ACTION_COUNT,"")):
-                types[i]==CompoundTag.class?state:new com.hooya.stabilizedturret.content.bearing.YawLimits(180,180,0);
+                types[i]==CompoundTag.class?state:
+                types[i]==AircraftRadarCaptureAngles.class?AircraftRadarCaptureAngles.DEFAULT:
+                types[i]==com.hooya.stabilizedturret.content.controller.AircraftRadarAngles.class
+                        ?com.hooya.stabilizedturret.content.controller.AircraftRadarAngles.DEFAULT:
+                types[i]==com.hooya.stabilizedturret.content.controller.AircraftRadarPresets.class
+                        ?com.hooya.stabilizedturret.content.controller.AircraftRadarPresets.DEFAULT:
+                new com.hooya.stabilizedturret.content.bearing.YawLimits(180,180,0);
         }
         var initial=(com.hooya.stabilizedturret.network.OpenControllerPayload)payload.getDeclaredConstructor(types).newInstance(args);
         var fcc=new com.hooya.stabilizedturret.client.StabilizerControllerScreen(initial);mc.setScreen(fcc);
@@ -119,8 +139,10 @@ public final class ControllerClientChecks {
         @SuppressWarnings({"unchecked","rawtypes"}) Object inputs=Enum.valueOf((Class)page.getType(),"INPUTS");
         page.set(fcc,inputs);Method rebuild=fcc.getClass().getDeclaredMethod("rebuildPage");rebuild.setAccessible(true);rebuild.invoke(fcc);
         long buttons=fcc.children().stream().filter(child->child instanceof net.minecraft.client.gui.components.Button).count();
-        int visibleActionCount=17;
-        require(buttons==(kind==-1?2*visibleActionCount+3:3*visibleActionCount+3),"FCC shows frequency slots, two weapon pages and mappings for the present terminal");
+        int visibleActionCount = 18;
+        int navigationButtons = 4;
+        require(buttons == visibleActionCount * (kind == -1 ? 2 : 3) + navigationButtons,
+                "FCC shows frequency slots, weapon and radar pages, and mappings for the present terminal");
         if(kind==1)testAdvancedWheelCapture(mc,fcc);
         if(kind==2) {
             var button=(net.minecraft.client.gui.components.Button)fcc.children().stream().filter(c->c instanceof net.minecraft.client.gui.components.Button btn && btn.getMessage().getString().startsWith(net.minecraft.network.chat.Component.translatable("screen.create_fire_control.input.terminal_wireless").getString())).findFirst().orElseThrow();
@@ -245,6 +267,286 @@ public final class ControllerClientChecks {
     }
     private static void finish(Minecraft mc)throws Exception {
                     Files.writeString(Path.of("controller-client-result.txt"),"PASS");mc.stop();stage=11;}
+    private static void testTakenOverGameplayKeys(Minecraft mc, CompoundTag original) throws Exception {
+        Field focus = Minecraft.class.getDeclaredField("windowActive");
+        focus.setAccessible(true);
+        boolean wasActive = focus.getBoolean(mc);
+        boolean toggleSneak = mc.options.toggleCrouch().get();
+        boolean toggleSprint = mc.options.toggleSprint().get();
+        KeyMapping secondSlot = mc.options.keyHotbarSlots[1];
+        InputConstants.Key secondSlotKey = secondSlot.getKey();
+        int slot = mc.player.getInventory().selected;
+        var soundId = WirelessControllerClient.keySound().getLocation();
+        int[] taps = {0};
+        net.minecraft.client.sounds.SoundEventListener listener = (sound, event, range) -> {
+            if (soundId.equals(sound.getLocation())) taps[0]++;
+        };
+        mc.getSoundManager().addListener(listener);
+        focus.setBoolean(mc, true);
+        try {
+            long window = mc.getWindow().getWindow();
+            Method handleKeybinds = Minecraft.class.getDeclaredMethod("handleKeybinds");
+            handleKeybinds.setAccessible(true);
+            Field sent = WirelessControllerClient.class.getDeclaredField("sent");
+            sent.setAccessible(true);
+            mc.setScreen(null);
+            mc.player.getInventory().selected = 0;
+
+            Map<Integer, KeyMapping> mappings = new LinkedHashMap<>();
+            for (int i = 0; i < mc.options.keyHotbarSlots.length; i++) {
+                mappings.put(GLFW.GLFW_KEY_1 + i, mc.options.keyHotbarSlots[i]);
+            }
+            mappings.put(GLFW.GLFW_KEY_E, mc.options.keyInventory);
+            mappings.put(GLFW.GLFW_KEY_F, mc.options.keySwapOffhand);
+            mappings.put(GLFW.GLFW_KEY_Q, mc.options.keyDrop);
+            mappings.put(GLFW.GLFW_KEY_W, mc.options.keyUp);
+            mappings.put(GLFW.GLFW_KEY_SPACE, mc.options.keyJump);
+            mappings.put(GLFW.GLFW_KEY_LEFT_SHIFT, mc.options.keyShift);
+            mappings.put(GLFW.GLFW_KEY_LEFT_CONTROL, mc.options.keySprint);
+
+            Set<String> channels = new HashSet<>();
+            for (int code : mappings.keySet()) channels.add(ControllerInput.channel(false, code));
+            channels.add(ControllerInput.channel(false, GLFW.GLFW_KEY_KP_2));
+            channels.add(ControllerInput.channel(false, GLFW.GLFW_KEY_F1));
+            CompoundTag data = original.copy();
+            data.putUUID("Session", UUID.randomUUID());
+            data.put("Effective", ControllerSessions.strings(channels));
+            data.put("EffectiveOutputs", ControllerSessions.strings(channels));
+            mc.options.toggleCrouch().set(true);
+            mc.options.toggleSprint().set(true);
+            mc.options.keyShift.setDown(true);
+            mc.options.keySprint.setDown(true);
+            require(mc.options.keyShift.isDown() && mc.options.keySprint.isDown(), "toggle mappings start latched");
+            WirelessControllerClient.receive(new WirelessControllerStatePayload(WirelessControllerStatePayload.ACTIVE, data));
+
+            KeyMapping.click(secondSlotKey);
+            handleKeybinds.invoke(mc);
+            WirelessControllerClient.tick(new ClientTickEvent.Pre());
+            require(mc.player.getInventory().selected == 0 && WirelessControllerClient.active(),
+                    "a queued click for a captured number must not change the held item");
+            require(!mc.options.keyShift.isDown() && !mc.options.keySprint.isDown(),
+                    "capturing a toggle mapping clears its latched state");
+            for (var entry : mappings.entrySet()) {
+                int code = entry.getKey();
+                KeyMapping mapping = entry.getValue();
+                int scanCode = GLFW.glfwGetKeyScancode(code);
+                String channel = ControllerInput.channel(false, code);
+                int previousTaps = taps[0];
+                mc.keyboardHandler.keyPress(window, code, scanCode, GLFW.GLFW_PRESS, 0);
+                mc.keyboardHandler.keyPress(window, code, scanCode, GLFW.GLFW_REPEAT, 0);
+                require(((Set<?>) sent.get(null)).contains(channel),
+                        "captured physical input reaches the controller: " + mapping.getName());
+                require(!mapping.isDown() && !mapping.consumeClick(), "captured key cannot reach the game: " + mapping.getName());
+                mc.keyboardHandler.keyPress(window, code, scanCode, GLFW.GLFW_RELEASE, 0);
+                require(!((Set<?>) sent.get(null)).contains(channel), "releasing a captured key clears the input: " + mapping.getName());
+                KeyMapping.set(mapping.getKey(), true);
+                KeyMapping.click(mapping.getKey());
+                require(!mapping.isDown() && !mapping.consumeClick(), "direct mapping updates are also suppressed: " + mapping.getName());
+                require(taps[0] == previousTaps + 1, "each captured press plays one click: " + mapping.getName());
+            }
+
+            int previousTaps = taps[0];
+            Set<String> recovered = Set.of(ControllerInput.channel(false, GLFW.GLFW_KEY_2),
+                    ControllerInput.channel(false, GLFW.GLFW_KEY_A));
+            WirelessControllerClient.recoverPhysicalPresses(mc, recovered, Set.of());
+            WirelessControllerClient.recoverPhysicalPresses(mc, recovered, Set.of());
+            require(taps[0] == previousTaps + 1, "recovered physical input clicks once and ignores unclaimed keys");
+            mc.keyboardHandler.keyPress(window, GLFW.GLFW_KEY_2, 0, GLFW.GLFW_RELEASE, 0);
+
+            boolean hideGui = mc.options.hideGui;
+            mc.keyboardHandler.keyPress(window, GLFW.GLFW_KEY_F1, 0, GLFW.GLFW_PRESS, 0);
+            require(mc.options.hideGui == hideGui && ((Set<?>) sent.get(null)).contains("key_290"),
+                    "captured F1 reaches the remote without toggling the HUD");
+            mc.keyboardHandler.keyPress(window, GLFW.GLFW_KEY_F1, 0, GLFW.GLFW_RELEASE, 0);
+
+            var keypadKey = InputConstants.Type.SCANCODE.getOrCreate(GLFW.glfwGetKeyScancode(GLFW.GLFW_KEY_KP_2));
+            secondSlot.setKey(keypadKey);
+            KeyMapping.resetMapping();
+            KeyMapping.click(keypadKey);
+            handleKeybinds.invoke(mc);
+            require(mc.player.getInventory().selected == 0 && WirelessControllerClient.active(),
+                    "a captured keypad key also owns a hotbar mapping stored as a scan code");
+            secondSlot.setKey(secondSlotKey);
+            KeyMapping.resetMapping();
+
+            int twoScanCode = GLFW.glfwGetKeyScancode(GLFW.GLFW_KEY_2);
+            KeyMapping.click(secondSlotKey);
+            mc.keyboardHandler.keyPress(window, GLFW.GLFW_KEY_TAB, 0, GLFW.GLFW_PRESS, 0);
+            mc.keyboardHandler.keyPress(window, GLFW.GLFW_KEY_TAB, 0, GLFW.GLFW_RELEASE, 0);
+            require(!WirelessControllerClient.active(), "Tab still exits remote control");
+            handleKeybinds.invoke(mc);
+            require(mc.player.getInventory().selected == 0, "a captured click is not replayed after exit");
+            mc.keyboardHandler.keyPress(window, GLFW.GLFW_KEY_2, twoScanCode, GLFW.GLFW_PRESS, 0);
+            handleKeybinds.invoke(mc);
+            require(mc.player.getInventory().selected == 1, "after exit the number selects its normal hotbar slot");
+            mc.keyboardHandler.keyPress(window, GLFW.GLFW_KEY_2, twoScanCode, GLFW.GLFW_RELEASE, 0);
+            System.out.println("PASS: captured hotbar, inventory, swap, drop, movement and toggle bindings; one click per press including recovered input");
+        } finally {
+            mc.getSoundManager().removeListener(listener);
+            WirelessControllerClient.stop(false);
+            KeyMapping.releaseAll();
+            KeyMapping.resetToggleKeys();
+            secondSlot.setKey(secondSlotKey);
+            KeyMapping.resetMapping();
+            mc.player.getInventory().selected = slot;
+            mc.options.toggleCrouch().set(toggleSneak);
+            mc.options.toggleSprint().set(toggleSprint);
+            focus.setBoolean(mc, wasActive);
+        }
+    }
+    private static void testAircraftRadarKeys(Minecraft mc, CompoundTag original) throws Exception {
+        Field focus = Minecraft.class.getDeclaredField("windowActive");
+        Field radarActive = ClientRadarState.class.getDeclaredField("active");
+        Field aircraftMode = ClientRadarState.class.getDeclaredField("aircraftMode");
+        Field aircraftKeys = ClientRadarState.class.getDeclaredField("aircraftRadarKeys");
+        Field sent = WirelessControllerClient.class.getDeclaredField("sent");
+        Method handleKeybinds = Minecraft.class.getDeclaredMethod("handleKeybinds");
+        Method mousePress = MouseHandler.class.getDeclaredMethod("onPress", long.class, int.class, int.class, int.class);
+        for (var member : List.of(focus, radarActive, aircraftMode, aircraftKeys, sent, handleKeybinds, mousePress)) {
+            member.setAccessible(true);
+        }
+        boolean wasFocused = focus.getBoolean(mc);
+        boolean wasRadarActive = radarActive.getBoolean(null);
+        boolean wasAircraftMode = aircraftMode.getBoolean(null);
+        Object oldRadarKeys = aircraftKeys.get(null);
+        int slot = mc.player.getInventory().selected;
+        var vanillaBindings = List.of(mc.options.keyHotbarSlots[3], mc.options.keyHotbarSlots[4],
+                mc.options.keyHotbarSlots[2], mc.options.keyAttack);
+        var actions = List.of(Action.CYCLE_SEARCH, Action.CYCLE_DISTANCE, Action.CYCLE_MODE, Action.LOCK);
+        var packets = new ConcurrentLinkedQueue<Action>();
+        var channel = mc.getConnection().getConnection().channel();
+        channel.pipeline().addLast("radar_key_check", new ChannelOutboundHandlerAdapter() {
+            @Override
+            public void write(ChannelHandlerContext ctx, Object message, ChannelPromise promise) {
+                if (message instanceof ServerboundCustomPayloadPacket packet
+                        && packet.payload() instanceof AircraftRadarControlPayload radar) {
+                    packets.add(radar.action());
+                    promise.setSuccess();
+                    return;
+                }
+                ctx.write(message, promise);
+            }
+        });
+        int[] taps = {0};
+        var soundId = WirelessControllerClient.keySound().getLocation();
+        net.minecraft.client.sounds.SoundEventListener listener = (sound, event, range) -> {
+            if (soundId.equals(sound.getLocation())) taps[0]++;
+        };
+        mc.getSoundManager().addListener(listener);
+        try {
+            mc.setScreen(null);
+            focus.setBoolean(mc, true);
+            mc.player.getInventory().selected = 0;
+            require(mc.player.startRiding(net.minecraft.world.entity.EntityType.BOAT.create(mc.level), true),
+                    "radar test player can sit in the pilot seat");
+            radarActive.setBoolean(null, true);
+            aircraftMode.setBoolean(null, true);
+            var channels = vanillaBindings.stream().map(KeyMapping::getKey)
+                    .map(key -> ControllerInput.channel(key.getType() == InputConstants.Type.MOUSE, key.getValue())).toList();
+            var bindings = new AircraftRadarKeys(channels.get(0), channels.get(1), channels.get(2), channels.get(3));
+            aircraftKeys.set(null, bindings);
+
+            CompoundTag data = original.copy();
+            data.putUUID("Session", UUID.randomUUID());
+            data.put("Effective", ControllerSessions.strings(Set.of("key_52")));
+            data.put("EffectiveOutputs", ControllerSessions.strings(Set.of("key_52")));
+            WirelessControllerClient.receive(new WirelessControllerStatePayload(WirelessControllerStatePayload.ACTIVE, data));
+            require(WirelessControllerClient.active(), "radar test starts a handheld session");
+
+            long window = mc.getWindow().getWindow();
+            int before = taps[0];
+            var unbound = mc.options.keyRight;
+            KeyMapping.set(unbound.getKey(), true);
+            require(unbound.isDown(), "active radar leaves an unrelated key available");
+            KeyMapping.set(unbound.getKey(), false);
+            for (int i = 0; i < vanillaBindings.size(); i++) {
+                KeyMapping vanilla = vanillaBindings.get(i);
+                var key = vanilla.getKey();
+                int code = key.getValue();
+                boolean mouse = key.getType() == InputConstants.Type.MOUSE;
+                if (mouse) {
+                    mousePress.invoke(mc.mouseHandler, window, code, GLFW.GLFW_PRESS, 0);
+                    mousePress.invoke(mc.mouseHandler, window, code, GLFW.GLFW_PRESS, 0);
+                } else {
+                    int scan = GLFW.glfwGetKeyScancode(code);
+                    mc.keyboardHandler.keyPress(window, code, scan, GLFW.GLFW_PRESS, 0);
+                    mc.keyboardHandler.keyPress(window, code, scan, GLFW.GLFW_REPEAT, 0);
+                }
+                String signal = ControllerInput.channel(mouse, code);
+                require(((Set<?>) sent.get(null)).contains(signal) == (i == 0 || mouse),
+                        "a shared radar press still reaches its assigned wireless action");
+                KeyMapping.click(key);
+                KeyMapping.set(key, true);
+                require(!vanilla.consumeClick() && !vanilla.isDown(), "radar owns " + vanilla.getName());
+                handleKeybinds.invoke(mc);
+                require(mc.player.getInventory().selected == 0 && WirelessControllerClient.active(),
+                        "radar keeps the handheld controller in its selected slot");
+                if (mouse) mousePress.invoke(mc.mouseHandler, window, code, GLFW.GLFW_RELEASE, 0);
+                else mc.keyboardHandler.keyPress(window, code, GLFW.glfwGetKeyScancode(code), GLFW.GLFW_RELEASE, 0);
+                require(!((Set<?>) sent.get(null)).contains(signal), "a shared radar input releases its wireless action");
+                require(taps[0] == before + i + 1, "one tap per radar press, including the mouse binding");
+            }
+            channel.eventLoop().submit(() -> {}).syncUninterruptibly();
+            require(List.copyOf(packets).equals(actions), "one packet with the correct action per radar press: " + packets);
+            aircraftKeys.set(null, AircraftRadarKeys.DEFAULT);
+            require(!RadarKeyHandler.blocks(vanillaBindings.get(2).getKey())
+                            && RadarKeyHandler.blocks(InputConstants.Type.KEYSYM.getOrCreate(GLFW.GLFW_KEY_R)),
+                    "Changing the seated radar profile immediately changes the captured keys");
+            aircraftKeys.set(null, bindings);
+
+            RadarKeyHandler.reconcileInputs(Set.of(), null);
+            RadarKeyHandler.reconcileInputs(Set.of("key_51"), null);
+            RadarKeyHandler.reconcileInputs(Set.of("key_51"), null);
+            require(taps[0] == before + 5, "a recovered radar press clicks once");
+            channel.eventLoop().submit(() -> {}).syncUninterruptibly();
+            require(packets.size() == 5 && List.copyOf(packets).getLast() == Action.CYCLE_MODE,
+                    "a recovered radar press sends one mode action");
+            aircraftMode.setBoolean(null, false);
+            KeyMapping.click(vanillaBindings.get(2).getKey());
+            handleKeybinds.invoke(mc);
+            require(mc.player.getInventory().selected == 0, "leaving radar mode keeps a held input blocked");
+            RadarKeyHandler.reconcileInputs(Set.of(), null);
+            KeyMapping.click(vanillaBindings.get(2).getKey());
+            handleKeybinds.invoke(mc);
+            require(mc.player.getInventory().selected == 2, "after release the number selects its normal slot");
+
+            mc.player.getInventory().selected = 0;
+            aircraftMode.setBoolean(null, true);
+            data.putUUID("Session", UUID.randomUUID());
+            data.putString("ExitChannel", "key_51");
+            WirelessControllerClient.receive(new WirelessControllerStatePayload(WirelessControllerStatePayload.ACTIVE, data));
+            mc.keyboardHandler.keyPress(window, GLFW.GLFW_KEY_3, GLFW.glfwGetKeyScancode(GLFW.GLFW_KEY_3), GLFW.GLFW_PRESS, 0);
+            mc.keyboardHandler.keyPress(window, GLFW.GLFW_KEY_3, GLFW.glfwGetKeyScancode(GLFW.GLFW_KEY_3), GLFW.GLFW_REPEAT, 0);
+            mc.keyboardHandler.keyPress(window, GLFW.GLFW_KEY_3, GLFW.glfwGetKeyScancode(GLFW.GLFW_KEY_3), GLFW.GLFW_RELEASE, 0);
+            channel.eventLoop().submit(() -> {}).syncUninterruptibly();
+            require(!WirelessControllerClient.active() && taps[0] == before + 5 && packets.size() == 5,
+                    "a shared exit binding still exits without triggering a radar action");
+            var lockKey = vanillaBindings.getLast().getKey();
+            require(!WirelessControllerClient.blocks(lockKey), "radar does not capture the lock button after remote exit");
+            mousePress.invoke(mc.mouseHandler, window, lockKey.getValue(), GLFW.GLFW_PRESS, 0);
+            mousePress.invoke(mc.mouseHandler, window, lockKey.getValue(), GLFW.GLFW_RELEASE, 0);
+            mc.keyboardHandler.keyPress(window, GLFW.GLFW_KEY_3, GLFW.glfwGetKeyScancode(GLFW.GLFW_KEY_3), GLFW.GLFW_PRESS, 0);
+            handleKeybinds.invoke(mc);
+            mc.keyboardHandler.keyPress(window, GLFW.GLFW_KEY_3, GLFW.glfwGetKeyScancode(GLFW.GLFW_KEY_3), GLFW.GLFW_RELEASE, 0);
+            channel.eventLoop().submit(() -> {}).syncUninterruptibly();
+            require(mc.player.getInventory().selected == 2 && packets.size() == 5 && taps[0] == before + 5,
+                    "after exit, the normal keys return without a radar action");
+            System.out.println("PASS: four aircraft radar actions, shared remote bindings, normal keys after exit, and one tap per press");
+        } finally {
+            channel.pipeline().remove("radar_key_check");
+            mc.getSoundManager().removeListener(listener);
+            WirelessControllerClient.stop(false);
+            RadarKeyHandler.resetInputs();
+            mc.player.stopRiding();
+            radarActive.setBoolean(null, wasRadarActive);
+            aircraftMode.setBoolean(null, wasAircraftMode);
+            aircraftKeys.set(null, oldRadarKeys);
+            focus.setBoolean(mc, wasFocused);
+            mc.player.getInventory().selected = slot;
+            KeyMapping.releaseAll();
+        }
+    }
+
     private static void testInputPriority(Minecraft mc,CompoundTag data)throws Exception {
         Field focus=Minecraft.class.getDeclaredField("windowActive");focus.setAccessible(true);boolean wasActive=focus.getBoolean(mc);focus.setBoolean(mc,true);
         try {
@@ -330,14 +632,39 @@ public final class ControllerClientChecks {
         Field selected=Class.forName("edn.stratodonut.drivebywire.client.ClientWireNetworkHandler").getDeclaredField("selectedSource");selected.setAccessible(true);selected.set(null,source);
         ControllerWireClient.select("key_87");
         var original=mc.options.keyInventory.getKey();
+        var previousOffhand = mc.player.getOffhandItem();
+        Field focus = Minecraft.class.getDeclaredField("windowActive");
+        focus.setAccessible(true);
+        boolean wasActive = focus.getBoolean(mc);
+        focus.setBoolean(mc, true);
         try {
             mc.options.keyInventory.setKey(InputConstants.Type.KEYSYM.getOrCreate(72));KeyMapping.resetMapping();
+            var keyboard = ModItems.WIRELESS_CONTROLLER.get().getDefaultInstance();
+            ControllerSettings.ensureId(keyboard);
+            mc.player.setItemInHand(InteractionHand.OFF_HAND, keyboard);
+            var data = ControllerSettings.data(keyboard);
+            data.putUUID("Session", UUID.randomUUID());
+            data.putBoolean("Offhand", true);
+            data.put("Effective", ControllerSessions.strings(Set.of("key_72")));
+            WirelessControllerClient.receive(new WirelessControllerStatePayload(WirelessControllerStatePayload.ACTIVE, data));
+            long window = mc.getWindow().getWindow();
+            mc.keyboardHandler.keyPress(window, GLFW.GLFW_KEY_H, 0, GLFW.GLFW_PRESS, 0);
+            require(WirelessControllerClient.active() && mc.screen == null && !mc.options.keyInventory.consumeClick(),
+                    "an owned H key stays with the offhand controller even when the wire picker is available");
+            mc.keyboardHandler.keyPress(window, GLFW.GLFW_KEY_H, 0, GLFW.GLFW_RELEASE, 0);
+            WirelessControllerClient.stop(false);
             mc.keyboardHandler.keyPress(mc.getWindow().getWindow(),72,0,GLFW.GLFW_PRESS,0);
             require(mc.screen instanceof ControllerChannelScreen,"H opens the input picker");
             require(!mc.options.keyInventory.consumeClick(),"H consumes a conflicting vanilla binding");
             require(ControllerWireClient.current().equals("key_87"),"opening H does not select H");
             System.out.println("PASS: transformed H shortcut, conflict priority and unchanged channel until confirmation");
-        } finally {mc.options.keyInventory.setKey(original);KeyMapping.resetMapping();}
+        } finally {
+            WirelessControllerClient.stop(false);
+            mc.player.setItemInHand(InteractionHand.OFF_HAND, previousOffhand);
+            mc.options.keyInventory.setKey(original);
+            KeyMapping.resetMapping();
+            focus.setBoolean(mc, wasActive);
+        }
     }
     private static void testConfigurationRefresh(Minecraft mc,CompoundTag data)throws Exception {
         Method edit=WirelessControllerScreen.class.getDeclaredMethod("openEditor",String.class);edit.setAccessible(true);
@@ -415,10 +742,10 @@ public final class ControllerClientChecks {
     private static void testSignalStrength(Minecraft mc)throws Exception {
         Method edit=WirelessControllerScreen.class.getDeclaredMethod("openEditor",String.class);edit.setAccessible(true);
         Method draft=WirelessControllerScreen.class.getDeclaredMethod("draft");draft.setAccessible(true);
-        edit.invoke(screen,"key_65");require(strengthBox().getValue().equals("16"),"new key strength defaults to 16");
-        var box=strengthBox();box.setValue("7");box.setValue("17");require(box.getValue().equals("7"),"strength above 16 is rejected");
+        edit.invoke(screen,"key_65");require(strengthBox().getValue().equals("15"),"new key strength defaults to 15");
+        var box=strengthBox();box.setValue("7");box.setValue("16");require(box.getValue().equals("7"),"strength above 15 is rejected");
         box.setValue("-1");box.setValue("a");require(box.getValue().equals("7"),"negative and nonnumeric strength rejected");
-        box.setValue("");saveInput();edit.invoke(screen,"key_65");require(strengthBox().getValue().equals("16"),"empty strength uses default 16");
+        box.setValue("");saveInput();edit.invoke(screen,"key_65");require(strengthBox().getValue().equals("15"),"empty strength uses default 15");
         strengthBox().setValue("7");screen.resize(mc,screen.width,screen.height);require(strengthBox().getValue().equals("7"),"resize keeps strength draft");
         Field state=WirelessControllerScreen.class.getDeclaredField("state");state.setAccessible(true);
         require(screen.refreshConfig((CompoundTag)state.get(screen))&&strengthBox().getValue().equals("7"),"pairing refresh preserves unsaved strength");
@@ -427,7 +754,7 @@ public final class ControllerClientChecks {
                 .anyMatch(binding->binding.channel().equals("key_65")&&binding.signalStrength()==7&&binding.first().isEmpty()&&binding.second().isEmpty()),"strength-only key survives save without frequency or label");
         edit.invoke(screen,"key_65");require(strengthBox().getValue().equals("7"),"reopened strength-only key retains value");
         screen.keyPressed(GLFW.GLFW_KEY_ESCAPE,0,0);edit.invoke(screen,"key_87");
-        require(strengthBox().getValue().equals("16"),"old key defaults to 16");strengthBox().setValue("7");
+        require(strengthBox().getValue().equals("15"),"old key defaults to 15");strengthBox().setValue("7");
         Method begin=WirelessControllerScreen.class.getDeclaredMethod("beginRecord");begin.setAccessible(true);begin.invoke(screen);
         screen.keyPressed(GLFW.GLFW_KEY_W,0,0);screen.keyReleased(GLFW.GLFW_KEY_W,0,0);
         require(strengthBox().getValue().equals("7"),"recording a key preserves unsaved strength");

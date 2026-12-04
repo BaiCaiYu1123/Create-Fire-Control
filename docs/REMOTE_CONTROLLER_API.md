@@ -39,7 +39,7 @@ side="BOTH"
 | --- | --- |
 | `Key` | GLFW 键码或从 0 开始的鼠标按钮编号，例如 `Key.keyboard(87)` 是 W，`Key.mouse(0)` 是左键，`Key.mouse(3)` 是侧键 MB4。`Key.scroll(true)` / `Key.scroll(false)` 表示滚轮上滚／下滚，存储名为 `scroll_up` / `scroll_down`。`Key.parse(...)` 可解析这些存储名。 |
 | `Chord` | 一个或两个不同按键，`Chord.of(W, SHIFT)`；超过两键、重复键或未知键会被拒绝。 |
-| `Binding` | 组合键、最多 48 字符的标签、两只频道物品、启用状态和 `signalStrength`（0–16，默认 16）。频道使用物品种类，忽略数量和组件；输入和返回的物品都做防御复制。 |
+| `Binding` | 组合键、最多 48 字符的标签、两只频道物品、启用状态和 `signalStrength`（0–15，默认 15）。频道使用物品种类，忽略数量和组件；输入和返回的物品都做防御复制。 |
 | `Configuration` | 退出键、配色、全部红石绑定。同一个主键只允许一条绑定；可用空绑定列表清空红石配置。 |
 | `Color` | `ORIGINAL`、`RED_YELLOW`、`PURPLE_GREEN`、`BLUE_RED`；`next()` 对应切换颜色。 |
 | `Terminal` | 维度、位置和持久身份 UUID。绑定保存 Sable 位置引用及终端身份，原位置换掉终端后不会继承旧连接。 |
@@ -85,7 +85,7 @@ RemoteControllerApi.configureLectern(level, lecternPos, settings);
 
 `configure`、重新配对和解绑会停止该物品身份的旧会话并释放输出，保留其他物品数据。修改手持物品请用 `configureHeld` / `bindHeldTerminal`；修改讲台物品请用 `configureLectern` / `bindLecternTerminal`，这些入口也负责对应同步。`configure` / `bindTerminal` 适合尚未放入背包或讲台的物品。
 
-每个 `Binding` 的 `signalStrength()` 作用于无线红石频道和可选的实体线缆输出；完整组合键触发时输出该值，释放任一键或结束操控时归零。设为 0 时不输出红石信号，火控／发动机功能映射仍按实际按键状态生效。只使用线缆的按键也可用两只空频道物品建立绑定，保存独立强度。五参数旧构造器继续可用，默认 16；新增六参数构造器的最后一个参数指定强度，超出 0–16 会抛出 `IllegalArgumentException`。旧物品缺少强度字段时按 16 读取，强度随物品、讲台及 Sable 蓝图保存。动作回调仍表示按键按下／松开，不承载模拟信号值。
+每个 `Binding` 的 `signalStrength()` 作用于无线红石频道和可选的实体线缆输出；完整组合键触发时输出该值，释放任一键或结束操控时归零。设为 0 时不输出红石信号，火控／发动机功能映射仍按实际按键状态生效。只使用线缆的按键也可用两只空频道物品建立绑定，保存独立强度。五参数构造器默认使用 15。六参数构造器的最后一个参数指定强度，超出 0–15 会抛出 `IllegalArgumentException`。旧物品缺少强度字段或保存了强度 16 时均按 15 读取，强度随物品、讲台及 Sable 蓝图保存。动作回调仍表示按键按下／松开，不承载模拟信号值。
 
 `saveController` / `loadController` 保存和恢复完整物品，保留身份、终端、频道、组合键和配色。它们用于恢复原物品；要创建独立的新遥控器，请用 `createController` 再应用配置与配对。Sable 蓝图继续使用已注册的映射器，共同复制讲台和终端时会自动重映射身份和连接。
 

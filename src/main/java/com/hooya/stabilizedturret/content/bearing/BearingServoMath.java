@@ -167,9 +167,13 @@ public final class BearingServoMath {
 
     /** Finish braking against the acquired world target; an opposing carrier must not keep acquisition alive. */
     public static boolean followParentDuringTraverse(double headError, double maxSpeed, double dt) {
-        double acceleration = Math.max(Math.toRadians(720.0), maxSpeed * 24.0);
+        double acceleration = traverseAcceleration(maxSpeed);
         double landing = Math.max(1e-6, maxSpeed * dt + maxSpeed * maxSpeed / (2.0 * acceleration));
         return maxSpeed > 0.0 && Math.abs(headError) > landing;
+    }
+
+    static double traverseAcceleration(double maxSpeed) {
+        return Math.max(Math.toRadians(720.0), maxSpeed * 24.0);
     }
 
     /** A pose lock transports unfinished head traverse without rate-limiting automatic geometry changes. */
@@ -269,7 +273,7 @@ public final class BearingServoMath {
         }
 
         public double advance(double error, double maxSpeed, double dt) {
-            return advanceWithAcceleration(error, maxSpeed, dt, Math.max(Math.toRadians(720.0), maxSpeed * 24.0));
+            return advanceWithAcceleration(error, maxSpeed, dt, traverseAcceleration(maxSpeed));
         }
 
         /** Disabled stabilization uses a visible ramp on both starting and stopping. */
@@ -277,7 +281,7 @@ public final class BearingServoMath {
             return advanceWithAcceleration(error, maxSpeed, dt, Math.max(1e-6, maxSpeed / 0.8));
         }
 
-        private double advanceWithAcceleration(double error, double maxSpeed, double dt, double acceleration) {
+        double advanceWithAcceleration(double error, double maxSpeed, double dt, double acceleration) {
             maxSpeed = Math.max(0.0, maxSpeed);
             if (dt <= 0.0 || maxSpeed == 0.0 || Math.abs(error) < 1e-8) {
                 reset();

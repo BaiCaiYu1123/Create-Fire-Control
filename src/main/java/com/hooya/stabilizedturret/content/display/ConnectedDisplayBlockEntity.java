@@ -3,12 +3,15 @@ package com.hooya.stabilizedturret.content.display;
 import com.mojang.serialization.Codec;
 import com.hooya.stabilizedturret.StabilizedTurret;
 import com.hooya.stabilizedturret.compat.synaxis.SynaxisWeldCompat;
+import com.hooya.stabilizedturret.config.FireControlSettings;
 import com.hooya.stabilizedturret.content.bearing.BearingStabilizer;
+import com.hooya.stabilizedturret.content.bearing.custom.CustomBearingFireControl;
 import com.hooya.stabilizedturret.content.controller.BindingRef;
 import com.hooya.stabilizedturret.content.controller.BindingSlot;
 import com.hooya.stabilizedturret.content.controller.CannonBallisticsCompat;
 import com.hooya.stabilizedturret.content.controller.CannonMountCompat;
 import com.hooya.stabilizedturret.content.controller.ForwardIndicatorCompat;
+import com.hooya.stabilizedturret.content.controller.MathematicalMissileManager;
 import com.hooya.stabilizedturret.content.controller.MianbaoAirDefenseCompat;
 import com.hooya.stabilizedturret.content.controller.MianbaoAircraftCompat;
 import com.hooya.stabilizedturret.content.controller.MianbaoBallisticMissileCompat;
@@ -34,6 +37,7 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.Connection;
+import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
@@ -82,6 +86,7 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
     private static final int CONTACT_HOLD_TICKS = 40;
     private static final int MISSILE_DEFENSE_FIRE_INTERVAL_TICKS = 4;
     private static final int MANUAL_MISSILE_FIRE_INTERVAL_TICKS = 20;
+    private static final int CRUISE_TERRAIN_READ_TIMEOUT_TICKS = 60;
     private static final double OWN_STRUCTURE_CLEARANCE_DISTANCE = 32.0;
     private static final TicketType<UUID> DEFENSE_VEHICLE_TICKET = TicketType.create(
             "create_fire_control_connected_display_defense", UUID::compareTo);
@@ -169,6 +174,9 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
     private int cannonPulseTicks;
     private long lastMissileFire = Long.MIN_VALUE;
     private final ArrayDeque<PendingCruiseLaunch> pendingCruiseLaunches = new ArrayDeque<>();
+    private long nextCruiseLaunchAt;
+    private long cruiseTerrainReadDeadline;
+    private CruiseTerrainStatus cruiseTerrainStatus = CruiseTerrainStatus.NONE;
     private final Map<BindingRef, Long> lastCannonFireDiagnostics = new HashMap<>();
     private final Map<BindingRef, Double> bearingNeutralAngles = new HashMap<>();
     private @Nullable ServerLevel defenseVehicleTicketLevel;
@@ -408,6 +416,13 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
 
     public boolean bind(BindingSlot slot, BindingRef ref) {
         if (slot == BindingSlot.LASER_DESIGNATOR) return false;
+        if (ref.isCustomBearing()) {
+            var custom = ref.resolveCustomBearing(level);
+            if (custom == null || (slot != BindingSlot.BEARING && slot != BindingSlot.YAW && slot != BindingSlot.PITCH)
+                    || !custom.fireControl().bind(this)) return false;
+            if (yawBearings.contains(ref) || pitchBearings.contains(ref)) return true;
+            if (slot == BindingSlot.BEARING) slot = custom.fireControl().defaultRole();
+        }
         if (slot == BindingSlot.CANNON_MOUNT) {
             if (!cannonMounts.contains(ref)) cannonMounts.add(ref);
         } else if (slot == BindingSlot.AA_MISSILE_LAUNCHER) {
@@ -642,6 +657,7 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
                     : List.of(new CruiseStrikeTarget(targetKey, point));
         }
         if (requestedTargets.isEmpty()) return false;
+        cruiseTerrainStatus = CruiseTerrainStatus.NONE;
         long launchAt = now + 20L;
         for (CruiseStrikeTarget strikeTarget : requestedTargets) {
             Contact contact = strikeTarget.targetKey() == null
@@ -686,21 +702,46 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
 
     private void tickPendingCruiseLaunch(long now) {
         PendingCruiseLaunch pending = pendingCruiseLaunches.peekFirst();
-        if (pending == null || now < pending.launchAt()) return;
+        if (pending == null || now < pending.launchAt() || now < nextCruiseLaunchAt) return;
+        Vec3 target = pending.initialTarget();
+        Vec3 groundPointToRefresh = pending.fixedPoint();
+        if (groundPointToRefresh != null && FireControlSettings.mathematicalMissileFlight()) {
+            Vec3 groundTarget = resolveMathematicalCruiseGroundTarget(groundPointToRefresh);
+            if (groundTarget == null) {
+                if (cruiseTerrainReadDeadline == 0L) {
+                    cruiseTerrainReadDeadline = now + CRUISE_TERRAIN_READ_TIMEOUT_TICKS;
+                    cruiseTerrainStatus = CruiseTerrainStatus.READING;
+                    sync();
+                } else if (now >= cruiseTerrainReadDeadline) {
+                    pendingCruiseLaunches.removeFirst();
+                    cruiseTerrainReadDeadline = 0L;
+                    cruiseTerrainStatus = CruiseTerrainStatus.UNAVAILABLE;
+                    sync();
+                }
+                return;
+            }
+            target = groundTarget;
+            // The confirmed point stays usable even while the target chunk is unloaded.
+            groundPointToRefresh = null;
+        }
+        cruiseTerrainReadDeadline = 0L;
+        if (cruiseTerrainStatus == CruiseTerrainStatus.READING) {
+            cruiseTerrainStatus = CruiseTerrainStatus.NONE;
+        }
         int size = cruiseLaunchers.size();
         for (int offset = 0; offset < size; offset++) {
             int index = Math.floorMod(cruiseRoundRobin + offset, size);
             BindingRef launcher = cruiseLaunchers.get(index);
             if (!MianbaoCruiseMissileCompat.hasType(level, launcher, pending.type())) continue;
             CruiseMissileGuidance.armNext(this, launcher, pending.type(),
-                    pending.targetKey(), pending.fixedPoint(), pending.initialTarget());
-            if (!MianbaoCruiseMissileCompat.fire(level, launcher,
-                    pending.type(), pending.initialTarget())) {
+                    pending.targetKey(), groundPointToRefresh, target);
+            if (!MianbaoCruiseMissileCompat.fire(level, launcher, pending.type(), target)) {
                 CruiseMissileGuidance.cancelNext(this);
                 continue;
             }
             cruiseRoundRobin = (index + 1) % Math.max(1, size);
             pendingCruiseLaunches.removeFirst();
+            nextCruiseLaunchAt = now + 2L;
             lastMissileFire = now;
             updateCruiseAvailability(true);
             sync();
@@ -708,6 +749,14 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
         }
         pendingCruiseLaunches.removeFirst();
         sync();
+    }
+
+    private @Nullable Vec3 resolveMathematicalCruiseGroundTarget(Vec3 point) {
+        if (!(SubLevelContainer.getContainer(level).getLevel() instanceof ServerLevel root)) return null;
+        double height = MathematicalMissileManager.groundHeight(root, point.x, point.z);
+        // The heightmap returns the minimum height for an empty column.
+        return Double.isFinite(height) && height > root.getMinBuildHeight()
+                ? new Vec3(point.x, height - 0.5, point.z) : null;
     }
 
     public void toggleCruiseMultiSelect() {
@@ -1080,6 +1129,7 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
     }
     public WeaponCategory getSelectedWeapon() { return selectedWeapon; }
     public MianbaoCruiseMissileCompat.Type getSelectedCruiseType() { return selectedCruiseType; }
+    public CruiseTerrainStatus getCruiseTerrainStatus() { return cruiseTerrainStatus; }
     public MianbaoBallisticMissileCompat.Type getSelectedBallisticType() {
         return selectedBallisticType;
     }
@@ -1272,24 +1322,30 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
     }
 
     public Vec3 getPitchOffset(BindingRef ref) {
+        var custom = ref == null ? null : ref.resolveCustomBearing(level);
+        if (custom != null) return custom.settings().offset();
         if (previewBearingSettings.containsKey(ref)) return previewBearingSettings.get(ref).offset();
         return ref == null ? Vec3.ZERO : pitchOffsets.getOrDefault(ref, Vec3.ZERO);
     }
 
     public PreviewBearingSettings getPreviewBearingSettings(BindingSlot slot, BindingRef ref) {
         var stored = previewBearingSettings.get(ref);
-        if (stored != null) return stored;
         boolean yaw = slot == BindingSlot.YAW;
-        return new PreviewBearingSettings(yaw ? 90 : depressionLimit, yaw ? 89 : elevationLimit,
+        if (stored == null) stored = new PreviewBearingSettings(yaw ? 90 : depressionLimit, yaw ? 89 : elevationLimit,
                 yaw ? yawSpeed : pitchSpeed, yaw ? yawReversed : pitchReversed, false,
                 yaw ? Vec3.ZERO : getPitchOffset(ref), YawLimits.UNLIMITED);
+        var custom = ref == null ? null : ref.resolveCustomBearing(level);
+        return custom == null ? stored : stored.withOffsets(custom.settings().offset(), custom.settings().pivotOffset());
     }
 
     public void setPreviewBearingSettings(BindingSlot slot, BindingRef ref, PreviewBearingSettings settings) {
         var refs = slot == BindingSlot.YAW ? yawBearings : slot == BindingSlot.PITCH ? pitchBearings : List.<BindingRef>of();
         if (level == null || !refs.contains(ref) || !ref.isSameTarget(level) || !settings.finite()) return;
-        previewBearingSettings.put(ref, settings.clamped());
-        if (slot == BindingSlot.PITCH) pitchOffsets.put(ref, settings.clamped().offset());
+        var s = settings.clamped();
+        var custom = ref.resolveCustomBearing(level);
+        if (custom != null) custom.fireControl().setOffsets(s.offset(), s.pivotOffset());
+        previewBearingSettings.put(ref, s.withOffsets(s.offset(), null));
+        if (slot == BindingSlot.PITCH) pitchOffsets.put(ref, s.offset());
         maintainBearing(ref, slot == BindingSlot.YAW);
         sync();
     }
@@ -1298,6 +1354,8 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
         if (ref == null || !pitchBearings.contains(ref) || offset == null
                 || !Double.isFinite(offset.x) || !Double.isFinite(offset.y)
                 || !Double.isFinite(offset.z)) return;
+        var custom = ref.resolveCustomBearing(level);
+        if (custom != null) custom.fireControl().setOffsets(offset, null);
         pitchOffsets.put(ref, new Vec3(
                 Mth.clamp(offset.x, -20.0, 20.0),
                 Mth.clamp(offset.y, -20.0, 20.0),
@@ -2291,12 +2349,11 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
     }
 
     private int bearingChildDistance(BindingRef device, BindingRef bearingRef) {
-        if (device == null || device.subLevelId() == null || bearingRef == null
-                || !(bearingRef.resolve(level) instanceof SwivelBearingBlockEntity bearing)
-                || !bearing.isAssembled() || bearing.getSubLevelID() == null) {
+        if (device == null || device.subLevelId() == null || bearingRef == null) {
             return Integer.MAX_VALUE;
         }
-        UUID childId = bearing.getSubLevelID();
+        UUID childId = bearingRef.physicalBearingChildId(level);
+        if (childId == null) return Integer.MAX_VALUE;
         if (childId.equals(device.subLevelId())) return 0;
         if (level instanceof ServerLevel serverLevel) {
             int weldedDistance = SynaxisWeldCompat.weldedDistance(
@@ -2426,6 +2483,13 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
     }
 
     private void commandBearing(BindingRef ref, boolean yaw, Vec3 measured, Vec3 requested) {
+        var custom = ref == null ? null : ref.resolveCustomBearing(level);
+        if (custom != null) {
+            var s = getPreviewBearingSettings(yaw ? BindingSlot.YAW : BindingSlot.PITCH, ref);
+            custom.fireControl().aim(this, customStabilizerSettings(yaw, s), measured, requested,
+                    s.reversed() ? -1 : 1, List.of(), null);
+            return;
+        }
         if (ref != null && ref.resolve(level) instanceof SwivelBearingBlockEntity bearing && bearing.isAssembled()) {
             var s = getPreviewBearingSettings(yaw ? BindingSlot.YAW : BindingSlot.PITCH, ref);
             maintainBearing(ref, yaw);
@@ -2618,16 +2682,24 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
                     .map(ray -> new BearingStabilizer.AzimuthObservation(ray.bodyId(), ray.direction())).toList();
             Set<BindingRef> measuredYaw = new HashSet<>();
             for (TurretGroup group : cluster) {
-                if (group.yaw() != null && measuredYaw.add(group.yaw())
-                        && group.yaw().resolve(level) instanceof SwivelBearingBlockEntity bearing) {
-                    BearingStabilizer.maintainDirectionReference(bearing, centre);
-                    BearingStabilizer.maintainAzimuthObservations(bearing,
-                            observations.size() == rays.size() ? observations : List.of());
+                if (group.yaw() != null && measuredYaw.add(group.yaw())) {
+                    var usable = observations.size() == rays.size() ? observations : List.<BearingStabilizer.AzimuthObservation>of();
+                    var custom = group.yaw().resolveCustomBearing(level);
+                    if (custom != null) {
+                        custom.fireControl().observe(this, centre, null, usable);
+                    } else if (group.yaw().resolve(level) instanceof SwivelBearingBlockEntity bearing) {
+                        BearingStabilizer.maintainDirectionReference(bearing, centre);
+                        BearingStabilizer.maintainAzimuthObservations(bearing, usable);
+                    }
                 }
                 AimReference measured = measureAimReference(group);
-                if (measured != null && group.pitch() != null
-                        && group.pitch().resolve(level) instanceof SwivelBearingBlockEntity bearing)
+                if (measured == null || group.pitch() == null) continue;
+                var custom = group.pitch().resolveCustomBearing(level);
+                if (custom != null) {
+                    custom.fireControl().observe(this, measured.direction(), measured.bodyId(), List.of());
+                } else if (group.pitch().resolve(level) instanceof SwivelBearingBlockEntity bearing) {
                     BearingStabilizer.maintainDirectionReference(bearing, measured.direction(), measured.bodyId());
+                }
             }
         }
     }
@@ -2638,6 +2710,13 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
     }
 
     private void returnBearingToNeutral(BindingRef ref, boolean yaw) {
+        var custom = ref == null ? null : ref.resolveCustomBearing(level);
+        if (custom != null) {
+            maintainBearing(ref, yaw);
+            Double neutral = bearingNeutralAngles.get(ref);
+            if (neutral != null) custom.fireControl().neutral(this, neutral);
+            return;
+        }
         if (ref == null
                 || !(ref.resolve(level) instanceof SwivelBearingBlockEntity bearing)
                 || !bearing.isAssembled()) return;
@@ -2649,6 +2728,19 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
     }
 
     private void maintainBearing(BindingRef ref, boolean yaw) {
+        var custom = ref == null ? null : ref.resolveCustomBearing(level);
+        if (custom != null) {
+            var s = getPreviewBearingSettings(yaw ? BindingSlot.YAW : BindingSlot.PITCH, ref);
+            custom.fireControl().maintain(this, customStabilizerSettings(yaw, s));
+            if (!bearingNeutralAngles.containsKey(ref)) {
+                double angle = custom.fireControl().currentAngle();
+                if (Double.isFinite(angle)) {
+                    bearingNeutralAngles.put(ref, angle);
+                    setChanged();
+                }
+            }
+            return;
+        }
         if (ref == null || !(ref.resolve(level) instanceof SwivelBearingBlockEntity bearing)
                 || !bearing.isAssembled()) return;
         var s = getPreviewBearingSettings(yaw ? BindingSlot.YAW : BindingSlot.PITCH, ref);
@@ -2667,6 +2759,11 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
         BlockPos plate = bearing.getPlatePos();
         if (plate != null && bearing.getLevel().getBlockEntity(plate) instanceof BearingHeadVisibility visibility)
             visibility.stabilizedTurret$setBearingHeadHidden(s.headHidden());
+    }
+
+    private static CustomBearingFireControl.Settings customStabilizerSettings(boolean yaw, PreviewBearingSettings settings) {
+        return new CustomBearingFireControl.Settings(yaw, false, true, settings.speed(),
+                settings.depression(), settings.elevation(), settings.limits());
     }
 
     private @Nullable Vec3 measuredWeaponDirection() {
@@ -3257,6 +3354,7 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
             BallisticTelemetry telemetry = BallisticTelemetry.load((CompoundTag) value);
             ballisticTelemetry.put(telemetry.id(), telemetry);
         }
+        cruiseTerrainStatus = CruiseTerrainStatus.read(tag);
     }
 
     @Override public CompoundTag getUpdateTag(HolderLookup.Provider registries) {
@@ -3267,11 +3365,34 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
         ListTag ballisticTelemetryTag = new ListTag();
         ballisticTelemetry.values().forEach(value -> ballisticTelemetryTag.add(value.save()));
         tag.put("BallisticTelemetry", ballisticTelemetryTag);
+        tag.putString("CruiseTerrainStatus", cruiseTerrainStatus.name());
         return tag;
     }
     @Override public ClientboundBlockEntityDataPacket getUpdatePacket() { return ClientboundBlockEntityDataPacket.create(this); }
     @Override public void onDataPacket(Connection net, ClientboundBlockEntityDataPacket pkt, HolderLookup.Provider registries) {
         if (pkt.getTag() != null) loadAdditional(pkt.getTag(), registries);
+    }
+
+    public enum CruiseTerrainStatus {
+        NONE, READING, UNAVAILABLE;
+
+        public static CruiseTerrainStatus read(CompoundTag tag) {
+            return switch (tag.getString("CruiseTerrainStatus")) {
+                case "READING" -> READING;
+                case "UNAVAILABLE" -> UNAVAILABLE;
+                default -> NONE;
+            };
+        }
+
+        public @Nullable Component message() {
+            return switch (this) {
+                case NONE -> null;
+                case READING -> Component.translatable(
+                        "screen.create_fire_control.connected_display.cruise.terrain_reading");
+                case UNAVAILABLE -> Component.translatable(
+                        "screen.create_fire_control.connected_display.cruise.terrain_unavailable");
+            };
+        }
     }
 
     public enum WeaponCategory {

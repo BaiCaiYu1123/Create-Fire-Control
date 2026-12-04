@@ -70,6 +70,7 @@ public final class BindingCandidateHighlighter {
             BindingSessionPayload.Candidate candidate,
             SubLevelContainer container
     ) {
+        if (candidate.customBearing()) return;
             Vec3[] corners = candidateCorners(candidate, container);
             if (corners == null) return;
             int color = candidate.bound() ? BOUND_COLOR : UNBOUND_COLOR;

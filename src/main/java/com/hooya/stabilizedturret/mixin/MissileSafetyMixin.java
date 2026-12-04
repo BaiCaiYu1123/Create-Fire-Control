@@ -1,5 +1,8 @@
 package com.hooya.stabilizedturret.mixin;
 
+import com.hooya.stabilizedturret.content.controller.AircraftCarrierCollision;
+import com.hooya.stabilizedturret.content.controller.AircraftHitEffects;
+import com.hooya.stabilizedturret.content.controller.MathematicalMissileManager;
 import com.hooya.stabilizedturret.content.controller.MianbaoAirDefenseCompat;
 import com.hooya.stabilizedturret.content.controller.MianbaoAircraftCompat;
 import com.hooya.stabilizedturret.content.controller.MianbaoCountermeasureCompat;
@@ -12,6 +15,7 @@ import com.hooya.stabilizedturret.content.controller.MissileFuseSafety;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.entity.projectile.ProjectileDeflection;
+import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.Vec3;
@@ -24,13 +28,29 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public abstract class MissileSafetyMixin {
     private static final int SAFETY_TICKS = 10;
 
+    @Inject(method = "canHitEntity", at = @At("HEAD"), cancellable = true)
+    private void createFireControl$ignoreLaunchCarrierEntities(Entity target, CallbackInfoReturnable<Boolean> cir) {
+        if (AircraftCarrierCollision.ignoresEntity(target, AircraftCarrierCollision.bodies((Entity) (Object) this))) {
+            cir.setReturnValue(false);
+        }
+    }
+
     @Inject(method = "hitTargetOrDeflectSelf", at = @At("HEAD"), cancellable = true)
     private void createFireControl$missileSafetyAndLongRangeExplosion(
             HitResult hitResult,
             CallbackInfoReturnable<ProjectileDeflection> cir
     ) {
         Entity missile = (Entity) (Object) this;
-        if (!MianbaoAirDefenseCompat.isAnyFireControlMissile(missile)) return;
+        if (hitResult instanceof BlockHitResult block && AircraftCarrierCollision.ignoresBlock(missile, block.getBlockPos())
+                || hitResult instanceof EntityHitResult target
+                && AircraftCarrierCollision.ignoresEntity(target.getEntity(), AircraftCarrierCollision.bodies(missile))) {
+            cir.setReturnValue(ProjectileDeflection.NONE);
+            return;
+        }
+        if (!MianbaoAirDefenseCompat.isAnyFireControlMissile(missile)) {
+            if (!missile.level().isClientSide()) createFireControl$aircraftHitEffect(missile, hitResult);
+            return;
+        }
 
         // A flare is a guidance target only. Letting the native projectile
         // collision path treat it as a hit would detonate the missile before
@@ -81,12 +101,17 @@ public abstract class MissileSafetyMixin {
         if (adopted && !missile.level().isClientSide()) {
             if (MianbaoAirDefenseCompat.isMissile(missile)
                     || MianbaoMissileDetonation.usesTripledStrength(aircraftType)) {
+                Vec3 position = MathematicalMissileManager.contains(missile)
+                        ? MianbaoMissileCompat.getWorldPosition(missile, hitResult.getLocation())
+                        : MianbaoMissileCompat.getWorldPosition(missile);
+                float strength = MianbaoMissileDetonation.explosionStrength(missile);
+                var targetBody = AircraftHitEffects.targetBody(missile, hitResult);
                 if (MianbaoAirDefenseCompat.isMissile(missile)
                         && missile.getPersistentData().getBoolean(
                         "CreateFireControlDisplayGuided")) {
-                    MianbaoMissileDetonation.detonateWithoutDrops(missile);
+                    MianbaoMissileDetonation.detonateWithoutDrops(missile, position, strength, targetBody);
                 } else {
-                    MianbaoMissileDetonation.detonate(missile);
+                    MianbaoMissileDetonation.detonate(missile, position, strength, targetBody);
                 }
                 cir.setReturnValue(ProjectileDeflection.NONE);
                 return;
@@ -94,6 +119,7 @@ public abstract class MissileSafetyMixin {
             if (MianbaoCruiseMissileCompat.isMissile(missile)) {
                 Vec3 localImpact = hitResult.getLocation();
                 Vec3 position = MianbaoMissileCompat.getWorldPosition(missile, localImpact);
+                createFireControl$aircraftHitEffect(missile, hitResult);
                 MianbaoCruiseMissileCompat.detonate(missile, position);
                 cir.setReturnValue(ProjectileDeflection.NONE);
                 return;
@@ -106,8 +132,25 @@ public abstract class MissileSafetyMixin {
                 }
                 return;
             }
-            MianbaoMissileEffects.broadcastExplosion(
-                    missile, MianbaoMissileEffects.visualStrength(missile), true);
+            Vec3 impact = MianbaoMissileCompat.getWorldPosition(missile, hitResult.getLocation());
+            var root = MianbaoMissileCompat.getRootServerLevel(missile);
+            createFireControl$aircraftHitEffect(missile, hitResult);
+            if (root != null && MianbaoMissileCompat.visualOnlyImpact(root, impact)) {
+                MianbaoMissileEffects.broadcastExplosion(missile, impact, MianbaoMissileEffects.visualStrength(missile), false);
+                missile.discard();
+                cir.setReturnValue(ProjectileDeflection.NONE);
+                return;
+            }
+            MianbaoMissileEffects.broadcastExplosion(missile, MianbaoMissileEffects.visualStrength(missile), true);
+        } else if (!missile.level().isClientSide() && MissileFuseSafety.armed(missile, safetyTicks)) {
+            createFireControl$aircraftHitEffect(missile, hitResult);
+        }
+    }
+
+    private static void createFireControl$aircraftHitEffect(Entity missile, HitResult hitResult) {
+        var target = AircraftHitEffects.targetBody(missile, hitResult);
+        if (target != null) {
+            AircraftHitEffects.beforeExplosion(MianbaoMissileCompat.getRootServerLevel(missile), missile, target);
         }
     }
 }

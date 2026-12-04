@@ -3,12 +3,12 @@ package com.hooya.stabilizedturret.mixin;
 import com.cbc_terminal_ballistics.ballistics.TBImpactService;
 import com.cbc_terminal_ballistics.data.MaterialManager;
 import com.cbc_terminal_ballistics.data.MaterialStats;
-import com.hooya.stabilizedturret.content.armor.ArmorRicochet;
 import com.hooya.stabilizedturret.content.armor.PolyArmorImpacts;
 import com.hooya.stabilizedturret.content.armor.PolyArmorProperties;
 import com.hooya.stabilizedturret.content.armor.EquivalentArmor;
 import com.hooya.stabilizedturret.content.armor.ArmorUpgrade;
 import com.hooya.stabilizedturret.content.armor.CompositeArmorTerminalTraits;
+import com.hooya.stabilizedturret.content.controller.ManagedCannonDamage;
 import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.*;
@@ -17,7 +17,6 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
-import net.minecraft.world.phys.Vec3;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.*;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -27,20 +26,13 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class PolyArmorTerminalImpactMixin {
     @WrapMethod(method="calculate")
     private static Object fireControl$scopedImpact(Entity projectile,Object context,BlockState state,BlockHitResult hit,boolean autocannon,Operation<Object> original){
+        // A null result leaves impact resolution to CBC's no-block-damage path.
+        if (ManagedCannonDamage.blocksTerrain()) return null;
         try(var scope=PolyArmorImpacts.begin(projectile,state,hit)){
             Object result=original.call(projectile,context,state,hit,autocannon);scope.complete(result,hit);return result;
         }
     }
-    @WrapOperation(method = "calculate", at = @At(value = "INVOKE",
-            target = "Lcom/cbc_terminal_ballistics/ballistics/TBImpactService;syncImpactOutcome(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/Entity;Ljava/lang/String;Lnet/minecraft/world/phys/Vec3;Lnet/minecraft/world/phys/Vec3;ZLnet/minecraft/core/BlockPos;)V"))
-    private static void fireControl$syncRicochetDeparture(ServerLevel level, Entity projectile, String outcome,
-            Vec3 position, Vec3 velocity, boolean inGround, BlockPos pos, Operation<Void> original,
-            Entity shot, Object context, BlockState state, BlockHitResult hit, boolean autocannon) {
-        if (outcome.equals("BOUNCE") && PolyArmorImpacts.activeAt(level, pos)) {
-            position = ArmorRicochet.departure(level, hit);
-        }
-        original.call(level, projectile, outcome, position, velocity, inGround, pos);
-    }
+
     @WrapOperation(method="calculate",at=@At(value="INVOKE",target="Lcom/cbc_terminal_ballistics/data/MaterialManager;get(Lnet/minecraft/world/level/block/state/BlockState;D)Lcom/cbc_terminal_ballistics/data/MaterialStats;"))
     private static MaterialStats fireControl$fullMaterialTraits(MaterialManager manager,BlockState material,double toughness,Operation<MaterialStats> original,
             Entity projectile,Object context,BlockState state,BlockHitResult hit,boolean autocannon){
@@ -58,7 +50,7 @@ public abstract class PolyArmorTerminalImpactMixin {
     @WrapOperation(method="calculate",at=@At(value="INVOKE",target="Lcom/cbc_terminal_ballistics/state/TemporaryBlockPassage;phaseForThisTick(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;)V"))
     private static void fireControl$neverRemoveArmor(ServerLevel level,BlockPos pos,BlockState state,Operation<Void> original){if(!PolyArmorImpacts.activeAt(level,pos))original.call(level,pos,state);}
     @Inject(method="syncMarks",at=@At("HEAD"),cancellable=true)
-    private static void fireControl$noDecals(ServerLevel level,BlockPos pos,java.util.List<?> marks,CallbackInfo ci){if(level.getBlockState(pos).getBlock() instanceof com.caca.copypoly.PolyBlock)ci.cancel();}
+    private static void fireControl$noDecals(ServerLevel level,BlockPos pos,java.util.List<?> marks,CallbackInfo ci){if(PolyArmorImpacts.usesBores(level.getBlockState(pos)))ci.cancel();}
     @Inject(method="syncIntegrityProgress(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;I)V",at=@At("HEAD"),cancellable=true)
-    private static void fireControl$noCracks(ServerLevel level,BlockPos pos,int stage,CallbackInfo ci){if(level.getBlockState(pos).getBlock() instanceof com.caca.copypoly.PolyBlock)ci.cancel();}
+    private static void fireControl$noCracks(ServerLevel level,BlockPos pos,int stage,CallbackInfo ci){if(PolyArmorImpacts.usesBores(level.getBlockState(pos)))ci.cancel();}
 }

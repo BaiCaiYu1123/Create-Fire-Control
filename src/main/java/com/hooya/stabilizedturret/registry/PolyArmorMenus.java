@@ -1,11 +1,10 @@
 package com.hooya.stabilizedturret.registry;
 
-import com.caca.copypoly.PolyBlockEntity;
-import com.caca.copypoly.PolyMenu;
-import com.caca.copypoly.PolyPackets;
+import com.hooya.stabilizedturret.copypoly.PolyBlockEntity;
+import com.hooya.stabilizedturret.copypoly.PolyMenu;
+import com.hooya.stabilizedturret.copypoly.PolyPackets;
 import com.hooya.stabilizedturret.StabilizedTurret;
 import com.hooya.stabilizedturret.content.armor.*;
-import com.hooya.stabilizedturret.network.ArmorMeshResultPayload;
 import com.hooya.stabilizedturret.network.ArmorMeshSnapshotPayload;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
@@ -34,25 +33,18 @@ public final class PolyArmorMenus {
 
     public static void open(ServerPlayer player,BlockPos pos,PolyBlockEntity be){
         var damage = ((PolyArmorAccess) be).fireControl$armorDamage();
-        EditableArmorMesh snapshot = null;
+        EditableArmorMesh snapshot;
         try {
-            snapshot = damage.editable(be.poly(), be.document());
+            snapshot = damage.editorSnapshot(be.poly(), be.document());
         } catch (IllegalArgumentException limit) {
-            if (damage.holes().isEmpty()) {
-                player.displayClientMessage(Component.translatable("screen.create_fire_control.armor.error.mesh_limit"), true);
-                return;
-            }
-            // Clearing stored bores needs no editable triangulation.
+            player.displayClientMessage(Component.translatable("screen.create_fire_control.armor.error.mesh_limit"), true);
+            return;
         }
         player.openMenu(new SimpleMenuProvider((id,inventory,p)->new ArmorMeshMenu(id,inventory,pos,be.revision()),
                 Component.translatable("screen.create_fire_control.armor.title")),buffer->{buffer.writeBlockPos(pos);buffer.writeVarInt(be.revision());});
         if (player.containerMenu instanceof ArmorMeshMenu menu) {
-            if (snapshot == null) {
-                PacketDistributor.sendToPlayer(player, new ArmorMeshResultPayload(menu.containerId, "mesh_limit"));
-            } else {
-                menu.snapshot(snapshot);
-                PacketDistributor.sendToPlayer(player, new ArmorMeshSnapshotPayload(menu.containerId, pos, menu.revision, snapshot));
-            }
+            menu.snapshot(snapshot);
+            PacketDistributor.sendToPlayer(player, new ArmorMeshSnapshotPayload(menu.containerId, pos, menu.revision, snapshot));
         }
     }
     private PolyArmorMenus(){}

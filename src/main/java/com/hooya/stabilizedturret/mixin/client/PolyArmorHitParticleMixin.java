@@ -1,6 +1,6 @@
 package com.hooya.stabilizedturret.mixin.client;
 
-import com.caca.copypoly.PolyBlock;
+import com.hooya.stabilizedturret.copypoly.PolyBlock;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.particle.ParticleEngine;
 import net.minecraft.core.BlockPos;

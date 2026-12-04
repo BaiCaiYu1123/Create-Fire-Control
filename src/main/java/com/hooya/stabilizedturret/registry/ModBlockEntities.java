@@ -10,6 +10,7 @@ import com.hooya.stabilizedturret.content.iff.IffTransponderBlockEntity;
 import com.hooya.stabilizedturret.content.loader.Type10LoaderBlockEntity;
 import com.hooya.stabilizedturret.content.loader.AzLoaderBlockEntity;
 import com.hooya.stabilizedturret.content.loader.MzLoaderBlockEntity;
+import com.hooya.stabilizedturret.content.magazine.FoldingMagazineBlockEntity;
 import com.hooya.stabilizedturret.content.missile.Df26BallisticMissileBlockEntity;
 import com.hooya.stabilizedturret.content.turbine.GasTurbineBlockEntity;
 import net.minecraft.core.registries.Registries;
@@ -95,6 +96,10 @@ public final class ModBlockEntities {
                             ModBlocks.DF_26_BALLISTIC_MISSILE.get()
                     ).build(null)
             );
+
+    public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<FoldingMagazineBlockEntity>> FOLDING_MAGAZINE =
+            REGISTER.register("folding_magazine", () -> BlockEntityType.Builder.of(
+                    FoldingMagazineBlockEntity::new, ModBlocks.FOLDING_MAGAZINE.get()).build(null));
 
     private ModBlockEntities() {
     }

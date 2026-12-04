@@ -1,5 +1,7 @@
 package com.hooya.stabilizedturret.network;
 
+import com.hooya.stabilizedturret.content.controller.MianbaoRackScale;
+
 import com.hooya.stabilizedturret.StabilizedTurret;
 import com.hooya.stabilizedturret.client.ClientPayloadHandlers;
 import net.minecraft.network.RegistryFriendlyByteBuf;
@@ -12,7 +14,13 @@ import java.util.UUID;
 
 /** One render-only weapon pose for its observer; never changes server camera or chunk tracking. */
 public record WeaponViewPayload(ResourceLocation dimension, UUID id, ResourceLocation entityType,
-                                Vec3 position, Vec3 velocity, long serverTick) implements CustomPacketPayload {
+                                Vec3 position, Vec3 velocity, long serverTick, float scale) implements CustomPacketPayload {
+    public WeaponViewPayload { scale = MianbaoRackScale.clamp(scale); }
+
+    public WeaponViewPayload(ResourceLocation dimension, UUID id, ResourceLocation entityType,
+                             Vec3 position, Vec3 velocity, long serverTick) {
+        this(dimension, id, entityType, position, velocity, serverTick, 1F);
+    }
     public static final Type<WeaponViewPayload> TYPE = new Type<>(
             ResourceLocation.fromNamespaceAndPath(StabilizedTurret.MOD_ID, "weapon_view"));
     public static final StreamCodec<RegistryFriendlyByteBuf, WeaponViewPayload> STREAM_CODEC = StreamCodec.of(
@@ -22,13 +30,13 @@ public record WeaponViewPayload(ResourceLocation dimension, UUID id, ResourceLoc
                     b.writeUUID(p.id); b.writeResourceLocation(p.entityType);
                     b.writeDouble(p.position.x); b.writeDouble(p.position.y); b.writeDouble(p.position.z);
                     b.writeDouble(p.velocity.x); b.writeDouble(p.velocity.y); b.writeDouble(p.velocity.z);
-                    b.writeLong(p.serverTick);
+                    b.writeLong(p.serverTick); b.writeFloat(p.scale);
                 }
             }, b -> {
                 ResourceLocation dimension = b.readResourceLocation();
                 return b.readBoolean() ? new WeaponViewPayload(dimension, b.readUUID(), b.readResourceLocation(),
                         new Vec3(b.readDouble(), b.readDouble(), b.readDouble()),
-                        new Vec3(b.readDouble(), b.readDouble(), b.readDouble()), b.readLong())
+                        new Vec3(b.readDouble(), b.readDouble(), b.readDouble()), b.readLong(), b.readFloat())
                         : new WeaponViewPayload(dimension, null, null, Vec3.ZERO, Vec3.ZERO, 0);
             });
 

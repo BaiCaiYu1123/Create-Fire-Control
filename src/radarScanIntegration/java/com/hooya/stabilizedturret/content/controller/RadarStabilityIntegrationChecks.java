@@ -39,11 +39,12 @@ final class RadarStabilityIntegrationChecks {
                 if (bodies.stream().allMatch(body -> radar.getRadarContact(body.getUniqueId()) != null)) { acquired = true; break; }
                 Thread.sleep(2);
             }
-            require(acquired, "multiple static far targets with physical jitter must not thrash the shared full-chunk cache");
+            require(acquired, "multiple static far targets with physical jitter must acquire through unexplored terrain");
             Object terrain = ((Map<?, ?>) worlds.get(null)).get(level);
-            Map<?, ?> palettes = map(terrain, "saved"), summaries = map(terrain, "columns");
-            require(palettes.size() <= 512 && summaries.size() > 512 && summaries.size() <= 8192,
-                    "compact air summaries cover more than 512 columns without growing the full-palette cache");
+            Map<?, ?> regions = map(terrain, "regions");
+            require(!regions.isEmpty() && regions.size() <= 32, "far unexplored paths share region headers");
+            require(map(terrain, "saved").isEmpty() && map(terrain, "columns").isEmpty(),
+                    "unexplored paths do not fill the per-chunk terrain caches");
             var lock = StabilizerControllerBlockEntity.class.getDeclaredField("radarLockedSubLevelId"); lock.setAccessible(true);
             UUID target = bodies.get(1).getUniqueId(); lock.set(radar, target);
             for (int i = 0; i < 30; i++) {
@@ -86,7 +87,7 @@ final class RadarStabilityIntegrationChecks {
             require(radar.getRadarContact(target) == null && radar.getRadarLockedSubLevelId() == null,
                     "a confirmed wall clears the actual radar lock rather than coasting through it");
             level.setBlockAndUpdate(wall, Blocks.AIR.defaultBlockState());
-            StabilizedTurret.LOGGER.info("RADAR STABILITY PASS: 3 far physical targets, >512 columns, fixed 512 palette cap, physical jitter, continuous lock, intermittent budget exhaustion, actual wall unlock");
+            StabilizedTurret.LOGGER.info("RADAR STABILITY PASS: 3 far physical targets, region-level empty terrain cache, physical jitter, continuous lock, intermittent budget exhaustion, actual wall unlock");
             checkLowAltitude(level, worlds);
         } finally {
             for (SubLevel body : bodies) SubLevelContainer.getContainer(level).removeSubLevel(body, SubLevelRemovalReason.REMOVED);

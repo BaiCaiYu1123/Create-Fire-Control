@@ -1,6 +1,7 @@
 package com.hooya.stabilizedturret.content.controller;
 
 import com.hooya.stabilizedturret.StabilizedTurret;
+import com.hooya.stabilizedturret.config.FireControlSettings;
 import com.hooya.stabilizedturret.content.display.CruiseMissileGuidance;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
@@ -69,6 +70,7 @@ public final class MianbaoNuclearDetonation {
 
     public static void detonate(ServerLevel level, UUID missileId, Vec3 position) {
         if (level == null || missileId == null || position == null) return;
+        if (!FireControlSettings.weaponBlockDamageEnabled()) return;
         ensureLoaded(level);
         BlockPos center = BlockPos.containing(position);
         // Fire-control nuclear terrain work always uses the paced wave path.
@@ -90,11 +92,12 @@ public final class MianbaoNuclearDetonation {
     public static void onServerTick(ServerTickEvent.Post event) {
         for (ServerLevel level : event.getServer().getAllLevels()) ensureLoaded(level);
         if (ACTIVE.isEmpty()) return;
+        boolean blockDamage = FireControlSettings.weaponBlockDamageEnabled();
         Iterator<Work> iterator = ACTIVE.iterator();
         while (iterator.hasNext()) {
             Work work = iterator.next();
             if (work.level.getServer() != event.getServer()) continue;
-            boolean complete = work.tick();
+            boolean complete = !blockDamage || work.tick();
             if (!complete) data(work.level).update(work);
             if (complete) {
                 work.releaseTickets();
@@ -104,7 +107,7 @@ public final class MianbaoNuclearDetonation {
             // Nuclear visuals, sound and entity damage are emitted immediately
             // by the caller. Terrain mutation is deliberately global FIFO:
             // even when this work completes, the next detonation starts next tick.
-            break;
+            if (blockDamage) break;
         }
     }
 

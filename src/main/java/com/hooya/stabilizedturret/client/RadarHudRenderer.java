@@ -1,6 +1,7 @@
 package com.hooya.stabilizedturret.client;
 
 import com.hooya.stabilizedturret.StabilizedTurret;
+import com.hooya.stabilizedturret.content.controller.AircraftRadarMode;
 import com.hooya.stabilizedturret.content.controller.MianbaoAircraftCompat;
 import com.hooya.stabilizedturret.mixin.client.GameRendererAccessor;
 import com.mojang.blaze3d.systems.RenderSystem;
@@ -14,6 +15,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.Mth;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.RenderGuiEvent;
@@ -42,7 +44,7 @@ public final class RadarHudRenderer {
     private static final ResourceLocation RWR_DIAL = ResourceLocation.fromNamespaceAndPath(
             StabilizedTurret.MOD_ID, "textures/gui/rwr_dial.png");
 
-    @SubscribeEvent
+    @SubscribeEvent(priority = EventPriority.LOW)
     public static void render(RenderGuiEvent.Post event) {
         Minecraft minecraft = Minecraft.getInstance();
         if (!ClientRadarState.isActive() || ClientAimState.isPodView()
@@ -50,29 +52,38 @@ public final class RadarHudRenderer {
                 || minecraft.options.hideGui || minecraft.screen != null) return;
         GuiGraphics graphics = event.getGuiGraphics();
         float partialTick = event.getPartialTick().getGameTimeDeltaPartialTick(true);
-        if (ClientRadarState.isAircraftMode()) renderAircraftScope(graphics, minecraft, partialTick);
-        else renderRadarScope(graphics, minecraft);
-        if (ClientRadarState.isAircraftMode()
-                || ClientAimState.isScoped()
-                || minecraft.options.getCameraType() != CameraType.FIRST_PERSON) {
-            renderWorldFrames(graphics, minecraft, partialTick);
+        if (ClientRadarState.isAircraftMode()) {
+            renderAircraftScope(event, minecraft, partialTick);
+        } else {
+            renderRadarScope(graphics, minecraft);
+            if (ClientAimState.isScoped() || minecraft.options.getCameraType() != CameraType.FIRST_PERSON) {
+                renderGroundWorldFrames(graphics, minecraft, partialTick);
+            }
         }
     }
 
-    private static void renderAircraftScope(GuiGraphics graphics, Minecraft minecraft, float partialTick) {
-        int screenW = graphics.guiWidth(), screenH = graphics.guiHeight();
-        double scale = Mth.clamp(ClientRadarState.getAircraftHudScale(), 40.0, 180.0) / 100.0;
-        int width = Mth.clamp((int)Math.round(237.0 * scale), 95, Math.max(95, screenW - 8));
-        int height = Math.max(90, (int)Math.round(width * 450.0 / 474.0));
-        height = Math.min(height, Math.max(90, screenH - 8));
-        int maxX = Math.max(0, screenW - width);
-        int maxY = Math.max(0, screenH - height);
-        int left = Mth.clamp((int)Math.round(maxX * ClientRadarState.getAircraftHudX() / 100.0), 0, maxX);
-        int top = Mth.clamp((int)Math.round(maxY * ClientRadarState.getAircraftHudY() / 100.0), 0, maxY);
-        drawTwsPanel(graphics, minecraft, left, top, width, height, partialTick, false, 0.0, 0.0, 0.0);
+    private static void renderAircraftScope(RenderGuiEvent.Post event, Minecraft minecraft, float partialTick) {
+        AircraftRadarMode mode = ClientRadarState.getAircraftRadarMode();
+        ClientRadarState.Contact contact = switch (mode) {
+            case SEARCH -> searchFrameContact();
+            case TRACK -> ClientRadarState.getLockedContact();
+            default -> null;
+        };
+        AircraftRadarHud.renderLive(event, minecraft, partialTick, mode, contact);
+        GuiGraphics graphics = event.getGuiGraphics();
         renderRwr(graphics, minecraft);
         // Flight data is intentionally independent from the movable radar panel.
         renderAircraftFlightInfo(graphics, minecraft, 8, 8);
+
+        if (contact == null) return;
+        boolean tracking = mode == AircraftRadarMode.TRACK;
+        Vec3 target = tracking ? contact.center().add(contact.velocity().scale(partialTick)) : contact.center();
+        int height = graphics.guiHeight();
+        ScreenPoint center = project(minecraft, target, graphics.guiWidth(), height, partialTick);
+        if (center == null) return;
+        var style = tracking ? TargetLockFrame.Style.AIRCRAFT_RADAR_TRACK : TargetLockFrame.Style.AIRCRAFT_RADAR;
+        TargetLockFrame.render(graphics, minecraft, center.x, center.y, height,
+                style, ClientRadarMemory.controllerColor(contact.id(), LOCK_FRAME_GREEN), target, contact.telemetry());
     }
 
     private static void renderRwr(GuiGraphics graphics, Minecraft minecraft) {
@@ -228,97 +239,6 @@ public final class RadarHudRenderer {
         }
     }
 
-    /** One renderer is shared by the live HUD and the controller preview. */
-    private static void drawTwsPanel(GuiGraphics g, Minecraft mc, int x, int y,
-                                     int width, int height, float partialTick, boolean preview,
-                                     double previewRange, double previewHalfAngle, double previewVerticalAngle) {
-        int white = 0xEEDCE4E7, grid = 0xA0AAB6BB, dim = 0x88445158;
-        int plotLeft = x + Math.round(width * 57F / 474F);
-        int plotRight = x + Math.round(width * 420F / 474F);
-        int plotTop = y + Math.round(height * 71F / 450F);
-        int plotBottom = y + Math.round(height * 426F / 450F);
-        int centerX = (plotLeft + plotRight) / 2;
-        g.fill(plotLeft, plotTop, plotRight, plotBottom, 0xAA26343D);
-
-        g.drawCenteredString(mc.font, Component.translatable("hud.create_fire_control.radar.tws"), x + width / 2, y + Math.round(height * 8F / 450F), white);
-        double halfAngle = preview ? previewHalfAngle : ClientRadarState.getAircraftHorizontalHalfAngle();
-        double vertical = preview ? previewVerticalAngle : ClientRadarState.getAircraftVerticalAngle();
-        double radarRange = preview ? previewRange : ClientRadarState.getRange();
-        String scan = String.format(Locale.ROOT, "%.0f°×%.0f° *", halfAngle, vertical);
-        Component range = radarRangeText(radarRange, radarRange >= 10000.0);
-        g.drawString(mc.font, scan, plotLeft, y + Math.round(height * 31F / 450F), white, false);
-        g.drawString(mc.font, range, plotRight - mc.font.width(range),
-                y + Math.round(height * 31F / 450F), white, false);
-
-        String upper = "+" + Math.round(halfAngle) + "°";
-        String middle = "0°";
-        String lower = "-" + Math.round(halfAngle) + "°";
-        g.drawString(mc.font, upper, x + 1, plotTop - 4, white, false);
-        g.drawString(mc.font, middle, x + 1, (plotTop + plotBottom) / 2 - 4, white, false);
-        g.drawString(mc.font, lower, x + 1, plotBottom - 8, white, false);
-        String zero = "0 m";
-        g.drawString(mc.font, zero, plotRight - mc.font.width(zero), plotBottom + 4, white, false);
-
-        // Grid proportions are copied from the supplied 474x450 reference.
-        for (int column = 0; column <= 5; column++) {
-            int gx = plotLeft + (plotRight - plotLeft) * column / 5;
-            g.fill(gx, plotTop, gx + 1, plotBottom, grid);
-        }
-        for (int row = 0; row <= 4; row++) {
-            int gy = plotTop + (plotBottom - plotTop) * row / 4;
-            g.fill(plotLeft, gy, plotRight, gy + 1, grid);
-        }
-        // Triangle-wave sweep: left -> right -> left, with no wrap/jump.
-        long time = mc.level == null ? 0L : mc.level.getGameTime();
-        double phase = (time % 160L) / 80.0;
-        double sweep = phase <= 1.0 ? phase : 2.0 - phase;
-        int sweepX = plotLeft + (int)Math.round((plotRight - plotLeft) * sweep);
-        g.fill(sweepX - 1, plotTop, sweepX + 2, plotBottom, 0xB8EDF2F3);
-
-        // Reference-style right toolbar: seven dim square selectors.
-        int toolX = plotRight + Math.max(2, width / 80);
-        int toolSize = Math.max(7, Math.round(width * 28F / 474F));
-        int toolGap = Math.max(1, Math.round(height * 4F / 450F));
-        for (int i = 0; i < 7; i++) {
-            int ty = plotTop + i * (toolSize + toolGap);
-            if (ty + toolSize > plotBottom) break;
-            g.fill(toolX, ty, toolX + toolSize, ty + toolSize, dim);
-            int cx = toolX + toolSize / 2, cy = ty + toolSize / 2;
-            if (i == 0) { g.fill(cx - 3, cy - 2, cx + 4, cy - 1, white); g.fill(cx - 2, cy + 2, cx + 3, cy + 3, white); }
-            else if (i == 1) drawWhiteAircraftSymbol(g, cx, cy, Math.max(2, toolSize / 4));
-            else { g.fill(cx - 1, cy - 3, cx + 1, cy + 4, white); g.fill(cx - 3, cy, cx + 4, cy + 1, white); }
-        }
-
-        if (preview) {
-            int px = plotLeft + (plotRight - plotLeft) * 2 / 5;
-            int py = plotBottom - (plotBottom - plotTop) / 5;
-            drawWhiteContactCircle(g, px, py, Math.max(3, width / 55));
-            drawWhiteSelectionBars(g, px, py, Math.max(3, width / 55));
-            drawWhiteContactCircle(g, centerX + (plotRight - plotLeft) / 5,
-                    plotBottom - (plotBottom - plotTop) / 3, Math.max(3, width / 55));
-            return;
-        }
-
-        Vec3 origin = ClientRadarState.getOrigin();
-        Vec3 forward = ClientRadarState.getForward().normalize();
-        Vec3 up = ClientRadarState.getUp().normalize();
-        Vec3 right = forward.cross(up).normalize();
-        ClientRadarState.Contact selected = selectedAircraftContact(mc, partialTick);
-        for (ClientRadarState.Contact contact : ClientRadarState.getContacts()) {
-            Vec3 delta = contact.center().subtract(origin);
-            double longitudinal = delta.dot(forward);
-            double azimuth = Math.toDegrees(Math.atan2(delta.dot(right), Math.max(1.0e-6, longitudinal)));
-            double distance = delta.length();
-            if (longitudinal <= 0.0 || distance > radarRange || Math.abs(azimuth) > halfAngle) continue;
-            int px = centerX + (int)Math.round(azimuth / halfAngle * (plotRight - plotLeft) / 2.0);
-            int py = plotBottom - (int)Math.round(distance / radarRange * (plotBottom - plotTop));
-            int icon = Math.max(3, width / 55);
-            int contactColor = ClientRadarMemory.controllerColor(contact.id(), 0xFFF2F5F6);
-            drawWhiteContactCircle(g, px, py, icon, contactColor);
-            if (selected != null && selected.id().equals(contact.id())) drawWhiteSelectionBars(g, px, py, icon, contactColor);
-        }
-    }
-
     private static void renderAircraftFlightInfo(GuiGraphics graphics, Minecraft minecraft, int x, int y) {
         if (!ClientVisualConfig.showAircraftHud()) return;
         int color = ClientVisualConfig.hudTextColor(0xEEDDE5E8);
@@ -387,53 +307,13 @@ public final class RadarHudRenderer {
         return lines;
     }
 
-    private static void drawWhiteAircraftSymbol(GuiGraphics g,int x,int y,int size){
-        int c=0xFFF2F5F6;g.fill(x,y-size,x+1,y+size+1,c);g.fill(x-size,y-1,x+size+1,y+1,c);
-        g.fill(x-size/2,y+2,x+size/2+1,y+3,c);
-    }
-    private static void drawWhiteContactCircle(GuiGraphics g,int centerX,int centerY,int radius){
-        drawWhiteContactCircle(g, centerX, centerY, radius, 0xFFF2F5F6);
-    }
-    private static void drawWhiteContactCircle(GuiGraphics g,int centerX,int centerY,int radius,int c){
-        int x=Math.max(2,radius),y=0,error=1-x;
-        while(y<=x){
-            drawCircleOctants(g,centerX,centerY,x,y,c);
-            y++;
-            if(error<=0) error+=2*y+1;
-            else { x--; error+=2*(y-x)+1; }
-        }
-    }
-    private static void drawCircleOctants(GuiGraphics g,int centerX,int centerY,int x,int y,int color){
-        g.fill(centerX+x,centerY+y,centerX+x+1,centerY+y+1,color);
-        g.fill(centerX+y,centerY+x,centerX+y+1,centerY+x+1,color);
-        g.fill(centerX-y,centerY+x,centerX-y+1,centerY+x+1,color);
-        g.fill(centerX-x,centerY+y,centerX-x+1,centerY+y+1,color);
-        g.fill(centerX-x,centerY-y,centerX-x+1,centerY-y+1,color);
-        g.fill(centerX-y,centerY-x,centerX-y+1,centerY-x+1,color);
-        g.fill(centerX+y,centerY-x,centerX+y+1,centerY-x+1,color);
-        g.fill(centerX+x,centerY-y,centerX+x+1,centerY-y+1,color);
-    }
-    private static void drawWhiteSelectionBars(GuiGraphics g,int x,int y,int size){
-        drawWhiteSelectionBars(g, x, y, size, 0xFFF2F5F6);
-    }
-    private static void drawWhiteSelectionBars(GuiGraphics g,int x,int y,int size,int c){
-        int gap=size+3;g.fill(x-gap,y-size,x-gap+2,y+size+1,c);g.fill(x+gap-1,y-size,x+gap+1,y+size+1,c);
-    }
-
-    private static ClientRadarState.Contact selectedAircraftContact(Minecraft minecraft,float partialTick){
+    private static ClientRadarState.Contact searchFrameContact() {
         UUID selectedId = ClientRadarState.getSelectedTarget();
-        if (selectedId != null) for (var contact : ClientRadarState.getContacts())
+        if (selectedId == null) return null;
+        for (var contact : ClientRadarState.getContacts()) {
             if (contact.id().equals(selectedId)) return contact;
-        UUID locked = ClientRadarState.getLockedTarget();
-        if (locked != null) for (var contact : ClientRadarState.getContacts())
-            if (contact.id().equals(locked)) return contact;
-        int w=minecraft.getWindow().getGuiScaledWidth(),h=minecraft.getWindow().getGuiScaledHeight();
-        int aimX=w/2+(int)Math.round(w*ClientAimState.getViewAimOffsetX()/100.0);
-        int aimY=h/2+(int)Math.round(h*ClientAimState.getViewAimOffsetY()/100.0);
-        ClientRadarState.Contact best=null;double bestD=Double.POSITIVE_INFINITY;
-        for(var c:ClientRadarState.getContacts()){ScreenPoint p=project(minecraft,c.center(),w,h,partialTick);if(p==null)continue;
-            double d=(p.x-aimX)*(double)(p.x-aimX)+(p.y-aimY)*(double)(p.y-aimY);if(d<bestD){bestD=d;best=c;}}
-        return best;
+        }
+        return null;
     }
 
     private static void renderRadarScope(GuiGraphics graphics, Minecraft minecraft) {
@@ -615,14 +495,6 @@ public final class RadarHudRenderer {
         drawMissile(graphics, cx - radius / 2, cy + radius / 3, icon, new Vec3(-0.4, 0.0, 0.6));
     }
 
-    public static void renderAircraftPreview(GuiGraphics graphics, int x, int y, int width, int height,
-                                             double range, double halfAngle, double verticalAngle) {
-        Minecraft minecraft = Minecraft.getInstance();
-        int exactHeight = Math.min(height, Math.max(1, (int)Math.round(width * 450.0 / 474.0)));
-        drawTwsPanel(graphics, minecraft, x, y, width, exactHeight, 1.0F, true,
-                Math.max(200.0, range), Math.max(5.0, halfAngle), Math.max(2.0, verticalAngle));
-    }
-
     private static void drawRadarLockBars(GuiGraphics graphics, int x, int y, int iconSize) {
         drawRadarLockBars(graphics, x, y, iconSize, RADAR_LOCK_AMBER);
     }
@@ -633,19 +505,9 @@ public final class RadarHudRenderer {
         graphics.fill(x + gap, y - half, x + gap + 1, y + half + 1, color);
     }
 
-    private static void renderWorldFrames(GuiGraphics graphics, Minecraft minecraft, float partialTick) {
+    private static void renderGroundWorldFrames(GuiGraphics graphics, Minecraft minecraft, float partialTick) {
         int width = graphics.guiWidth();
         int height = graphics.guiHeight();
-        if (ClientRadarState.isAircraftMode()) {
-            ClientRadarState.Contact contact = selectedAircraftContact(minecraft, partialTick);
-            if (contact == null) return;
-            ScreenPoint center = project(minecraft, contact.center(), width, height, partialTick);
-            if (center == null) return;
-            TargetLockFrame.render(graphics, minecraft, center.x, center.y, height,
-                    TargetLockFrame.Style.AIRCRAFT_RADAR, ClientRadarMemory.controllerColor(contact.id(), LOCK_FRAME_GREEN),
-                    contact.center(), contact.telemetry());
-            return;
-        }
         UUID locked = ClientRadarState.getLockedTarget();
         for (ClientRadarState.Contact contact : ClientRadarState.getContacts()) {
             Vec3 target = contact.center();
@@ -694,22 +556,24 @@ public final class RadarHudRenderer {
     }
 
     private static ScreenPoint project(Minecraft minecraft, Vec3 world, int width, int height, float partialTick) {
+        ProjectedOffset offset = cameraProjection(minecraft, height, partialTick).project(world);
+        if (offset == null) return null;
+        return new ScreenPoint(width / 2 + (int) Math.round(offset.x()),
+                height / 2 + (int) Math.round(offset.y()));
+    }
+
+    static CameraProjection cameraProjection(Minecraft minecraft, double height, float partialTick) {
         Camera camera = minecraft.gameRenderer.getMainCamera();
-        Vec3 relative = world.subtract(camera.getPosition());
         Vector3f forwardVector = camera.getLookVector();
         Vector3f leftVector = camera.getLeftVector();
         Vector3f upVector = camera.getUpVector();
         Vec3 forward = new Vec3(forwardVector.x, forwardVector.y, forwardVector.z);
         Vec3 left = new Vec3(leftVector.x, leftVector.y, leftVector.z);
         Vec3 up = new Vec3(upVector.x, upVector.y, upVector.z);
-        double depth = relative.dot(forward);
-        if (depth <= 0.05) return null;
         double fov = ((GameRendererAccessor) (Object) minecraft.gameRenderer)
                 .stabilizedTurret$getFov(camera, partialTick, true);
         double focal = height * 0.5 / Math.tan(Mth.DEG_TO_RAD * fov * 0.5);
-        int x = width / 2 + (int) Math.round(-relative.dot(left) * focal / depth);
-        int y = height / 2 + (int) Math.round(-relative.dot(up) * focal / depth);
-        return new ScreenPoint(x, y);
+        return new CameraProjection(camera.getPosition(), forward, left, up, focal);
     }
 
     private static Component radarRangeText(double metres, boolean wholeKilometres) {
@@ -722,5 +586,20 @@ public final class RadarHudRenderer {
 
     private record ScreenPoint(int x, int y) {}
     private record ThreatPoint(int x, int y) {}
+
+    record CameraProjection(Vec3 position, Vec3 forward, Vec3 left, Vec3 up, double focal) {
+        Vec3 direction(ProjectedOffset offset) {
+            return forward.subtract(left.scale(offset.x / focal)).subtract(up.scale(offset.y / focal)).normalize();
+        }
+        ProjectedOffset project(Vec3 world) {
+            Vec3 relative = world.subtract(position);
+            double depth = relative.dot(forward);
+            if (depth <= 0.05) return null;
+            return new ProjectedOffset(-relative.dot(left) * focal / depth, -relative.dot(up) * focal / depth);
+        }
+    }
+
+    record ProjectedOffset(double x, double y) {}
+
     private RadarHudRenderer() {}
 }

@@ -1,6 +1,8 @@
 package com.hooya.stabilizedturret.content.armor;
 
-import com.caca.copypoly.*;
+import com.hooya.stabilizedturret.config.FireControlSettings;
+import com.hooya.stabilizedturret.content.controller.ManagedCannonDamage;
+import com.hooya.stabilizedturret.copypoly.*;
 import com.hooya.stabilizedturret.mixin.PolyArmorProjectileAccessor;
 import dev.ryanhcode.sable.Sable;
 import net.minecraft.core.BlockPos;
@@ -20,10 +22,13 @@ public final class PolyArmorImpacts {
         Contact(Entity projectile,BlockPos pos,Vec3 velocity){this.projectile=projectile;this.pos=pos;this.velocity=velocity;}
     }
     private static final ThreadLocal<Contact> CURRENT=new ThreadLocal<>();
+    public static boolean usesBores(BlockState state) {
+        return state.getBlock() instanceof PolyBlock && FireControlSettings.armorMaxHolesPerBlock() > 0;
+    }
     public static boolean active(){return CURRENT.get()!=null;}
     public static boolean activeAt(Level level,BlockPos pos){var c=CURRENT.get();return c!=null&&c.projectile.level()==level&&c.pos.equals(pos);}
     public static AbstractCannonProjectile.ImpactResult calculate(AbstractCannonProjectile projectile,ProjectileContext context,BlockState state,BlockHitResult hit,Supplier<AbstractCannonProjectile.ImpactResult> original){
-        if(!(state.getBlock() instanceof PolyBlock)&&!EquivalentArmor.enabled())return original.get();
+        if(!usesBores(state)&&!EquivalentArmor.enabled())return original.get();
         try(var scope=begin(projectile,state,hit)){
             var result=ArmorProjectileBores.isAutocannon(projectile)&&!net.neoforged.fml.ModList.get().isLoaded("cbc_terminal_ballistics")
                     ? ArmorAutocannonImpact.calculate(projectile,context,state,hit) : original.get();
@@ -34,7 +39,7 @@ public final class PolyArmorImpacts {
         Vec3 velocity=projectile.getDeltaMovement();
         if(projectile instanceof AbstractCannonProjectile)velocity=velocity.add(((PolyArmorProjectileAccessor)projectile).fireControl$forces(projectile.position(),velocity));
         var previous=CURRENT.get();
-        var next=state.getBlock() instanceof PolyBlock?
+        var next=usesBores(state)?
                 previous!=null&&previous.projectile==projectile&&previous.pos.equals(hit.getBlockPos())?previous:
                         new Contact(projectile,hit.getBlockPos().immutable(),velocity):null;
         var scope=new Scope(projectile,CURRENT.get(),next,EquivalentArmor.impact(projectile,hit,velocity));CURRENT.set(next);return scope;
@@ -48,7 +53,8 @@ public final class PolyArmorImpacts {
                 if(outcome.kinematics()==AbstractCannonProjectile.ImpactResult.KinematicOutcome.STOP&&projectile instanceof EquivalentArmorStopAccess access)access.fireControl$pinStop(hit);
                 else if(outcome.kinematics()==PENETRATE)ArmorProjectilePassage.allow(projectile,hit.getBlockPos());
             }
-            if(contact==null||contact.completed||!(result instanceof AbstractCannonProjectile.ImpactResult impact)||impact.kinematics()!=PENETRATE)return;
+            if(contact==null||contact.completed||ManagedCannonDamage.blocksTerrain()
+                    ||!(result instanceof AbstractCannonProjectile.ImpactResult impact)||impact.kinematics()!=PENETRATE)return;
             contact.completed=true;
             var projectile=contact.projectile;var pos=contact.pos;ArmorProjectilePassage.allow(projectile,pos);
             // The client runs the same multi-contact ray loop before the BE's carved mesh arrives.

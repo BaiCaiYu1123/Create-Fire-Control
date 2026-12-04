@@ -259,7 +259,8 @@ public final class AutoDefenseMissileGuidance {
             if (!state.contact.missile() && state.age >= SAFETY_TICKS
                     && distanceToSegmentSqr(target, state.previousPosition, position)
                     <= proximityRange * proximityRange) {
-                selfDestruct(missile);
+                UUID targetBody = state.contact.key().living() ? null : resolved.body();
+                selfDestruct(missile, targetBody);
                 finishInterceptor(state);
                 iterator.remove();
                 continue;
@@ -335,18 +336,28 @@ public final class AutoDefenseMissileGuidance {
         state.seeker.update(missile);
         var track = state.seeker.memory();
         return track == null ? null : new ResolvedTarget(AcceleratingMissileIntercept.targetPositionAt(
-                track.center(), track.velocity(), track.tick(), missile.level().getGameTime()), track.velocity());
+                track.center(), track.velocity(), track.tick(), missile.level().getGameTime()), track.velocity(),
+                track.members(), state.contact.key().id());
     }
 
-    private record ResolvedTarget(Vec3 position, Vec3 velocity) {}
+    private record ResolvedTarget(Vec3 position, Vec3 velocity, Set<UUID> members, UUID targetId) {
+        UUID body() {
+            return members.isEmpty() || members.contains(targetId)
+                    ? targetId : members.stream().min(UUID::compareTo).orElse(targetId);
+        }
+    }
 
     private static void selfDestruct(Entity missile) {
+        selfDestruct(missile, null);
+    }
+
+    private static void selfDestruct(Entity missile, UUID targetBody) {
         Vec3 position = MianbaoMissileCompat.getWorldPosition(missile);
         // Keep each native AA missile's requested tripled blast strength. The
         // former hard-coded 3.0 reduced every display-guided proximity burst
         // to the fallback projectile strength.
         MianbaoMissileDetonation.detonateWithoutDrops(missile, position,
-                MianbaoMissileDetonation.explosionStrength(missile));
+                MianbaoMissileDetonation.explosionStrength(missile), targetBody);
     }
 
     private static void discardWithoutTerrain(Entity missile) {

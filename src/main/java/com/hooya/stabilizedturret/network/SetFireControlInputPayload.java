@@ -13,10 +13,11 @@ import net.minecraft.world.item.ItemStack;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 
-/** kind -1 edits both frequency items; 0/1/2 map normal/advanced/wireless terminals. */
+/** Negative kinds edit radar keys or frequency items; 0/1/2 map normal/advanced/wireless terminals. */
 public record SetFireControlInputPayload(BlockPos pos, int action, int kind, String key,
                                          ItemStack first, ItemStack second) implements CustomPacketPayload {
     public static final Type<SetFireControlInputPayload> TYPE = new Type<>(ResourceLocation.fromNamespaceAndPath(StabilizedTurret.MOD_ID,"set_fire_control_input"));
+    public static final int AIRCRAFT_RADAR_KEY = -2;
     public static final StreamCodec<RegistryFriendlyByteBuf,SetFireControlInputPayload> STREAM_CODEC=StreamCodec.of(
         (b,p)->{b.writeBlockPos(p.pos);b.writeVarInt(p.action);b.writeVarInt(p.kind);b.writeUtf(p.key,64);
             ItemStack.OPTIONAL_STREAM_CODEC.encode(b,p.first);ItemStack.OPTIONAL_STREAM_CODEC.encode(b,p.second);},
@@ -27,7 +28,11 @@ public record SetFireControlInputPayload(BlockPos pos, int action, int kind, Str
             if(!(context.player() instanceof ServerPlayer player)||!C2SWriteAuthorization.canEditNearby(player,p.pos)
                     ||!(player.level().getBlockEntity(p.pos) instanceof StabilizerControllerBlockEntity controller))return;
             boolean accepted=false;
-            if(p.action>=0&&p.action<StabilizerControllerBlockEntity.INPUT_ACTION_COUNT) {
+            if (p.kind == AIRCRAFT_RADAR_KEY) {
+                if (p.action >= 0 && p.action < AircraftRadarKeys.ACTIONS.size()) {
+                    accepted = controller.setAircraftRadarKey(AircraftRadarKeys.ACTIONS.get(p.action), p.key);
+                }
+            } else if(p.action>=0&&p.action<StabilizerControllerBlockEntity.INPUT_ACTION_COUNT) {
                 if(p.kind==-1) {
                     controller.setFrequency(p.action,true,ControllerSettings.normalize(p.first));
                     controller.setFrequency(p.action,false,ControllerSettings.normalize(p.second));accepted=true;

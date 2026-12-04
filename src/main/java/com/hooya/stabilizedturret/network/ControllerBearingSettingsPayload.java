@@ -20,7 +20,14 @@ import java.util.UUID;
 public record ControllerBearingSettingsPayload(
         BlockPos controllerPos, UUID controllerSubLevelId, String role, BlockPos bearingPos,
         double depression, double elevation, double speed, boolean reversed, boolean headHidden,
-        double offsetX, double offsetY, double offsetZ, YawLimits yawLimits) implements CustomPacketPayload {
+        double offsetX, double offsetY, double offsetZ, YawLimits yawLimits, int offsetMask) implements CustomPacketPayload {
+    public ControllerBearingSettingsPayload(BlockPos controllerPos, UUID controllerSubLevelId, String role, BlockPos bearingPos,
+            double depression, double elevation, double speed, boolean reversed, boolean headHidden,
+            double offsetX, double offsetY, double offsetZ, YawLimits yawLimits) {
+        this(controllerPos, controllerSubLevelId, role, bearingPos, depression, elevation, speed, reversed, headHidden,
+                offsetX, offsetY, offsetZ, yawLimits, 7);
+    }
+
     public static final Type<ControllerBearingSettingsPayload> TYPE = new Type<>(
             ResourceLocation.fromNamespaceAndPath(StabilizedTurret.MOD_ID, "controller_bearing_settings"));
     public static final StreamCodec<RegistryFriendlyByteBuf, ControllerBearingSettingsPayload> STREAM_CODEC =
@@ -35,11 +42,13 @@ public record ControllerBearingSettingsPayload(
                 buf.writeDouble(value.offsetY); buf.writeDouble(value.offsetZ);
                 buf.writeDouble(value.yawLimits.left()); buf.writeDouble(value.yawLimits.right());
                 buf.writeVarInt(value.yawLimits.centerDirection());
+                buf.writeByte(value.offsetMask);
             }, buf -> new ControllerBearingSettingsPayload(
                     buf.readBlockPos(), buf.readBoolean() ? buf.readUUID() : null,
                     buf.readUtf(8), buf.readBlockPos(), buf.readDouble(), buf.readDouble(),
                     buf.readDouble(), buf.readBoolean(), buf.readBoolean(), buf.readDouble(),
-                    buf.readDouble(), buf.readDouble(), new YawLimits(buf.readDouble(), buf.readDouble(), buf.readVarInt())));
+                    buf.readDouble(), buf.readDouble(), new YawLimits(buf.readDouble(), buf.readDouble(), buf.readVarInt()),
+                    buf.readUnsignedByte()));
 
     public static void handle(ControllerBearingSettingsPayload payload, IPayloadContext context) {
         context.enqueueWork(() -> {
@@ -59,10 +68,10 @@ public record ControllerBearingSettingsPayload(
             if (!lookup.hasChunkAt(payload.controllerPos)
                     || !(lookup.getBlockEntity(payload.controllerPos)
                     instanceof StabilizerControllerBlockEntity controller)) return;
-            if (player.distanceToSqr(controller.getBlockPos().getCenter()) > 8.0 * 8.0) return;
+            if (!C2SWriteAuthorization.canEditNearby(player, controller)) return;
             controller.setBearingSettings(slot, payload.bearingPos, payload.depression,
                     payload.elevation, payload.speed, payload.reversed, payload.headHidden,
-                    new Vec3(payload.offsetX, payload.offsetY, payload.offsetZ), payload.yawLimits);
+                    new Vec3(payload.offsetX, payload.offsetY, payload.offsetZ), payload.yawLimits, payload.offsetMask & 7);
         });
     }
 

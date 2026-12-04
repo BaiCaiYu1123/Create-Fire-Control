@@ -1,6 +1,7 @@
 package com.hooya.stabilizedturret.content.controller;
 
 import com.hooya.stabilizedturret.StabilizedTurret;
+import com.hooya.stabilizedturret.config.FireControlSettings;
 import com.hooya.stabilizedturret.content.display.CruiseMissileGuidance;
 import com.hooya.stabilizedturret.network.MianbaoDetonationVisualPayload;
 import dev.ryanhcode.sable.api.sublevel.SubLevelContainer;
@@ -20,6 +21,7 @@ import net.minecraft.server.level.TicketType;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.TagKey;
+import net.minecraft.util.Mth;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.damagesource.DamageSource;
@@ -32,6 +34,7 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.LiquidBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.level.saveddata.SavedData;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
@@ -42,18 +45,21 @@ import net.neoforged.neoforge.event.tick.ServerTickEvent;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.LongSupplier;
 
 /**
  * Separates a remote Mianbao impact from its terrain mutation. The exact
- * audiovisual profile is sent at impact time; terrain work runs without a
- * per-tick block-count or CPU-time budget once the required chunks are ready.
+ * audiovisual profile is sent at impact time; terrain work is paced across
+ * server ticks once the required chunks are ready.
  */
 @EventBusSubscriber(modid = StabilizedTurret.MOD_ID)
 public final class MianbaoDeferredDetonation {
@@ -90,13 +96,17 @@ public final class MianbaoDeferredDetonation {
                     MianbaoMissileCompat.MOD_ID, "no_block"));
     /** Global, not per explosion: prevents a simultaneous impact ticket burst. */
     private static final int DETONATION_TICKETS_PER_TICK = 2;
-    private static final RocketWorkBudget ROCKET_WORK = new RocketWorkBudget();
+    private static final TerrainWorkBudget TERRAIN_WORK = new TerrainWorkBudget();
     private static final int MAX_PENDING_ROCKET_DETONATIONS = 64;
     private static final long ROCKET_MERGE_WINDOW_TICKS = 2L;
     private static final double ROCKET_MERGE_DISTANCE_SQR = 4.0 * 4.0;
-    private static final TicketType<UUID> DETONATION_TICKET = TicketType.create(
-            "create_fire_control_deferred_detonation", UUID::compareTo);
-    private static final int[] EXPLOSION_RAYS = buildExplosionRays();
+    private static final TicketType<ChunkPos> DETONATION_TICKET = TicketType.create(
+            "create_fire_control_deferred_detonation", Comparator.comparingLong(ChunkPos::toLong));
+    private static final Map<ServerLevel, Map<ChunkPos, Integer>> TERRAIN_TICKETS =
+            new IdentityHashMap<>();
+    private static final Vec3[] EXPLOSION_RAYS = buildExplosionRays();
+    private static final int FIRE_RADIUS = 14;
+    private static final int[] FIRE_OFFSETS = buildFireOffsets();
 
     /**
      * Returns true when the native all-in-one procedure must be cancelled.
@@ -107,9 +117,15 @@ public final class MianbaoDeferredDetonation {
         if (source == null || source.level().isClientSide() || position == null) return false;
         ServerLevel root = MianbaoMissileCompat.getRootServerLevel(source);
         if (root == null) return false;
-        ensureLoaded(root);
         UUID id = source.getUUID();
         long seed = root.random.nextLong();
+        if (MianbaoMissileCompat.visualOnlyImpact(root, position)) {
+            MianbaoMissileEffects.broadcastDetonationVisual(root, position, profile, seed);
+            source.discard();
+            return true;
+        }
+        boolean blockDamage = FireControlSettings.weaponBlockDamageEnabled();
+        if (blockDamage) ensureLoaded(root);
         if (profile == PROFILE_NUCLEAR) {
             boolean nativeNuclearEffects =
                     MianbaoCruiseMissileCompat.playNativeNuclearEffects(
@@ -120,25 +136,25 @@ public final class MianbaoDeferredDetonation {
                     position);
             MianbaoMissileEffects.broadcastDetonationVisual(
                     root, position, profile, seed, nativeNuclearEffects);
-            CruiseMissileGuidance.beginImpactLifecycle(
-                    id, root.getGameTime(),
-                    MianbaoDetonationVisualPayload.visualDurationTicks(
-                            profile, seed));
             applyNativeEntityDamage(root, source, position, profile);
-            MianbaoNativeNuclearQueue.enqueue(root, id, position);
+            if (blockDamage) {
+                CruiseMissileGuidance.beginImpactLifecycle(id, root.getGameTime(),
+                        MianbaoDetonationVisualPayload.visualDurationTicks(profile, seed));
+                MianbaoNativeNuclearQueue.enqueue(root, id, position);
+            }
             source.discard();
             return true;
         }
         MianbaoMissileEffects.broadcastDetonationVisual(
                 root, position, profile, seed, false);
-        CruiseMissileGuidance.beginImpactLifecycle(id, root.getGameTime(),
-                MianbaoDetonationVisualPayload.visualDurationTicks(profile, seed));
         // The native procedure is cancelled below so terrain can be processed
         // incrementally. Its direct radial entity damage is not terrain work
         // and must still happen once at impact; otherwise every display-fired
         // cruise/VLS warhead becomes harmless to mobs and players.
         applyNativeEntityDamage(root, source, position, profile);
-        if (ACTIVE.stream().noneMatch(work -> work.id.equals(id))) {
+        if (blockDamage && ACTIVE.stream().noneMatch(work -> work.id.equals(id))) {
+            CruiseMissileGuidance.beginImpactLifecycle(id, root.getGameTime(),
+                    MianbaoDetonationVisualPayload.visualDurationTicks(profile, seed));
             Work work = new Work(root, id, position, profile, root.getGameTime());
             ACTIVE.add(work);
             data(root).add(work);
@@ -171,10 +187,12 @@ public final class MianbaoDeferredDetonation {
     /** Authoritative impact for an entity-free rocket; feedback never waits for terrain tickets. */
     public static void detonateVirtualRocket(ServerLevel root, UUID id, Vec3 position, byte profile) {
         if (root == null || position == null || !isRocketProfile(profile)) return;
+        MianbaoMissileEffects.broadcastVirtualRocketExplosion(root, position, explosionStrength(profile));
+        if (MianbaoMissileCompat.visualOnlyImpact(root, position)) return;
+        applyNativeEntityDamage(root, null, position, profile);
+        if (!FireControlSettings.weaponBlockDamageEnabled()) return;
         ensureLoaded(root);
         long now = root.getGameTime();
-        MianbaoMissileEffects.broadcastVirtualRocketExplosion(root, position, explosionStrength(profile));
-        applyNativeEntityDamage(root, null, position, profile);
 
         boolean overlapsQueuedCrater = ACTIVE.stream().anyMatch(work ->
                 work.level == root && work.isRocketWork()
@@ -260,13 +278,25 @@ public final class MianbaoDeferredDetonation {
     public static void explodeWithoutDrops(Entity source, Vec3 position, float strength) {
         if (source == null || position == null || strength <= 0.0F) return;
         ServerLevel root = MianbaoMissileCompat.getRootServerLevel(source);
-        if (root == null || !MianbaoMissileCompat.areRootChunksLoaded(
-                source, position, strength)) return;
-        root.explode(source, position.x, position.y, position.z, strength,
-                net.minecraft.world.level.Level.ExplosionInteraction.NONE);
-        long seed = root.random.nextLong();
+        if (root == null) return;
+        boolean mathematical = MathematicalMissileManager.contains(source);
+        double radius = mathematical ? strength * 2.0 : strength;
+        if (MianbaoMissileCompat.areRootChunksLoaded(source, position, radius)) {
+            root.explode(source, position.x, position.y, position.z, strength,
+                    net.minecraft.world.level.Level.ExplosionInteraction.NONE);
+        } else if (!mathematical) {
+            return;
+        }
+        queueMissileExplosion(root, source.getUUID(), position, strength, false);
+    }
+
+    static void queueMissileExplosion(ServerLevel root, UUID id, Vec3 position,
+                                      float strength, boolean drops) {
+        if (!FireControlSettings.weaponBlockDamageEnabled() || strength <= 0.0F) return;
+        ensureLoaded(root);
+        if (DETACHED_EXPLOSIONS.stream().anyMatch(work -> work.level == root && work.id.equals(id))) return;
         DetachedExplosionWork work = new DetachedExplosionWork(
-                root, source.getUUID(), position, strength, seed);
+                root, id, position, strength, root.random.nextLong(), drops);
         DETACHED_EXPLOSIONS.add(work);
         detachedData(root).add(work);
     }
@@ -275,8 +305,7 @@ public final class MianbaoDeferredDetonation {
         return isImpactAreaLoadedByPlayer(level, position, 0.0);
     }
 
-    /** Manual detonation tickets and streamed render chunks do not count here;
-     * only normal player chunk tracking switches every terrain phase to fast mode. */
+    /** Manual detonation tickets and streamed render chunks do not count here. */
     public static boolean isImpactAreaLoadedByPlayer(
             ServerLevel level, Vec3 position, double radius
     ) {
@@ -294,17 +323,9 @@ public final class MianbaoDeferredDetonation {
         return false;
     }
 
-    private static boolean chunksReady(ServerLevel level, Vec3 position, double radius) {
-        int minX = ((int) Math.floor(position.x - radius - 1.0)) >> 4;
-        int maxX = ((int) Math.floor(position.x + radius + 1.0)) >> 4;
-        int minZ = ((int) Math.floor(position.z - radius - 1.0)) >> 4;
-        int maxZ = ((int) Math.floor(position.z + radius + 1.0)) >> 4;
-        for (int x = minX; x <= maxX; x++) {
-            for (int z = minZ; z <= maxZ; z++) {
-                if (level.getChunkSource().getChunkNow(x, z) == null) return false;
-            }
-        }
-        return true;
+    private static double rayRadius(float strength) {
+        // This is the maximum travel in air, where no block or fluid reduces ray power.
+        return Math.ceil(strength * 1.3F * 0.3F / 0.22500001F);
     }
 
     private static double readinessRadius(byte profile) {
@@ -322,21 +343,22 @@ public final class MianbaoDeferredDetonation {
 
     @SubscribeEvent
     public static void onServerTick(ServerTickEvent.Post event) {
-        ROCKET_WORK.reset();
+        TERRAIN_WORK.reset();
         for (ServerLevel level : event.getServer().getAllLevels()) ensureLoaded(level);
+        boolean blockDamage = FireControlSettings.weaponBlockDamageEnabled();
         int ticketBudget = DETONATION_TICKETS_PER_TICK;
         Iterator<Work> iterator = ACTIVE.iterator();
         while (iterator.hasNext()) {
             Work work = iterator.next();
             if (work.level.getServer() != event.getServer()) continue;
-            if (ticketBudget > 0 && work.issueNextTicket()) ticketBudget--;
-            // Always let the first audiovisual frame enter the client queue
-            // before the deferred terrain task starts.
-            if (work.level.getGameTime() <= work.requestedAt) continue;
-            if (!chunksReady(work.level, work.position,
-                    readinessRadius(work.profile))) continue;
-            if (!work.tick()) continue;
-            work.releaseTickets();
+            if (blockDamage) {
+                ticketBudget = work.chunks.prepare(ticketBudget);
+                // Let audiovisual feedback reach clients before starting terrain work.
+                if (!work.chunks.ready || work.level.getGameTime() <= work.requestedAt) continue;
+                if (!work.tick()) continue;
+            }
+            work.chunks.release();
+            if (!blockDamage) CruiseMissileGuidance.completeImpactDestruction(work.id);
             data(work.level).remove(work.id);
             iterator.remove();
         }
@@ -344,18 +366,24 @@ public final class MianbaoDeferredDetonation {
         while (detached.hasNext()) {
             DetachedExplosionWork work = detached.next();
             if (work.level.getServer() != event.getServer()) continue;
-            if (work.tick()) {
-                detachedData(work.level).remove(work.id);
-                detached.remove();
+            if (blockDamage) {
+                ticketBudget = work.chunks.prepare(ticketBudget);
+                if (!work.chunks.ready || !work.tick()) continue;
             }
+            work.chunks.release();
+            detachedData(work.level).remove(work.id);
+            detached.remove();
         }
     }
 
     @SubscribeEvent
     public static void onStop(ServerStoppingEvent event) {
-        ACTIVE.forEach(Work::releaseTickets);
+        ACTIVE.forEach(work -> work.chunks.release());
         ACTIVE.clear();
-        DETACHED_EXPLOSIONS.forEach(work -> detachedData(work.level).update(work));
+        DETACHED_EXPLOSIONS.forEach(work -> {
+            detachedData(work.level).update(work);
+            work.chunks.release();
+        });
         DETACHED_EXPLOSIONS.clear();
         LOADED_LEVELS.clear();
     }
@@ -363,20 +391,16 @@ public final class MianbaoDeferredDetonation {
     private static boolean transformScorchedBlock(ServerLevel level, BlockPos pos,
                                                    int x, int y, int z,
                                                    RandomSource random) {
-        Block scorchedWood = block("scorchedwood");
-        Block scorchedLand = block("scorchedland");
-        Block scorchedLandTwo = block("scorchedland_2");
-        Block scorchedStone = block("scorchedstone");
         BlockState state = level.getBlockState(pos);
         if (state.isAir()) return false;
         BlockState replacement = null;
-        if (state.is(BlockTags.LOGS) && scorchedWood != Blocks.AIR) {
-            replacement = scorchedWood.defaultBlockState();
+        if (state.is(BlockTags.LOGS) && ScorchedBlocks.WOOD != Blocks.AIR) {
+            replacement = ScorchedBlocks.WOOD.defaultBlockState();
         } else if (state.is(BlockTags.DIRT)) {
-            if (random.nextDouble() < 0.4 && scorchedLand != Blocks.AIR) {
-                replacement = scorchedLand.defaultBlockState();
-            } else if (random.nextDouble() < 0.8 && scorchedLandTwo != Blocks.AIR) {
-                replacement = scorchedLandTwo.defaultBlockState();
+            if (random.nextDouble() < 0.4 && ScorchedBlocks.LAND != Blocks.AIR) {
+                replacement = ScorchedBlocks.LAND.defaultBlockState();
+            } else if (random.nextDouble() < 0.8 && ScorchedBlocks.LAND_TWO != Blocks.AIR) {
+                replacement = ScorchedBlocks.LAND_TWO.defaultBlockState();
             } else {
                 replacement = Blocks.PACKED_MUD.defaultBlockState();
             }
@@ -384,7 +408,7 @@ public final class MianbaoDeferredDetonation {
                 && state.is(BlockTags.MINEABLE_WITH_PICKAXE)) {
             replacement = random.nextDouble() < 0.3
                     ? Blocks.COAL_BLOCK.defaultBlockState()
-                    : scorchedStone.defaultBlockState();
+                    : ScorchedBlocks.STONE.defaultBlockState();
         } else if (state.is(Blocks.GRAVEL)) {
             replacement = Blocks.MUD.defaultBlockState();
         } else if (state.is(Blocks.SAND)) {
@@ -392,8 +416,16 @@ public final class MianbaoDeferredDetonation {
                     ? Blocks.SANDSTONE.defaultBlockState()
                     : Blocks.PRISMARINE.defaultBlockState();
         }
-        return replacement != null
-                && level.setBlock(pos, replacement, Block.UPDATE_CLIENTS);
+        if (replacement == null) return false;
+        TERRAIN_WORK.recordBlock();
+        return level.setBlock(pos, replacement, Block.UPDATE_CLIENTS);
+    }
+
+    private static final class ScorchedBlocks {
+        private static final Block WOOD = block("scorchedwood");
+        private static final Block LAND = block("scorchedland");
+        private static final Block LAND_TWO = block("scorchedland_2");
+        private static final Block STONE = block("scorchedstone");
     }
 
     private static Block block(String path) {
@@ -434,6 +466,56 @@ public final class MianbaoDeferredDetonation {
                                 UUID subLevelId) {
     }
 
+    private static final class TerrainChunks {
+        final ServerLevel level;
+        final List<ChunkPos> plan;
+        final Set<ChunkPos> held = new HashSet<>();
+        boolean ready;
+
+        TerrainChunks(ServerLevel level, Vec3 position, double radius) {
+            this.level = level;
+            this.plan = plannedChunks(position, radius);
+        }
+
+        int prepare(int ticketsRemaining) {
+            Map<ChunkPos, Integer> tickets = TERRAIN_TICKETS.get(level);
+            ready = true;
+            for (ChunkPos chunk : plan) {
+                if (tickets != null) {
+                    Integer users = tickets.get(chunk);
+                    if (users != null && held.add(chunk)) tickets.put(chunk, users + 1);
+                }
+                if (level.getChunkSource().getChunkNow(chunk.x, chunk.z) != null) continue;
+                ready = false;
+                if (ticketsRemaining == 0 || !held.add(chunk)) continue;
+                if (tickets == null) {
+                    tickets = new HashMap<>();
+                    TERRAIN_TICKETS.put(level, tickets);
+                }
+                tickets.put(chunk, 1);
+                level.getChunkSource().addRegionTicket(DETONATION_TICKET, chunk, 0, chunk);
+                ticketsRemaining--;
+            }
+            return ticketsRemaining;
+        }
+
+        void release() {
+            if (held.isEmpty()) return;
+            Map<ChunkPos, Integer> tickets = TERRAIN_TICKETS.get(level);
+            for (ChunkPos chunk : held) {
+                int users = tickets.get(chunk);
+                if (users > 1) {
+                    tickets.put(chunk, users - 1);
+                } else {
+                    tickets.remove(chunk);
+                    level.getChunkSource().removeRegionTicket(DETONATION_TICKET, chunk, 0, chunk);
+                }
+            }
+            held.clear();
+            if (tickets.isEmpty()) TERRAIN_TICKETS.remove(level);
+        }
+    }
+
     private static final class Work {
         final ServerLevel level;
         final UUID id;
@@ -443,9 +525,7 @@ public final class MianbaoDeferredDetonation {
         final RandomSource random;
         final List<TerrainTarget> targets;
         final List<SilentExplosionWork> explosions;
-        final List<ChunkPos> ticketPlan;
-        final Set<ChunkPos> ticketedChunks = new HashSet<>();
-        int nextTicket;
+        final TerrainChunks chunks;
         int phase;
         int explosionTarget;
         int scorchTarget;
@@ -457,9 +537,7 @@ public final class MianbaoDeferredDetonation {
         int coreX = -3;
         int coreY = -3;
         int coreZ = -3;
-        int fireX = -14;
-        int fireY = -14;
-        int fireZ = -14;
+        int fireOffset;
 
         Work(ServerLevel level, UUID id, Vec3 position,
              byte profile, long requestedAt) {
@@ -481,42 +559,8 @@ public final class MianbaoDeferredDetonation {
                             ? 0L : target.subLevelId().getLeastSignificantBits())))
                     .toList()
                     : List.of();
-            this.ticketPlan = plannedChunks(position, readinessRadius(profile));
-        }
-
-        boolean issueNextTicket() {
-            if (isRocketWork()) {
-                // Loaded impacts can finish from resident chunks. Adding a
-                // ticket anyway can expand chunk status/dependency work.
-                // Rescan each tick: a previously resident chunk may unload
-                // while this crater is waiting for the shared work budget.
-                for (ChunkPos chunk : ticketPlan) {
-                    if (ticketedChunks.contains(chunk)
-                            || level.getChunkSource().getChunkNow(chunk.x, chunk.z) != null) continue;
-                    ticketedChunks.add(chunk);
-                    level.getChunkSource().addRegionTicket(
-                            DETONATION_TICKET, chunk, 0, id, true);
-                    return true;
-                }
-                return false;
-            }
-            while (nextTicket < ticketPlan.size()) {
-                ChunkPos chunk = ticketPlan.get(nextTicket++);
-                if (ticketedChunks.add(chunk)) {
-                    level.getChunkSource().addRegionTicket(
-                            DETONATION_TICKET, chunk, 0, id, true);
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        void releaseTickets() {
-            for (ChunkPos chunk : ticketedChunks) {
-                level.getChunkSource().removeRegionTicket(
-                        DETONATION_TICKET, chunk, 0, id, true);
-            }
-            ticketedChunks.clear();
+            this.chunks = new TerrainChunks(level, position,
+                    Math.max(readinessRadius(profile), rayRadius(strength)));
         }
 
         boolean tick() {
@@ -528,14 +572,12 @@ public final class MianbaoDeferredDetonation {
                 CruiseMissileGuidance.completeImpactDestruction(id);
                 return true;
             }
-            boolean playerLoaded = isImpactAreaLoadedByPlayer(
-                    level, position, readinessRadius(profile));
             Set<ChunkPos> dirty = new HashSet<>();
 
             if (phase == 0) {
                 while (explosionTarget < explosions.size()) {
                     if (!explosions.get(explosionTarget)
-                            .tick(dirty, isRocketWork() ? ROCKET_WORK : null)) break;
+                            .tick(dirty, TERRAIN_WORK)) break;
                     explosionTarget++;
                 }
                 if (explosionTarget >= explosions.size()) phase = 1;
@@ -554,6 +596,8 @@ public final class MianbaoDeferredDetonation {
                 CruiseMissileGuidance.markImpactChunksDirty(id, dirty);
             }
             if (phase != 3) return false;
+            boolean playerLoaded = isImpactAreaLoadedByPlayer(
+                    level, position, readinessRadius(profile));
             CruiseMissileGuidance.completeImpactDestruction(id);
             StabilizedTurret.LOGGER.info(
                     "Completed silent Mianbao terrain detonation profile={} id={} at {} playerLoaded={}",
@@ -574,6 +618,7 @@ public final class MianbaoDeferredDetonation {
                     scorchZ = -13;
                     continue;
                 }
+                if (!TERRAIN_WORK.scan()) return;
                 int x = scorchX;
                 int y = scorchY;
                 int z = scorchZ;
@@ -614,6 +659,7 @@ public final class MianbaoDeferredDetonation {
                     coreZ = -3;
                     continue;
                 }
+                if (!TERRAIN_WORK.scan()) return;
                 int x = coreX;
                 int y = coreY;
                 int z = coreZ;
@@ -629,11 +675,12 @@ public final class MianbaoDeferredDetonation {
                         && state.getDestroySpeed(target.level(), pos) > 0.0F
                         && !state.is(MIANBAO_NO_BLOCK)
                         && !(state.getBlock() instanceof LiquidBlock)
-                        && !state.getFluidState().isSource()
-                        && target.level().setBlock(
-                        pos, Blocks.AIR.defaultBlockState(),
-                        Block.UPDATE_CLIENTS)) {
-                    dirty.add(new ChunkPos(pos));
+                        && !state.getFluidState().isSource()) {
+                    TERRAIN_WORK.recordBlock();
+                    if (target.level().setBlock(pos, Blocks.AIR.defaultBlockState(),
+                            Block.UPDATE_CLIENTS)) {
+                        dirty.add(new ChunkPos(pos));
+                    }
                 }
             }
             if (coreTarget >= targets.size()) phase = 3;
@@ -648,63 +695,55 @@ public final class MianbaoDeferredDetonation {
         }
 
         private void processIncendiary(Set<ChunkPos> dirty) {
+            BlockState fire = Blocks.FIRE.defaultBlockState();
             while (fireTarget < targets.size()) {
-                if (!ROCKET_WORK.block()) return;
-                if (fireY > 14) {
+                if (fireOffset >= FIRE_OFFSETS.length) {
                     fireTarget++;
-                    fireX = -14;
-                    fireY = -14;
-                    fireZ = -14;
+                    fireOffset = 0;
                     continue;
                 }
-                int x = fireX;
-                int y = fireY;
-                int z = fireZ;
-                advanceFire();
-                if (x * x + y * y + z * z > 14 * 14) continue;
+                if (!TERRAIN_WORK.scan()) return;
+                int packed = FIRE_OFFSETS[fireOffset++];
                 TerrainTarget target = targets.get(fireTarget);
                 BlockPos pos = BlockPos.containing(
-                        target.center().x + x,
-                        target.center().y + y,
-                        target.center().z + z);
-                BlockState fire = Blocks.FIRE.defaultBlockState();
+                        target.center().x + ((packed >> 5 & 31) - FIRE_RADIUS),
+                        target.center().y + ((packed >> 10) - FIRE_RADIUS),
+                        target.center().z + ((packed & 31) - FIRE_RADIUS));
                 if (target.level().getBlockState(pos).isAir()
-                        && fire.canSurvive(target.level(), pos)
-                        && target.level().setBlock(
-                        pos, fire, Block.UPDATE_CLIENTS)) {
-                    dirty.add(new ChunkPos(pos));
+                        && fire.canSurvive(target.level(), pos)) {
+                    TERRAIN_WORK.recordBlock();
+                    if (target.level().setBlock(pos, fire, Block.UPDATE_CLIENTS)) {
+                        dirty.add(new ChunkPos(pos));
+                    }
                 }
             }
             if (fireTarget >= targets.size()) phase = 3;
         }
-
-        private void advanceFire() {
-            if (++fireZ <= 14) return;
-            fireZ = -14;
-            if (++fireX <= 14) return;
-            fireX = -14;
-            fireY++;
-        }
     }
 
-    /** One-shot entity damage stays immediate; only the no-loot block pass is paced. */
+    /** Runs a queued missile explosion after its impact chunks are ready. */
     private static final class DetachedExplosionWork {
         final ServerLevel level;
         final UUID id;
         final Vec3 position;
         final float strength;
         final long seed;
+        final boolean drops;
         final List<SilentExplosionWork> explosions;
+        final TerrainChunks chunks;
         int target;
 
         DetachedExplosionWork(ServerLevel level, UUID id, Vec3 position,
-                              float strength, long seed) {
+                              float strength, long seed, boolean drops) {
             this.level = level;
             this.id = id;
             this.position = position;
             this.strength = strength;
             this.seed = seed;
-            this.explosions = terrainTargets(
+            this.drops = drops;
+            this.chunks = new TerrainChunks(level, position,
+                    drops ? strength * 2.0 : rayRadius(strength));
+            this.explosions = drops ? List.of() : terrainTargets(
                     level, position, strength * 2.0 + 1.0, true).stream()
                     .map(terrain -> new SilentExplosionWork(
                             terrain.level(), terrain.center(), strength,
@@ -714,13 +753,17 @@ public final class MianbaoDeferredDetonation {
         }
 
         DetachedExplosionWork(ServerLevel level, StoredDetached stored) {
-            this(level, stored.id, stored.position, stored.strength, stored.seed);
+            this(level, stored.id, stored.position, stored.strength, stored.seed, stored.drops);
         }
 
         boolean tick() {
+            if (drops) {
+                MianbaoMissileDetonation.explode(level, position, strength);
+                return true;
+            }
             Set<ChunkPos> dirty = new HashSet<>();
             while (target < explosions.size()) {
-                if (!explosions.get(target).tick(dirty)) break;
+                if (!explosions.get(target).tick(dirty, TERRAIN_WORK)) break;
                 target++;
             }
             if (!dirty.isEmpty()) CruiseMissileGuidance.markImpactChunksDirty(id, dirty);
@@ -761,7 +804,7 @@ public final class MianbaoDeferredDetonation {
             return tick(dirty, null);
         }
 
-        boolean tick(Set<ChunkPos> dirty, RocketWorkBudget budget) {
+        boolean tick(Set<ChunkPos> dirty, TerrainWorkBudget budget) {
             while (nextRay < EXPLOSION_RAYS.length) {
                 if (budget != null && !budget.ray()) return false;
                 traceRay(EXPLOSION_RAYS[nextRay++]);
@@ -772,10 +815,11 @@ public final class MianbaoDeferredDetonation {
                 Util.shuffle(ordered, random);
             }
             while (nextBlock < ordered.size()) {
-                if (budget != null && !budget.block()) return false;
+                if (budget != null && !budget.scan()) return false;
                 BlockPos pos = ordered.get(nextBlock++);
                 BlockState state = level.getBlockState(pos);
                 if (state.isAir()) continue;
+                if (budget != null) budget.recordBlock();
                 // Display-controlled missiles destroy terrain without
                 // generating block loot, including blocks stored in Sable
                 // sublevels.
@@ -788,69 +832,123 @@ public final class MianbaoDeferredDetonation {
             return true;
         }
 
-        private void traceRay(int packed) {
-            int ix = (packed >>> 8) & 0xFF;
-            int iy = (packed >>> 4) & 0xF;
-            int iz = packed & 0xF;
-            double dx = (double) ix / 15.0 * 2.0 - 1.0;
-            double dy = (double) iy / 15.0 * 2.0 - 1.0;
-            double dz = (double) iz / 15.0 * 2.0 - 1.0;
-            double length = Math.sqrt(dx * dx + dy * dy + dz * dz);
-            dx /= length;
-            dy /= length;
-            dz /= length;
+        private void traceRay(Vec3 step) {
             float power = strength * (0.7F + random.nextFloat() * 0.6F);
             double x = center.x;
             double y = center.y;
             double z = center.z;
+            BlockPos pos = null;
+            BlockState state = null;
+            FluidState fluid = null;
             while (power > 0.0F) {
-                BlockPos pos = BlockPos.containing(x, y, z);
-                if (!level.isInWorldBounds(pos)) break;
-                BlockState state = level.getBlockState(pos);
-                var resistance = BLOCK_ONLY.getBlockExplosionResistance(
-                        context, level, pos, state, level.getFluidState(pos));
+                int blockX = Mth.floor(x);
+                int blockY = Mth.floor(y);
+                int blockZ = Mth.floor(z);
+                if (pos == null || blockX != pos.getX() || blockY != pos.getY() || blockZ != pos.getZ()) {
+                    pos = new BlockPos(blockX, blockY, blockZ);
+                    if (!level.isInWorldBounds(pos)) break;
+                    state = level.getBlockState(pos);
+                    fluid = level.getFluidState(pos);
+                }
+                var resistance = BLOCK_ONLY.getBlockExplosionResistance(context, level, pos, state, fluid);
                 if (resistance.isPresent()) {
                     power -= (resistance.get() + 0.3F) * 0.3F;
                 }
                 if (power > 0.0F && BLOCK_ONLY.shouldBlockExplode(
                         context, level, pos, state, power)) {
-                    affected.add(pos.immutable());
+                    affected.add(pos);
                 }
                 power -= 0.22500001F;
-                x += dx * 0.3F;
-                y += dy * 0.3F;
-                z += dz * 0.3F;
+                x += step.x;
+                y += step.y;
+                z += step.z;
             }
         }
     }
 
-    /** Shared by all rocket impacts, so a salvo cannot multiply the per-tick budget. */
-    static final class RocketWorkBudget {
-        private int rays, blocks;
-        private long deadline;
-        void reset() { rays = 384; blocks = 256; deadline = 0; }
-        private boolean withinTime() {
-            long now = System.nanoTime();
-            if (deadline == 0) deadline = now + 2_000_000L;
-            return now < deadline;
+    /** Shared by all regular terrain work, including no-drop impacts. */
+    static final class TerrainWorkBudget {
+        private final LongSupplier nanoTime;
+        private int rays;
+        private int scans;
+        private int blocks;
+        private long startedAt;
+        private boolean started;
+
+        TerrainWorkBudget() {
+            this(System::nanoTime);
         }
-        boolean ray() { return rays-- > 0 && withinTime(); }
-        boolean block() { return blocks-- > 0 && withinTime(); }
+
+        TerrainWorkBudget(LongSupplier nanoTime) {
+            this.nanoTime = nanoTime;
+        }
+
+        void reset() {
+            rays = 256;
+            scans = 4_096;
+            blocks = 256;
+            started = false;
+        }
+
+        private boolean withinTime() {
+            long now = nanoTime.getAsLong();
+            if (!started) {
+                startedAt = now;
+                started = true;
+            }
+            return now - startedAt < 2_000_000L;
+        }
+
+        boolean ray() {
+            if (rays == 0 || !withinTime()) return false;
+            rays--;
+            return true;
+        }
+
+        boolean scan() {
+            if (scans == 0 || blocks == 0 || !withinTime()) return false;
+            scans--;
+            return true;
+        }
+
+        void recordBlock() {
+            blocks--;
+        }
     }
 
-    private static int[] buildExplosionRays() {
-        List<Integer> rays = new ArrayList<>();
+    private static Vec3[] buildExplosionRays() {
+        List<Vec3> rays = new ArrayList<>();
         for (int x = 0; x < 16; x++) {
             for (int y = 0; y < 16; y++) {
                 for (int z = 0; z < 16; z++) {
                     if (x == 0 || x == 15 || y == 0 || y == 15
                             || z == 0 || z == 15) {
-                        rays.add((x << 8) | (y << 4) | z);
+                        double dx = x / 15.0 * 2.0 - 1.0;
+                        double dy = y / 15.0 * 2.0 - 1.0;
+                        double dz = z / 15.0 * 2.0 - 1.0;
+                        double length = Math.sqrt(dx * dx + dy * dy + dz * dz);
+                        rays.add(new Vec3(dx / length * 0.3F,
+                                dy / length * 0.3F, dz / length * 0.3F));
                     }
                 }
             }
         }
-        return rays.stream().mapToInt(Integer::intValue).toArray();
+        return rays.toArray(Vec3[]::new);
+    }
+
+    private static int[] buildFireOffsets() {
+        List<Integer> offsets = new ArrayList<>();
+        for (int y = -FIRE_RADIUS; y <= FIRE_RADIUS; y++) {
+            for (int x = -FIRE_RADIUS; x <= FIRE_RADIUS; x++) {
+                for (int z = -FIRE_RADIUS; z <= FIRE_RADIUS; z++) {
+                    if (x * x + y * y + z * z <= FIRE_RADIUS * FIRE_RADIUS) {
+                        offsets.add((y + FIRE_RADIUS) << 10 | (x + FIRE_RADIUS) << 5
+                                | (z + FIRE_RADIUS));
+                    }
+                }
+            }
+        }
+        return offsets.stream().mapToInt(Integer::intValue).toArray();
     }
 
     private static void ensureLoaded(ServerLevel level) {
@@ -882,7 +980,7 @@ public final class MianbaoDeferredDetonation {
     }
 
     private record StoredDetached(
-            UUID id, Vec3 position, float strength, long seed
+            UUID id, Vec3 position, float strength, long seed, boolean drops
     ) {}
 
     private static final class DetachedPendingData extends SavedData {
@@ -891,14 +989,14 @@ public final class MianbaoDeferredDetonation {
         private void add(DetachedExplosionWork work) {
             if (entries.stream().anyMatch(entry -> entry.id.equals(work.id))) return;
             entries.add(new StoredDetached(work.id, work.position,
-                    work.strength, work.seed));
+                    work.strength, work.seed, work.drops));
             setDirty();
         }
 
         private void update(DetachedExplosionWork work) {
             remove(work.id);
             entries.add(new StoredDetached(work.id, work.position,
-                    work.strength, work.seed));
+                    work.strength, work.seed, work.drops));
             setDirty();
         }
 
@@ -917,6 +1015,7 @@ public final class MianbaoDeferredDetonation {
                 item.putDouble("Z", entry.position.z);
                 item.putFloat("Strength", entry.strength);
                 item.putLong("Seed", entry.seed);
+                item.putBoolean("Drops", entry.drops);
                 list.add(item);
             }
             tag.put("Pending", list);
@@ -934,7 +1033,8 @@ public final class MianbaoDeferredDetonation {
                 data.entries.add(new StoredDetached(item.getUUID("Id"),
                         new Vec3(item.getDouble("X"), item.getDouble("Y"),
                                 item.getDouble("Z")),
-                        item.getFloat("Strength"), item.getLong("Seed")));
+                        item.getFloat("Strength"), item.getLong("Seed"),
+                        item.getBoolean("Drops")));
             }
             return data;
         }

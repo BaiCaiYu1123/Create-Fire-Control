@@ -26,7 +26,10 @@ public final class ArmorProjectileBores {
     private static final Map<Model,Double> MODELS = new ConcurrentHashMap<>();
 
     public static double width(Entity projectile) {
-        if (projectile instanceof StabilizedApfsdsProjectile) return 2.0/16;
+        // The projectile's superclass is provided by the optional CBC Modern Warfare mod.
+        if (ModList.get().isLoaded("cbcmodernwarfare") && projectile instanceof StabilizedApfsdsProjectile) {
+            return 2.0/16;
+        }
         var id = BuiltInRegistries.ENTITY_TYPE.getKey(projectile.getType());
         // This round uses a dedicated flying partial; its inventory block includes the sabot.
         if (id.toString().equals("cbcmodernwarfare:apds_shot")) return modelWidth(ResourceLocation.parse("cbcmodernwarfare:block/apds_shot_flying"),2,6.0/16);

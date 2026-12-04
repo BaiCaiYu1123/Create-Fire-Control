@@ -1,6 +1,7 @@
 package com.hooya.stabilizedturret.content.controller;
 
 import com.hooya.stabilizedturret.StabilizedTurret;
+import com.hooya.stabilizedturret.config.MissileSettings;
 import com.hooya.stabilizedturret.content.iff.IffIdentification;
 import com.hooya.stabilizedturret.content.iff.IffTransponderBlockEntity;
 import com.hooya.stabilizedturret.registry.ModBlocks;
@@ -39,6 +40,7 @@ import java.util.Set;
 /** Native rack launches and production seeker state; never included in the distribution. */
 @EventBusSubscriber(modid = StabilizedTurret.MOD_ID)
 public final class InfraredMissileIntegration {
+    private static final ResourceLocation AIM_9X_RACK = ResourceLocation.parse("mianbaos_modernwarfare:aim_9x_rack");
     private static ServerLevel level;
     private static int ticks, launchAt;
     private static boolean capture, done;
@@ -87,7 +89,11 @@ public final class InfraredMissileIntegration {
         try {
             ticks++;
             if (failure != null) { if (ticks > launchAt + 240) finish(); return; }
-            if (ticks == 5) for (int variant = 1; variant <= 2; variant++) create(variant);
+            if (ticks == 5) {
+                create(1);
+                create(2);
+                if (BuiltInRegistries.BLOCK.containsKey(AIM_9X_RACK)) create(3);
+            }
             if (ticks == 15) {
                 for (Fixture fixture : fixtures) for (int mode = 0; mode < 2; mode++) launch(fixture, mode);
                 launchAt = ticks;
@@ -162,7 +168,9 @@ public final class InfraredMissileIntegration {
         BlockPos computerPos = rackPos.west(4);
         level.setBlockAndUpdate(computerPos, ModBlocks.STABILIZER_CONTROLLER.get().defaultBlockState());
         var computer = (StabilizerControllerBlockEntity) level.getBlockEntity(computerPos);
-        var rackState = BuiltInRegistries.BLOCK.get(ResourceLocation.parse("mianbaos_modernwarfare:close_missile_" + fixture.variant + "rack")).defaultBlockState();
+        var rackId = fixture.variant == 3 ? AIM_9X_RACK
+                : ResourceLocation.parse("mianbaos_modernwarfare:close_missile_" + fixture.variant + "rack");
+        var rackState = BuiltInRegistries.BLOCK.get(rackId).defaultBlockState();
         rackState = rackState.hasProperty(BlockStateProperties.FACING) ? rackState.setValue(BlockStateProperties.FACING, Direction.EAST)
                 : rackState.setValue(BlockStateProperties.HORIZONTAL_FACING, Direction.EAST);
         level.setBlockAndUpdate(rackPos, rackState);
@@ -215,6 +223,11 @@ public final class InfraredMissileIntegration {
         finally { capture = false; }
         Entity missile = captured;
         require(missile != null && missile.getPersistentData().getBoolean("CreateFireControlAircraftGuided"), "native IR missile was not adopted");
+        if (fixture.variant == 3) {
+            require(BuiltInRegistries.ENTITY_TYPE.getKey(missile.getType()).getPath().equals("aim_9x_tanshe"),
+                    "AIM-9X rack launched a different missile model");
+            require(MissileSettings.model(missile).equals("aim_9x_tanshe"), "AIM-9X did not use its own settings");
+        }
         require(MathematicalMissileManager.contains(missile) == (mode == 1), "wrong math/entity route");
         require(missile.getPersistentData().contains(InfraredSeeker.TAG) && !missile.getPersistentData().contains(ActiveRadarSeeker.TAG), "wrong seeker assigned");
         require(computer.getInfraredSelectionEpoch() != launchEpoch && InfraredTargeting.target(computer) == null,
@@ -328,7 +341,7 @@ public final class InfraredMissileIntegration {
     private static void finish() throws Exception {
         done = true;
         Files.write(Path.of("infrared-trajectories.csv"), csv);
-        String result = failure == null ? "PASS: both native IR variants, physical +/-90 hemisphere capture, authoritative 1999/2000/2000.01/2001m acquisition/tracking/launch, same-tick launch resample, empty HUD hide and fresh reload, four real launches, independent entity/math interception and ownerless restore" : "FAIL: " + failure;
+        String result = failure == null ? "PASS: " + fixtures.size() + " native IR variants, physical +/-90 hemisphere capture, authoritative 1999/2000/2000.01/2001m acquisition/tracking/launch, same-tick launch resample, empty HUD hide and fresh reload, independent entity/math interception and ownerless restore" : "FAIL: " + failure;
         Files.writeString(Path.of("infrared-integration-result.txt"), result);
         StabilizedTurret.LOGGER.info(result);
         level.getServer().halt(false);

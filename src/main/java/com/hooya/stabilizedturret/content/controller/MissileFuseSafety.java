@@ -36,8 +36,7 @@ public final class MissileFuseSafety {
 
     private static long elapsedTicks(Entity missile, int flightAgeTicks) {
         CompoundTag data = missile.getPersistentData();
-        if (MianbaoAircraftCompat.typeOf(missile) != MianbaoAircraftCompat.WeaponType.FAR
-                || !data.contains(FarMissileIgnitionHeading.RELEASE_TAG, Tag.TAG_COMPOUND)) {
+        if (!data.contains(FarMissileIgnitionHeading.RELEASE_TAG, Tag.TAG_COMPOUND)) {
             return data.contains(LAUNCH_TICK_TAG, Tag.TAG_ANY_NUMERIC)
                     ? Math.max(0L, serverTime(missile) - data.getLong(LAUNCH_TICK_TAG))
                     : flightAgeTicks;

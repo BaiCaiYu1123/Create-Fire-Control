@@ -1,5 +1,6 @@
 package com.hooya.stabilizedturret.content.cannon.munition;
 
+import com.hooya.stabilizedturret.config.FireControlSettings;
 import com.hooya.stabilizedturret.registry.ModCbcContent;
 import dev.ryanhcode.sable.api.sublevel.SubLevelContainer;
 import dev.ryanhcode.sable.companion.math.BoundingBox3d;
@@ -102,17 +103,19 @@ public final class AnnihilationProjectile extends StabilizedApfsdsProjectile {
     private void eraseSegment(ServerLevel server, Vec3 from, Vec3 to) {
         // DDA visits every crossed voxel, including non-colliding and unbreakable blocks.
         // Returning null deliberately continues to the end, without CBC's 100-hit cap.
-        BlockGetter.traverseBlocks(from, to, server, (world, cursor) -> {
-            if (!world.isOutsideBuildHeight(cursor) && world.hasChunkAt(cursor)
-                    && !world.getBlockState(cursor).isAir()) {
-                var pos = cursor.immutable();
-                // Remove inventories first: container onRemove callbacks must not drop them.
-                world.removeBlockEntity(pos);
-                world.setBlock(pos, Blocks.AIR.defaultBlockState(),
-                        Block.UPDATE_ALL | Block.UPDATE_SUPPRESS_DROPS);
-            }
-            return (Boolean) null;
-        }, world -> null);
+        if (FireControlSettings.weaponBlockDamageEnabled()) {
+            BlockGetter.traverseBlocks(from, to, server, (world, cursor) -> {
+                if (!world.isOutsideBuildHeight(cursor) && world.hasChunkAt(cursor)
+                        && !world.getBlockState(cursor).isAir()) {
+                    var pos = cursor.immutable();
+                    // Remove inventories first: container onRemove callbacks must not drop them.
+                    world.removeBlockEntity(pos);
+                    world.setBlock(pos, Blocks.AIR.defaultBlockState(),
+                            Block.UPDATE_ALL | Block.UPDATE_SUPPRESS_DROPS);
+                }
+                return (Boolean) null;
+            }, world -> null);
+        }
 
         double radius = getBbWidth() * .5;
         AABB sweep = new AABB(from, to).inflate(radius + 1);

@@ -9,8 +9,8 @@ import java.util.*;
 
 public final class ControllerSettings {
     public static final String ROOT = "WirelessController";
-    public static final int DEFAULT_SIGNAL_STRENGTH = 16;
-    public static final int MAX_SIGNAL_STRENGTH = 16;
+    public static final int MAX_SIGNAL_STRENGTH = 15;
+    public static final int DEFAULT_SIGNAL_STRENGTH = MAX_SIGNAL_STRENGTH;
     public static final List<String> COLORS = List.of("default", "red", "green", "blue");
     public record Binding(String channel, String label, ItemStack first, ItemStack second, boolean enabled, String secondInput, int signalStrength) {
         public Binding {

@@ -3,6 +3,7 @@ package com.hooya.stabilizedturret.client.compat;
 import com.hooya.stabilizedturret.StabilizedTurret;
 import com.hooya.stabilizedturret.client.ClientAimState;
 import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.blaze3d.systems.RenderSystem;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.projectile.Projectile;
@@ -14,12 +15,13 @@ import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import org.joml.Matrix4f;
 import org.joml.Vector4f;
+import org.lwjgl.glfw.GLFW;
+import org.lwjgl.opengl.GL;
 import org.lwjgl.opengl.GL11C;
 import org.lwjgl.opengl.GL15C;
 import org.lwjgl.opengl.GL21C;
 import org.lwjgl.opengl.GL30C;
 import org.lwjgl.opengl.GL32C;
-import org.lwjgl.opengl.GL45C;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -36,7 +38,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * Minecraft's main target. Reading that final depth detects exactly the
  * surface the player can see, even when no vanilla chunk or CPU WorldSection
  * exists there. A small PBO ring keeps the read asynchronous and avoids a
- * per-frame GPU flush.</p>
+ * per-frame GPU flush using OpenGL 3.2 core functions.</p>
  */
 @EventBusSubscriber(modid = StabilizedTurret.MOD_ID, value = Dist.CLIENT)
 public final class RenderedDepthAimSampler {
@@ -84,11 +86,13 @@ public final class RenderedDepthAimSampler {
 
     @SubscribeEvent
     public static void afterLevel(RenderLevelStageEvent event) {
-        if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_LEVEL) return;
+        if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_LEVEL
+                || !RenderSystem.isOnRenderThread()) return;
         Minecraft minecraft = Minecraft.getInstance();
         if (!ClientAimState.isPodView() || minecraft.level == null) return;
 
         try {
+            if (GLFW.glfwGetCurrentContext() == 0L || !GL.getCapabilities().OpenGL32) return;
             ensureInitialized();
             resolveCompletedSamples();
 
@@ -159,10 +163,23 @@ public final class RenderedDepthAimSampler {
 
     private static void ensureInitialized() {
         if (initialized) return;
+        int previousPackBuffer = GL11C.glGetInteger(GL21C.GL_PIXEL_PACK_BUFFER_BINDING);
+        int[] buffers = new int[SLOT_COUNT];
+        GL15C.glGenBuffers(buffers);
+        try {
+            for (int buffer : buffers) {
+                if (buffer == 0) throw new IllegalStateException("OpenGL did not generate a pixel pack buffer");
+                GL15C.glBindBuffer(GL21C.GL_PIXEL_PACK_BUFFER, buffer);
+                GL15C.glBufferData(GL21C.GL_PIXEL_PACK_BUFFER, Float.BYTES, GL15C.GL_STREAM_READ);
+            }
+        } catch (RuntimeException | LinkageError failure) {
+            GL15C.glDeleteBuffers(buffers);
+            throw failure;
+        } finally {
+            GL15C.glBindBuffer(GL21C.GL_PIXEL_PACK_BUFFER, previousPackBuffer);
+        }
         for (int i = 0; i < SLOT_COUNT; i++) {
-            int buffer = GL45C.glCreateBuffers();
-            GL45C.glNamedBufferData(buffer, Float.BYTES, GL15C.GL_STREAM_READ);
-            SLOTS[i] = new Slot(buffer);
+            SLOTS[i] = new Slot(buffers[i]);
         }
         initialized = true;
         StabilizedTurret.LOGGER.info(
@@ -192,15 +209,21 @@ public final class RenderedDepthAimSampler {
             slot.fence = 0L;
             if (status == GL32C.GL_WAIT_FAILED) continue;
 
-            ByteBuffer mapped = GL45C.glMapNamedBufferRange(
-                    slot.pixelBuffer,
-                    0L,
-                    Float.BYTES,
-                    GL30C.GL_MAP_READ_BIT
-            );
-            if (mapped == null) continue;
-            float depth = mapped.getFloat(0);
-            GL45C.glUnmapNamedBuffer(slot.pixelBuffer);
+            int previousPackBuffer = GL11C.glGetInteger(GL21C.GL_PIXEL_PACK_BUFFER_BINDING);
+            float depth;
+            GL15C.glBindBuffer(GL21C.GL_PIXEL_PACK_BUFFER, slot.pixelBuffer);
+            try {
+                ByteBuffer mapped = GL30C.glMapBufferRange(
+                        GL21C.GL_PIXEL_PACK_BUFFER, 0L, Float.BYTES, GL30C.GL_MAP_READ_BIT);
+                if (mapped == null) continue;
+                try {
+                    depth = mapped.getFloat(0);
+                } finally {
+                    GL15C.glUnmapBuffer(GL21C.GL_PIXEL_PACK_BUFFER);
+                }
+            } finally {
+                GL15C.glBindBuffer(GL21C.GL_PIXEL_PACK_BUFFER, previousPackBuffer);
+            }
 
             if (slot.generation < MIN_VALID_GENERATION.get()) {
                 continue;

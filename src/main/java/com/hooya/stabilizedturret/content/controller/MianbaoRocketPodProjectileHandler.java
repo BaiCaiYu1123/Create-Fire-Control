@@ -66,11 +66,12 @@ public final class MianbaoRocketPodProjectileHandler {
         }
         if (!finite(position) || !finite(velocity) || velocity.lengthSqr() > 512.0 * 512.0) return;
         int age = restoring ? Math.max(0, rocket.getPersistentData().getInt("CreateFireControlRocketAge")) : 0;
-        UUID carrier = launch == null ? null : launch.pod().subLevelId();
+        Set<UUID> carrierBodies = launch == null ? AircraftCarrierCollision.bodies(rocket)
+                : AircraftCarrierCollision.capture(rocket, root, launch.pod());
         double drag = launch == null ? MianbaoRocketFlight.AIR_DRAG
                 : MianbaoRocketPodCompat.firstTickDrag(launch.controller().getLevel(), launch.pod());
         ResourceLocation type = BuiltInRegistries.ENTITY_TYPE.getKey(rocket.getType());
-        ACTIVE.put(rocket.getUUID(), new State(root, rocket.getUUID(), type, carrier,
+        ACTIVE.put(rocket.getUUID(), new State(root, rocket.getUUID(), type, carrierBodies,
                 new VirtualRocketFlight(position, velocity, age, drag, MianbaoRocketPodCompat.flightDrop(rocket),
                         rocket.isNoGravity() ? 0.0 : MianbaoRocketFlight.ARROW_GRAVITY,
                         MianbaoRocketPodCompat.isVisualGuidedRocket(type)),
@@ -95,12 +96,11 @@ public final class MianbaoRocketPodProjectileHandler {
             // first flight tick; do not age it twice before the launch packet.
             if (now > state.lastAdvanced && state.flight.age() < MianbaoRocketFlight.LIFETIME_TICKS) {
                 VirtualRocketFlight.Segment segment = state.flight.advance(state.guidanceTarget());
-                Set<UUID> ignored = state.carrier != null && segment.age() <= 10
-                        ? Set.of(state.carrier) : Set.of();
                 SableMissileFuze.Contact structure = SableMissileFuze.firstBlockContact(
-                        state.level, segment.from(), segment.to(), ignored);
+                        state.level, segment.from(), segment.to(), state.carrierBodies);
                 var entity = ProjectileUtil.getEntityHitResult(state.level, null, segment.from(), segment.to(),
-                        new AABB(segment.from(), segment.to()).inflate(0.3), Entity::isPickable);
+                        new AABB(segment.from(), segment.to()).inflate(0.3),
+                        candidate -> candidate.isPickable() && !AircraftCarrierCollision.ignoresEntity(candidate, state.carrierBodies));
                 Vec3 liveHit = nearest(segment.from(), structure == null ? null : structure.position(),
                         entity == null ? null : entity.getLocation());
                 state.pending.add(new Sweep(segment, liveHit));
@@ -172,7 +172,8 @@ public final class MianbaoRocketPodProjectileHandler {
 
     private static final class State {
         final ServerLevel level;
-        final UUID id, carrier;
+        final UUID id;
+        final Set<UUID> carrierBodies;
         final UUID owner;
         final ResourceLocation type;
         final VirtualRocketFlight flight;
@@ -183,9 +184,9 @@ public final class MianbaoRocketPodProjectileHandler {
         long lastAdvanced;
         boolean unsent = true;
 
-        State(ServerLevel level, UUID id, ResourceLocation type, UUID carrier,
+        State(ServerLevel level, UUID id, ResourceLocation type, Set<UUID> carrierBodies,
               VirtualRocketFlight flight, byte profile, long now, UUID owner) {
-            this.level = level; this.id = id; this.type = type; this.carrier = carrier;
+            this.level = level; this.id = id; this.type = type; this.carrierBodies = carrierBodies;
             this.flight = flight; this.profile = profile; this.bornAt = now; this.lastAdvanced = now;
             this.owner = owner;
             this.guided = type.getPath().equals("heavyrocketlaserguidedtanshe")

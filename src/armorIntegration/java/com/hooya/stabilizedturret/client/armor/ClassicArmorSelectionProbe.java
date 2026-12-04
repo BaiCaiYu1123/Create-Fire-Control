@@ -1,8 +1,8 @@
 package com.hooya.stabilizedturret.client.armor;
 
-import com.caca.copypoly.*;
-import com.caca.copypoly.api.*;
-import com.caca.copypoly.client.PolyScreen;
+import com.hooya.stabilizedturret.copypoly.*;
+import com.hooya.stabilizedturret.copypoly.api.*;
+import com.hooya.stabilizedturret.copypoly.client.PolyScreen;
 import com.hooya.stabilizedturret.StabilizedTurret;
 import com.hooya.stabilizedturret.client.ClientVisualConfig;
 import com.mojang.logging.LogUtils;
@@ -92,7 +92,7 @@ public final class ClassicArmorSelectionProbe {
     private static PolyShape doc(PolyScreen s) throws Exception{return (PolyShape)field(s,"document");}
     private static Object field(Object o,String key) throws Exception{var f=o.getClass().getDeclaredField(key);f.setAccessible(true);return f.get(o);}
     private static Object call(PolyScreen s,String key) throws Exception{var m=PolyScreen.class.getDeclaredMethod(key);m.setAccessible(true);return m.invoke(s);}
-    private static Button button(PolyScreen s,String key){return s.children().stream().filter(c->c instanceof Button b&&b.getMessage().equals(Component.translatable("screen.copypoly."+key))).map(Button.class::cast).findFirst().orElseThrow();}
+    private static Button button(PolyScreen s,String key){return s.children().stream().filter(c->c instanceof Button b&&b.getMessage().equals(Component.translatable("screen.create_fire_control.polyhedron."+key))).map(Button.class::cast).findFirst().orElseThrow();}
     private static void open(Minecraft mc){mc.getSingleplayerServer().execute(()->{var server=mc.getSingleplayerServer();Copypoly.POLY.get().openEditor(server.overworld(),POS,server.getPlayerList().getPlayers().getFirst());});}
     private static void shot(Minecraft mc,String name){Screenshot.grab(mc.gameDirectory,name,mc.getMainRenderTarget(),m->{});}
     private static void next(){stage++;ticks=0;}

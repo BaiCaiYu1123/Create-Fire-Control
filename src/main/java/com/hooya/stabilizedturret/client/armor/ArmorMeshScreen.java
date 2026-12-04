@@ -1,10 +1,13 @@
 package com.hooya.stabilizedturret.client.armor;
 
-import com.caca.copypoly.PolyBlockEntity;
-import com.caca.copypoly.PolyMenu;
-import com.caca.copypoly.geometry.VertexEditing;
-import com.caca.copypoly.client.ArmorEditorView;
-import com.caca.copypoly.client.EditorMouseCapture;
+import com.hooya.stabilizedturret.copypoly.PolyBlockEntity;
+import com.hooya.stabilizedturret.copypoly.PolyMenu;
+import com.hooya.stabilizedturret.copypoly.geometry.VertexEditing;
+import com.hooya.stabilizedturret.copypoly.client.ArmorEditorView;
+import com.hooya.stabilizedturret.copypoly.client.EditorMouseCapture;
+import com.hooya.stabilizedturret.copypoly.client.FaceSavePrompt;
+import com.hooya.stabilizedturret.copypoly.client.PolyWorldEditor;
+import com.hooya.stabilizedturret.copypoly.geometry.MeshOpenings;
 import com.hooya.stabilizedturret.client.StabilizerControllerScreen;
 import com.hooya.stabilizedturret.client.ClientVisualConfig;
 import com.hooya.stabilizedturret.content.armor.*;
@@ -15,17 +18,21 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.MenuAccess;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ServerboundContainerClosePacket;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.network.PacketDistributor;
 import org.lwjgl.glfw.GLFW;
 import java.util.*;
 
-/** Host-owned editor for the actual solid, including the vertices of projectile-made tunnels. */
-public final class ArmorMeshScreen extends Screen implements MenuAccess<ArmorMeshMenu> {
+/** Edits the armor's authored geometry independently of projectile damage. */
+public final class ArmorMeshScreen extends Screen implements MenuAccess<ArmorMeshMenu>, PolyWorldEditor.CameraView {
     private final ArmorMeshMenu menu;
     final ArmorEditorView view;
     private EditableArmorMesh document;
+    private final FaceSavePrompt faceSavePrompt=new FaceSavePrompt();
+    private MeshOpenings.Issues abnormalFaces;
+    private long abnormalUntil;
     private List<EditableArmorMesh.Edge> displayEdges=List.of();
     private Set<EditableArmorMesh.Edge> guideEdges=Set.of();
     private Set<Integer> activeVertices=Set.of();
@@ -39,7 +46,7 @@ public final class ArmorMeshScreen extends Screen implements MenuAccess<ArmorMes
     private final EditBox[] coordinates=new EditBox[3];
     private PolyBlockEntity target;
     private Component status=tr("loading");
-    private Button apply, clearHolesButton, multiEditButton, simplifyButton;
+    private Button apply, multiEditButton, simplifyButton, blueprints;
     private int panelWidth,panelHeight,statusY,dragAxis=-1;
     private boolean coordinateRowsVisible,xray=ClientVisualConfig.armorEditorXray();
     private Button splitButton,createFaceButton;
@@ -52,21 +59,27 @@ public final class ArmorMeshScreen extends Screen implements MenuAccess<ArmorMes
     private int linkSource=-1;private double linkX,linkY;private boolean linkDragging,linkControl;
     private EditableArmorMesh.Edge pressedEdge;
     private int pressedFace=-1;
-    private boolean pendingClick;
+    private boolean pendingClick, openingBlueprints;
     private static final int[] COLORS={0xffff6868,0xff91e66c,0xff65aaff};
     public ArmorMeshScreen(ArmorMeshMenu menu,Inventory inventory,Component title){super(title);this.menu=menu;view=new ArmorEditorView(menu.pos);}
     private static Component tr(String key,Object...args){return Component.translatable("screen.create_fire_control.armor."+key,args);}
     @Override public ArmorMeshMenu getMenu(){return menu;}
+    @Override public Entity editorCamera(){return view.cameraEntity();}
     @Override public boolean isPauseScreen(){return false;}
     @Override protected void init(){
         panelWidth=Math.min(176,width-16);
         target=minecraft.level.getBlockEntity(menu.pos) instanceof PolyBlockEntity be?be:null;
-        cancelGesture();view.start();rebuild();
+        updatePreview();
+        cancelGesture();if(!view.active())view.start();rebuild();
     }
     private Button button(String key,int x,int y,int w,Runnable action){return addRenderableWidget(StabilizerControllerScreen.createBrassButton(tr(key),b->action.run(),x,y,w,18,key.equals("apply")));}
     private boolean editable(){return document!=null&&!waiting&&!conflict;}
     private void rebuild(){
         clearWidgets();setFocused(null);coordinateSession=false;
+        var blueprintLabel = Component.translatable("screen.create_fire_control.polyhedron.blueprints");
+        int blueprintWidth = Math.max(30,font.width(blueprintLabel)+10);
+        blueprints = addRenderableWidget(StabilizerControllerScreen.createBrassButton(blueprintLabel,
+                button -> openBlueprints(),panelWidth-blueprintWidth,15,blueprintWidth,18,false));
         int column=(panelWidth-20)/2,third=(panelWidth-24)/3;
         for(var value:ArmorEditorSelection.Mode.values()) {
             var select=button("mode_"+value.name().toLowerCase(Locale.ROOT),16+value.ordinal()*(third+4),38,third,()->selectionMode(value));
@@ -100,11 +113,6 @@ public final class ArmorMeshScreen extends Screen implements MenuAccess<ArmorMes
         simplifyButton=button("simplify_vertices",20+w,footer,w,this::simplifyVertices);
         simplifyButton.setTooltip(Tooltip.create(tr("simplify_vertices_help")));
         footer+=spacing;
-        clearHolesButton=null;
-        if(hasHoles()){
-            clearHolesButton=button("clear_holes",16,footer,panelWidth-16,this::clearHoles);
-            footer+=spacing;
-        }
         statusY=footer+23;panelHeight=statusY+22-8;
         apply=button("apply",16,footer,w,this::apply);button("cancel",20+w,footer,w,this::onClose);
         updateFields();
@@ -136,9 +144,17 @@ public final class ArmorMeshScreen extends Screen implements MenuAccess<ArmorMes
         elementVertices();updateFields();
     }
     private void changed(boolean fields){
+        abnormalFaces=null;
         status=tr("unsaved");updateTopology();if(fields)updateFields();
         else updateMenuButtons();
-        if(target instanceof PolyArmorAccess access){access.fireControl$armorDamage().setClientPreview(document.mesh());refresh();}
+        updatePreview();
+    }
+    private void updatePreview() {
+        if (target instanceof PolyArmorAccess access) {
+            var damage = access.fireControl$armorDamage();
+            damage.setClientPreview(document == null || conflict ? damage.meshWithoutHoles(target.poly()) : document.mesh());
+            refresh();
+        }
     }
     private void updateTopology() {
         topology = new ArmorEditorSelection(document);
@@ -207,68 +223,82 @@ public final class ArmorMeshScreen extends Screen implements MenuAccess<ArmorMes
             status=tr("error."+ex.getMessage());
         }
     }
-    private void resetMesh(){if(!editable())return;remember();document=EditableArmorMesh.from(ArmorMesh.of(com.caca.copypoly.geometry.Polyhedron.CUBE));clearSelection();changed(true);}
+    private void resetMesh(){if(!editable())return;remember();document=EditableArmorMesh.from(ArmorMesh.of(com.hooya.stabilizedturret.copypoly.geometry.Polyhedron.CUBE));clearSelection();changed(true);}
     private void copy(){if(document!=null){minecraft.keyboardHandler.setClipboard("fire_control_armor_mesh:"+document.save());status=tr("copied");}}
     private void paste(){
         if(!editable())return;String text=minecraft.keyboardHandler.getClipboard(),prefix="fire_control_armor_mesh:";
         try{if(!text.startsWith(prefix)||text.length()>2_000_000)throw new IllegalArgumentException("clipboard");var next=EditableArmorMesh.load(net.minecraft.nbt.TagParser.parseTag(text.substring(prefix.length())));remember();document=next;clearSelection();changed(true);}
         catch(com.mojang.brigadier.exceptions.CommandSyntaxException|IllegalArgumentException invalid){status=tr("error.clipboard");}
     }
+    private void openBlueprints() {
+        if (!editable()) return;
+        var library = ArmorBlueprintScreen.forMesh(this,document,this::importBlueprint);
+        openingBlueprints = true;
+        try {
+            minecraft.setScreen(library);
+        } finally {
+            openingBlueprints = false;
+            if (minecraft.screen != this && minecraft.screen != library) removed();
+        }
+    }
+    private void importBlueprint(EditableArmorMesh mesh) {
+        if (!editable()) return;
+        remember();
+        document = mesh;
+        clearSelection();
+        changed(true);
+        status = Component.translatable("screen.create_fire_control.polyhedron.blueprint_loaded");
+    }
     private void apply(){
         if(!editable())return;
-        try{document.validate();waiting=true;status=tr("saving");apply.active=false;PacketDistributor.sendToServer(new ApplyArmorMeshPayload(menu.containerId,menu.pos,menu.revision,document));}
-        catch(IllegalArgumentException ex){status=tr("error."+ex.getMessage());}
+        var repaired=document.repairForApply();
+        if(repaired!=document){remember();document=repaired;clearSelection();changed(true);}
+        try{document.validate();saveSurface(false);}
+        catch(IllegalArgumentException ex){
+            cancelGesture();view.clear();
+            faceSavePrompt.open(confirmed->{
+                if(confirmed)saveSurface(true);
+                else{abnormalFaces=document.faceIssues();abnormalUntil=net.minecraft.Util.getMillis()+5000;}
+            });
+        }
     }
-    private boolean hasHoles() {
-        return target instanceof PolyArmorAccess armor && !armor.fireControl$armorDamage().holes().isEmpty();
+    private void saveSurface(boolean confirmed){
+        if(!editable())return;
+        waiting=true;status=tr("saving");apply.active=false;abnormalFaces=null;
+        PacketDistributor.sendToServer(new ApplyArmorMeshPayload(menu.containerId,menu.pos,menu.revision,document,confirmed));
     }
-
     private boolean hasPendingEdits() {
         return document != null && !document.equals(menu.snapshot());
     }
 
     private void updateMenuButtons() {
+        if (blueprints != null) blueprints.active=editable();
         if (simplifyButton != null) simplifyButton.active=editable();
         if (multiEditButton != null) {
             multiEditButton.active = editable() && !hasPendingEdits();
             multiEditButton.setTooltip(Tooltip.create(Component.translatable(multiEditButton.active
-                ? "screen.copypoly.multi_help" : "screen.copypoly.multi_pending")));
+                ? "screen.create_fire_control.polyhedron.multi_help" : "screen.create_fire_control.polyhedron.multi_pending")));
         }
-        updateClearHolesButton();
     }
 
     private void openMultiEdit() {
         if (!editable() || hasPendingEdits() || minecraft.gameMode == null) return;
         waiting=true;
-        status=Component.translatable("screen.copypoly.multi_loading");
+        status=Component.translatable("screen.create_fire_control.polyhedron.multi_loading");
         updateFields();
         minecraft.gameMode.handleInventoryButtonClick(menu.containerId,PolyMenu.MULTI_EDIT_BUTTON);
-    }
-
-    private void updateClearHolesButton() {
-        if (clearHolesButton == null) return;
-        boolean pendingEdits = hasPendingEdits();
-        clearHolesButton.active = !waiting && !conflict && !pendingEdits;
-        clearHolesButton.setTooltip(Tooltip.create(tr(pendingEdits ? "clear_holes_pending" : "clear_holes_help")));
-    }
-
-    private void clearHoles() {
-        if (waiting || conflict || hasPendingEdits() || !hasHoles() || minecraft.gameMode == null) return;
-        waiting = true;
-        status = tr("saving");
-        updateFields();
-        minecraft.gameMode.handleInventoryButtonClick(menu.containerId, ArmorMeshMenu.CLEAR_HOLES_BUTTON);
     }
 
     @Override public void tick(){
         super.tick();
         if(minecraft.player==null||minecraft.player.containerMenu!=menu||!menu.stillValid(minecraft.player)||!view.active()){onClose();return;}
         String result=menu.takeResult();if(result!=null){waiting=false;if(result.isEmpty()){onClose();return;}status=tr("error."+result);updateFields();}
-        if(target==null&&minecraft.level.getBlockEntity(menu.pos) instanceof PolyBlockEntity be){target=be;rebuild();}
-        if(document==null&&menu.snapshot()!=null){document=menu.snapshot();updateTopology();status=tr("ready");updateFields();}
-        if(!waiting&&target!=null&&target.revision()!=menu.revision&&!conflict){conflict=true;dragAxis=-1;status=tr("error.changed");clearPreview();updateFields();}
+        if(target==null&&minecraft.level.getBlockEntity(menu.pos) instanceof PolyBlockEntity be){target=be;updatePreview();rebuild();}
+        if(document==null&&menu.snapshot()!=null){document=menu.snapshot();updateTopology();updatePreview();status=tr("ready");updateFields();}
+        if(!waiting&&target!=null&&target.revision()!=menu.revision&&!conflict){conflict=true;dragAxis=-1;status=tr("error.changed");updatePreview();updateFields();}
         if(!minecraft.isWindowActive()){cancelGesture();view.clear();}
-        view.tick(!waiting&&!(getFocused() instanceof EditBox)&&dragAxis<0&&!pendingClick&&!marquee&&(cameraMouse.active()||canvas(pointerX,pointerY)));
+        if(abnormalFaces!=null&&net.minecraft.Util.getMillis()>=abnormalUntil)abnormalFaces=null;
+        view.tick(!faceSavePrompt.active()&&!waiting&&!(getFocused() instanceof EditBox)&&dragAxis<0&&!pendingClick&&!marquee&&(cameraMouse.active()||canvas(pointerX,pointerY)));
     }
     @Override public void renderBackground(GuiGraphics graphics,int x,int y,float partial){}
     @Override public void render(GuiGraphics g,int mx,int my,float partial){
@@ -286,18 +316,29 @@ public final class ArmorMeshScreen extends Screen implements MenuAccess<ArmorMes
             }
             if(linkDragging&&linkSource>=0)ArmorEditorView.line(g,points.get(linkSource),new Vec3(mx,my,0),0xffcf96ff,true);
             if (!selection.isEmpty() && !pendingClick && !marquee) view.drawAxes(g, center(), dragAxis);
+            if(abnormalFaces!=null&&view.beginOverlay(g,true)){
+                var marks=abnormalFaces.points().stream().map(p->view.project(new Vec3(p.x()/16,p.y()/16,p.z()/16))).toList();
+                for(var face:abnormalFaces.faces())view.overlayFace(g,marks.get(face.a()),marks.get(face.b()),marks.get(face.c()),0x88ff4343);
+                for(var edge:abnormalFaces.edges())view.overlayLine(g,
+                    view.project(new Vec3(edge.a().x()/16,edge.a().y()/16,edge.a().z()/16)),
+                    view.project(new Vec3(edge.b().x()/16,edge.b().y()/16,edge.b().z()/16)),0xddff4343,true);
+                g.flush();
+            }
         }
         if(marquee){int x0=(int)Math.min(startX,mx),y0=(int)Math.min(startY,my),x1=(int)Math.max(startX,mx),y1=(int)Math.max(startY,my);g.fill(x0,y0,x1,y1,0x336acbff);g.renderOutline(x0,y0,x1-x0,y1-y0,0xff86d9ff);}
         ArmorEditorTheme.panel(g,8,8,8+panelWidth,8+panelHeight);
+        g.enableScissor(16,15,blueprints.getX()-4,33);
         g.drawString(font,title,16,23,ArmorEditorTheme.HEADER_TEXT,false);
+        g.disableScissor();
         int count=mode==ArmorEditorSelection.Mode.VERTEX?selection.size():mode==ArmorEditorSelection.Mode.EDGE?selectedEdges.size():faceCount();
         g.drawString(font,tr("selected_"+mode.name().toLowerCase(Locale.ROOT),count),16,82,ArmorEditorTheme.LABEL,false);
         int[] labels={0xff953e35,0xff456238,0xff355d83};
         if(coordinateRowsVisible)for(int a=0;a<3;a++)g.drawString(font,"XYZ".substring(a,a+1),16+a*((panelWidth-24)/3+4),96,labels[a],false);
         g.enableScissor(16,statusY,8+panelWidth-8,statusY+20);g.drawWordWrap(font,status,16,statusY,panelWidth-16,ArmorEditorTheme.LABEL);g.disableScissor();
         int helpX=panelWidth+24,helpWidth=width-helpX-16;if(helpWidth>100){var help=tr("help");int lines=font.split(help,helpWidth).size();ArmorEditorTheme.inset(g,helpX-6,height-20-lines*10,width-8,height-8);g.drawWordWrap(font,help,helpX,height-14-lines*10,helpWidth,ArmorEditorTheme.LABEL);}
-        super.render(g,mx,my,partial);
+        super.render(g,faceSavePrompt.active()?-1:mx,faceSavePrompt.active()?-1:my,partial);
         if (cameraMouse.active()) clearTooltipForNextRenderPass();
+        faceSavePrompt.render(g,mx,my,partial,width,height);
     }
     private int faceCount(){Set<Set<Integer>> patches=Collections.newSetFromMap(new IdentityHashMap<>());if(topology!=null)for(int i:selectedFaces)patches.add(topology.patch(i));return patches.size();}
     private boolean canvas(double x,double y){return !(x>=8&&x<8+panelWidth&&y>=8&&y<8+panelHeight);}
@@ -307,6 +348,7 @@ public final class ArmorMeshScreen extends Screen implements MenuAccess<ArmorMes
     private void cancelGesture(){dragAxis=-1;looking=panning=marquee=pendingClick=linkDragging=false;linkSource=-1;pressedEdge=null;pressedFace=-1;cameraMouse.release();}
     @Override public void mouseMoved(double x,double y){if(cameraMouse.active())return;pointerX=x;pointerY=y;super.mouseMoved(x,y);}
     @Override public boolean mouseClicked(double x,double y,int button){
+        if(faceSavePrompt.mouseClicked(x,y,button))return true;
         if (cameraMouse.active()) return true;
         pointerX=x;pointerY=y;if(!canvas(x,y))return super.mouseClicked(x,y,button);setFocused(null);coordinateSession=false;
         if(button==1||button==2){cancelGesture();looking=button==1;panning=button==2;cameraMouse.grab(button,x,y);return true;}
@@ -342,6 +384,7 @@ public final class ArmorMeshScreen extends Screen implements MenuAccess<ArmorMes
     }
     private static Vec3 bounded(EditableArmorMesh mesh,Set<Integer> selected,Vec3 delta){double[] d={delta.x,delta.y,delta.z};for(int a=0;a<3;a++){double min=-1,max=1;for(int i:selected){double n=component(mesh.vertices().get(i),a);min=Math.max(min,-n);max=Math.min(max,1-n);}d[a]=Math.clamp(d[a],min,max);}return new Vec3(d[0],d[1],d[2]);}
     @Override public boolean mouseDragged(double x,double y,int button,double dx,double dy){
+        if(faceSavePrompt.active())return true;
         if (cameraMouse.active()) {
             if (cameraMouse.owns(button)) {
                 if (looking) view.look(dx,dy);
@@ -372,6 +415,7 @@ public final class ArmorMeshScreen extends Screen implements MenuAccess<ArmorMes
         return super.mouseDragged(x,y,button,dx,dy);
     }
     @Override public boolean mouseReleased(double x,double y,int button){
+        if(faceSavePrompt.active())return true;
         if(cameraMouse.active()){if(cameraMouse.owns(button))cancelGesture();return true;}
         if(button==0&&pendingClick){
             if(marquee){updateMarquee(x,y);cancelGesture();return true;}
@@ -384,8 +428,9 @@ public final class ArmorMeshScreen extends Screen implements MenuAccess<ArmorMes
         }
         cancelGesture();return super.mouseReleased(x,y,button);
     }
-    @Override public boolean mouseScrolled(double x,double y,double horizontal,double vertical){if(cameraMouse.active()||canvas(x,y)){view.dolly(vertical);return true;}return super.mouseScrolled(x,y,horizontal,vertical);}
+    @Override public boolean mouseScrolled(double x,double y,double horizontal,double vertical){if(faceSavePrompt.active())return true;if(cameraMouse.active()||canvas(x,y)){view.dolly(vertical);return true;}return super.mouseScrolled(x,y,horizontal,vertical);}
     @Override public boolean keyPressed(int key,int scan,int mods){
+        if(faceSavePrompt.keyPressed(key,scan,mods))return true;
         if(key==GLFW.GLFW_KEY_ESCAPE){onClose();return true;}
         if(cameraMouse.active()&&view.key(key,scan,true))return true;
         if(getFocused() instanceof EditBox)return super.keyPressed(key,scan,mods);
@@ -410,6 +455,20 @@ public final class ArmorMeshScreen extends Screen implements MenuAccess<ArmorMes
         elementVertices();updateFields();
     }
     @Override public boolean keyReleased(int key,int scan,int mods){return view.key(key,scan,false)||super.keyReleased(key,scan,mods);}
+    @Override public boolean charTyped(char character,int modifiers){return faceSavePrompt.active()||super.charTyped(character,modifiers);}
     @Override public void onClose(){if(minecraft.player!=null&&minecraft.player.containerMenu==menu)minecraft.player.closeContainer();else super.onClose();}
-    @Override public void removed(){cancelGesture();view.stop();clearPreview();if(minecraft.player!=null&&minecraft.player.containerMenu==menu){menu.removed(minecraft.player);minecraft.player.connection.send(new ServerboundContainerClosePacket(menu.containerId));minecraft.player.containerMenu=minecraft.player.inventoryMenu;}super.removed();}
+    @Override public void removed(){
+        cancelGesture();
+        view.clear();
+        if (!openingBlueprints) {
+            clearPreview();
+            view.stop();
+            if (minecraft.player!=null && minecraft.player.containerMenu==menu) {
+                menu.removed(minecraft.player);
+                minecraft.player.connection.send(new ServerboundContainerClosePacket(menu.containerId));
+                minecraft.player.containerMenu=minecraft.player.inventoryMenu;
+            }
+        }
+        super.removed();
+    }
 }

@@ -41,20 +41,25 @@ public final class BeamMissileParticles {
 
     public static void spawn(ClientLevel level, ParticleOptions options,
                              double x, double y, double z, double dx, double dy, double dz) {
+        spawn(level, options, x, y, z, dx, dy, dz, 1F);
+    }
+
+    public static void spawn(ClientLevel level, ParticleOptions options,
+                             double x, double y, double z, double dx, double dy, double dz, float scale) {
         var engine = Minecraft.getInstance().particleEngine;
         Particle original = ((NativeMissileParticleFactory) engine).createFireControl$makeParticle(
                 options, x, y, z, dx, dy, dz);
-        if (original != null) engine.add(new ExhaustParticle(level, x, y, z, original));
+        if (original != null) engine.add(new ExhaustParticle(level, x, y, z, original, scale));
     }
 
     /** Retains the installed provider's textures, motion, lifetime and animation. */
     private static final class ExhaustParticle extends Particle {
         private final Particle original;
 
-        private ExhaustParticle(ClientLevel level, double x, double y, double z, Particle original) {
+        private ExhaustParticle(ClientLevel level, double x, double y, double z, Particle original, float scale) {
             super(level, x, y, z);
             this.original = original;
-            original.scale(SIZE_SCALE);
+            original.scale(SIZE_SCALE * scale);
         }
 
         @Override public ParticleRenderType getRenderType() {

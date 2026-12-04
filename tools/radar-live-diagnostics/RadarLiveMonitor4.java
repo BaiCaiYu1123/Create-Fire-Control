@@ -36,10 +36,11 @@ public final class RadarLiveMonitor4 {
                     if (server != null) for (Object controller : (Iterable<?>) call(type(ROOT + "content.controller.ControllerTracker"), "loadedControllers")) {
                         if (!Boolean.TRUE.equals(call(controller, "isRadarActive"))) continue;
                         Object level = call(controller, "getLevel"), origin = call(controller, "getRadarOrigin");
+                        Object forward = call(controller, "getAircraftRadarForward");
                         s.append(" tick=").append(call(level, "getGameTime")).append(" scan=").append(field(controller, "lastRadarScanTick"))
-                                .append(" origin=").append(origin).append(" forward=").append(call(controller, "getAircraftRadarForward"))
-                                .append(" angles=").append(field(controller, "aircraftRadarHorizontalHalfAngle")).append('/')
-                                .append(field(controller, "aircraftRadarVerticalAngle")).append(" lock=").append(field(controller, "radarLockedSubLevelId"))
+                                .append(" origin=").append(origin).append(" forward=").append(forward)
+                                .append(" sector=").append(call(controller, "getAircraftRadarSector"))
+                                .append(" lock=").append(field(controller, "radarLockedSubLevelId"))
                                 .append(" selected=").append(field(controller, "aircraftSelectedTargetId"))
                                 .append(" contacts=").append(field(controller, "radarContacts"));
                         Object visibility = field(controller, "radarVisibility");
@@ -49,6 +50,9 @@ public final class RadarLiveMonitor4 {
                             s.append(' ').append(entry.getKey()).append(':').append(field(entry.getValue(), "fraction"))
                                     .append(':').append(field(entry.getValue(), "geometry"));
                         if (number % 5 == 1) {
+                            Object aircraftFrame = Boolean.TRUE.equals(call(controller, "isAircraftRadarMode"))
+                                    ? call(type(ROOT + "content.controller.AircraftRadarSector$Frame"), "of", forward,
+                                            call(controller, "getAircraftRadarUp")) : null;
                             Object container = call(type("dev.ryanhcode.sable.api.sublevel.SubLevelContainer"), "getContainer", level);
                             Map<Object, Object> bodies = new HashMap<>();
                             for (Object body : (Iterable<?>) call(container, "getAllSubLevels")) bodies.put(call(body, "getUniqueId"), body);
@@ -64,7 +68,7 @@ public final class RadarLiveMonitor4 {
                                 if (bounds != null) {
                                     Object center = call(bounds, "getCenter");
                                     s.append("\nCANDIDATE ").append(members).append(" center=").append(center)
-                                            .append(" cone=").append(call(controller, "pointInAircraftRadarCone", origin, center));
+                                            .append(" inWindow=").append(call(controller, "inRadarSearchWindow", origin, bounds, aircraftFrame));
                                 }
                             }
                         }

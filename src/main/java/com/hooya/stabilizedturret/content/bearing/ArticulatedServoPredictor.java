@@ -36,7 +36,8 @@ public final class ArticulatedServoPredictor {
     public record HingeMotor(int parent,int child,Vector3d parentAnchor,Vector3d childAnchor,
                              Quaterniond parentFrame,Quaterniond childFrame,double goal,
                              double stiffness,double damping,double torqueCap,long rowOrder,
-                             boolean childOnly,long driveOrder,boolean fixed,double limitMin,double limitMax,boolean angularOnly) {
+                             boolean childOnly,long driveOrder,boolean fixed,double limitMin,double limitMax,
+                             boolean angularOnly,boolean reinforcedPosition) {
         public HingeMotor {
             if(parent < -1 || child < 0 || parent == child) throw new IllegalArgumentException("Invalid hinge bodies");
             parentAnchor = copyVector(parentAnchor); childAnchor = copyVector(childAnchor);
@@ -46,11 +47,21 @@ public final class ArticulatedServoPredictor {
                 throw new IllegalArgumentException("Fixed weld cannot have a driven axis");
             if (Double.isNaN(limitMin) || Double.isNaN(limitMax) || limitMin>limitMax)
                 throw new IllegalArgumentException("Invalid hinge limits");
+            if (reinforcedPosition && (fixed || angularOnly))
+                throw new IllegalArgumentException("Reinforced position requires a rotary hinge");
         }
         @Override public Vector3d parentAnchor() { return new Vector3d(parentAnchor); }
         @Override public Vector3d childAnchor() { return new Vector3d(childAnchor); }
         @Override public Quaterniond parentFrame() { return new Quaterniond(parentFrame); }
         @Override public Quaterniond childFrame() { return new Quaterniond(childFrame); }
+        public HingeMotor(int parent,int child,Vector3d parentAnchor,Vector3d childAnchor,
+                          Quaterniond parentFrame,Quaterniond childFrame,double goal,
+                          double stiffness,double damping,double torqueCap,long rowOrder,
+                          boolean childOnly,long driveOrder,boolean fixed,double limitMin,double limitMax,
+                          boolean angularOnly) {
+            this(parent,child,parentAnchor,childAnchor,parentFrame,childFrame,goal,stiffness,damping,torqueCap,
+                    rowOrder,childOnly,driveOrder,fixed,limitMin,limitMax,angularOnly,false);
+        }
         public HingeMotor(int parent,int child,Vector3d parentAnchor,Vector3d childAnchor,
                           Quaterniond parentFrame,Quaterniond childFrame,double goal,
                           double stiffness,double damping,double torqueCap,long rowOrder,
@@ -66,7 +77,7 @@ public final class ArticulatedServoPredictor {
             return new HingeMotor(-1,child,new Vector3d(),new Vector3d(),worldFrame,childFrame,
                     0,0,0,0,rowOrder,false,rowOrder,false,Double.NEGATIVE_INFINITY,Double.POSITIVE_INFINITY,true);
         }
-        public HingeMotor withParentFrame(Quaterniond frame) { return new HingeMotor(parent,child,parentAnchor,childAnchor,frame,childFrame,goal,stiffness,damping,torqueCap,rowOrder,childOnly,driveOrder,fixed,limitMin,limitMax,angularOnly); }
+        public HingeMotor withParentFrame(Quaterniond frame) { return new HingeMotor(parent,child,parentAnchor,childAnchor,frame,childFrame,goal,stiffness,damping,torqueCap,rowOrder,childOnly,driveOrder,fixed,limitMin,limitMax,angularOnly,reinforcedPosition); }
         public HingeMotor(int parent,int child,Vector3d parentAnchor,Vector3d childAnchor,
                           Quaterniond parentFrame,Quaterniond childFrame,double goal,
                           double stiffness,double damping,double torqueCap,long rowOrder,
@@ -96,8 +107,12 @@ public final class ArticulatedServoPredictor {
                           double stiffness,double damping,double torqueCap) {
             this(parent,child,parentAnchor,childAnchor,parentFrame,childFrame,goal,stiffness,damping,torqueCap,Long.MAX_VALUE);
         }
-        public HingeMotor withGoal(double goal) { return new HingeMotor(parent,child,parentAnchor,childAnchor,parentFrame,childFrame,goal,stiffness,damping,torqueCap,rowOrder,childOnly,driveOrder,fixed,limitMin,limitMax,angularOnly); }
-        public HingeMotor withLimits(double min,double max) { return new HingeMotor(parent,child,parentAnchor,childAnchor,parentFrame,childFrame,goal,stiffness,damping,torqueCap,rowOrder,childOnly,driveOrder,fixed,min,max,angularOnly); }
+        public HingeMotor withGoal(double goal) { return new HingeMotor(parent,child,parentAnchor,childAnchor,parentFrame,childFrame,goal,stiffness,damping,torqueCap,rowOrder,childOnly,driveOrder,fixed,limitMin,limitMax,angularOnly,reinforcedPosition); }
+        public HingeMotor withLimits(double min,double max) { return new HingeMotor(parent,child,parentAnchor,childAnchor,parentFrame,childFrame,goal,stiffness,damping,torqueCap,rowOrder,childOnly,driveOrder,fixed,min,max,angularOnly,reinforcedPosition); }
+        public HingeMotor withReinforcedPosition() {
+            return new HingeMotor(parent,child,parentAnchor,childAnchor,parentFrame,childFrame,goal,stiffness,damping,
+                    torqueCap,rowOrder,childOnly,driveOrder,fixed,limitMin,limitMax,angularOnly,true);
+        }
     }
     public record StaffMotor(int child,Quaterniond queued,Vector3d anchor,Vector3d worldGoal,
                              double angularStiffness,double angularDamping,double linearStiffness,double linearDamping) {
@@ -297,6 +312,20 @@ public final class ArticulatedServoPredictor {
         Vector3d[] basis=basis(qa);Vector3d e=new Vector3d(error.x,error.y,error.z);
         double motorAngle=2*Math.asin(Math.clamp(error.x,-1,1));
         if(!hinge.childOnly && hinge.stiffness>0 && hinge.damping>0 && hinge.torqueCap>0) workspace.rows.add(row(workspace,a,b,new Vector3d(),new Vector3d(),basis[0],basis[0],wrap(motorAngle-hinge.goal),hinge.stiffness,hinge.damping,false,hinge.torqueCap,h,size,im,invI));
+        Vector3d ra=a<0?new Vector3d(hinge.parentAnchor):q[a].transform(new Vector3d(hinge.parentAnchor));
+        Vector3d rb=q[b].transform(new Vector3d(hinge.childAnchor));
+        Vector3d anchorA=a<0?ra:new Vector3d(pos[a]).add(ra),anchorB=new Vector3d(pos[b]).add(rb);
+        Vector3d delta=anchorB.sub(anchorA);
+        if (hinge.reinforcedPosition) {
+            // With free linear axes, Rapier applies the parent-side force at the child's anchor.
+            Vector3d parentArm = new Vector3d(ra).add(delta);
+            for (Vector3d axis : basis) {
+                workspace.rows.add(row(workspace,a,b,axis,axis,
+                        parentArm.cross(axis,new Vector3d()),rb.cross(axis,new Vector3d()),
+                        delta.dot(axis),BearingHinge.POSITION_STIFFNESS,BearingHinge.POSITION_DAMPING,
+                        false,Double.POSITIVE_INFINITY,h,size,im,invI));
+            }
+        }
         List<Row> locked=workspace.locked;
         locked.clear();
         for(int i=hinge.fixed?0:1;i<3;i++) {
@@ -304,13 +333,11 @@ public final class ArticulatedServoPredictor {
             Vector3d gradient=qa.transform(e.cross(axis,new Vector3d()).add(new Vector3d(axis).mul(error.w)).mul(.5));
             locked.add(row(workspace,a,b,new Vector3d(),new Vector3d(),gradient,gradient,component(error,i),lockedK,lockedD,true,Double.POSITIVE_INFINITY,h,size,im,invI));
         }
-        Vector3d ra=a<0?new Vector3d(hinge.parentAnchor):q[a].transform(new Vector3d(hinge.parentAnchor));
-        Vector3d rb=q[b].transform(new Vector3d(hinge.childAnchor));
-        Vector3d anchorA=a<0?ra:new Vector3d(pos[a]).add(ra),anchorB=new Vector3d(pos[b]).add(rb);
-        Vector3d delta=anchorB.sub(anchorA);
-        for(int i=0;i<3 && !hinge.angularOnly;i++) {
-            Vector3d ta=ra.cross(basis[i],new Vector3d()),tb=rb.cross(basis[i],new Vector3d());
-            locked.add(row(workspace,a,b,basis[i],basis[i],ta,tb,delta.dot(basis[i]),lockedK,lockedD,true,Double.POSITIVE_INFINITY,h,size,im,invI));
+        if (!hinge.angularOnly && !hinge.reinforcedPosition) {
+            for (Vector3d axis : basis) {
+                Vector3d ta=ra.cross(axis,new Vector3d()),tb=rb.cross(axis,new Vector3d());
+                locked.add(row(workspace,a,b,axis,axis,ta,tb,delta.dot(axis),lockedK,lockedD,true,Double.POSITIVE_INFINITY,h,size,im,invI));
+            }
         }
         if (!hinge.fixed && Double.isFinite(hinge.limitMin) && Double.isFinite(hinge.limitMax)) {
             double min=Math.sin(hinge.limitMin*.5),max=Math.sin(hinge.limitMax*.5);

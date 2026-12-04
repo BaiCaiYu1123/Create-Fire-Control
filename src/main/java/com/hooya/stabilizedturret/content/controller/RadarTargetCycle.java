@@ -1,11 +1,20 @@
 package com.hooya.stabilizedturret.content.controller;
 
+import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 
 final class RadarTargetCycle {
+    static @Nullable UUID nearestToSight(List<StabilizerControllerBlockEntity.RadarContact> contacts,
+                                         Vec3 origin, Vec3 direction) {
+        return contacts.stream().max(Comparator.comparingDouble(contact ->
+                        contact.center().subtract(origin).normalize().dot(direction)))
+                .map(StabilizerControllerBlockEntity.RadarContact::subLevelId).orElse(null);
+    }
+
     static @Nullable UUID next(List<StabilizerControllerBlockEntity.RadarContact> contacts,
                                @Nullable UUID current) {
         if (contacts.isEmpty()) return current;

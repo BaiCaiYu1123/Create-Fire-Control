@@ -707,7 +707,7 @@ public final class FireControlBlueprintCompat {
             result.remove(portableKey);
             ListTag portable = new ListTag();
             for (BindingRef binding : launchers) {
-                Optional<BlueprintBlockRef> portableRef = context.blockRef(binding.pos());
+                Optional<BlueprintBlockRef> portableRef = targetRef(context, binding);
                 if (portableRef.isEmpty()) continue;
                 BlueprintBlockRef ref = portableRef.get();
                 CompoundTag entry = new CompoundTag();
@@ -716,6 +716,7 @@ public final class FireControlBlueprintCompat {
                 CompoundTag saved = binding.save();
                 if (saved.contains("Block")) entry.putString("Block", saved.getString("Block"));
                 entry.putBoolean("HasBlockEntity", saved.getBoolean("HasBlockEntity"));
+                copyCustomBearingIdentity(saved, entry);
                 portable.add(entry);
             }
             if (!portable.isEmpty()) result.put(portableKey, portable);
@@ -740,6 +741,7 @@ public final class FireControlBlueprintCompat {
                 binding.putLong("Pos", mappedPos.asLong());
                 if (entry.contains("Block")) binding.putString("Block", entry.getString("Block"));
                 binding.putBoolean("HasBlockEntity", entry.getBoolean("HasBlockEntity"));
+                remapCustomBearingIdentity(context, entry, binding);
                 ServerSubLevel placed = context.session().placedSubLevel(subLevelId);
                 if (placed != null) binding.putUUID("SubLevel", placed.getUniqueId());
                 mapped.add(binding);
@@ -752,24 +754,14 @@ public final class FireControlBlueprintCompat {
                 BlueprintBlockSaveContext context,
                 CompoundTag tag
         ) {
-            BearingSettingsBlueprintCodec.save(tag, pos -> context.blockRef(pos)
-                    .map(ref -> new BearingSettingsBlueprintCodec.PortableRef(
-                            ref.subLevelId(), ref.localPos()))
-                    .orElse(null));
+            BearingSettingsBlueprintCodec.saveBindings(tag, ref -> portableBearingSettingsRef(context, ref));
         }
 
         private static void loadPortableBearingSettings(
                 BlueprintBlockPlaceContext context,
                 CompoundTag tag
         ) {
-            BearingSettingsBlueprintCodec.load(tag, ref -> {
-                BlockPos mappedPos = context.mapBlock(new BlueprintBlockRef(
-                        ref.subLevelId(), ref.localPos()));
-                if (mappedPos == null) return null;
-                ServerSubLevel placed = context.session().placedSubLevel(ref.subLevelId());
-                return new BearingSettingsBlueprintCodec.PlacedRef(
-                        mappedPos, placed == null ? null : placed.getUniqueId());
-            });
+            BearingSettingsBlueprintCodec.load(tag, ref -> placedBearingSettingsRef(context, ref));
         }
     }
 
@@ -832,10 +824,10 @@ public final class FireControlBlueprintCompat {
                     BindingSlot.BALLISTIC_MISSILE_LAUNCHER);
             savePortableList(context, result, IFF, PORTABLE_IFF, display,
                     BindingSlot.IFF_TRANSPONDER);
-            BearingSettingsBlueprintCodec.save(result, SETTINGS, PORTABLE_SETTINGS, pos -> context.blockRef(pos)
-                    .map(ref -> new BearingSettingsBlueprintCodec.PortableRef(ref.subLevelId(), ref.localPos())).orElse(null));
-            BearingSettingsBlueprintCodec.save(result, NEUTRAL_ANGLES, PORTABLE_NEUTRAL_ANGLES, pos -> context.blockRef(pos)
-                    .map(ref -> new BearingSettingsBlueprintCodec.PortableRef(ref.subLevelId(), ref.localPos())).orElse(null));
+            BearingSettingsBlueprintCodec.saveBindings(result, SETTINGS, PORTABLE_SETTINGS,
+                    ref -> portableBearingSettingsRef(context, ref));
+            BearingSettingsBlueprintCodec.saveBindings(result, NEUTRAL_ANGLES, PORTABLE_NEUTRAL_ANGLES,
+                    ref -> portableBearingSettingsRef(context, ref));
 
             // Radar contacts and in-flight telemetry are runtime state, not
             // part of a reusable Photomancy blueprint.
@@ -872,18 +864,9 @@ public final class FireControlBlueprintCompat {
             loadPortableList(context, tag, CRUISE, PORTABLE_CRUISE);
             loadPortableList(context, tag, BALLISTIC, PORTABLE_BALLISTIC);
             loadPortableList(context, tag, IFF, PORTABLE_IFF);
-            BearingSettingsBlueprintCodec.load(tag, SETTINGS, PORTABLE_SETTINGS, ref -> {
-                BlockPos pos = context.mapBlock(new BlueprintBlockRef(ref.subLevelId(), ref.localPos()));
-                if (pos == null) return null;
-                ServerSubLevel placed = context.session().placedSubLevel(ref.subLevelId());
-                return new BearingSettingsBlueprintCodec.PlacedRef(pos, placed == null ? null : placed.getUniqueId());
-            });
-            BearingSettingsBlueprintCodec.load(tag, NEUTRAL_ANGLES, PORTABLE_NEUTRAL_ANGLES, ref -> {
-                BlockPos pos = context.mapBlock(new BlueprintBlockRef(ref.subLevelId(), ref.localPos()));
-                if (pos == null) return null;
-                ServerSubLevel placed = context.session().placedSubLevel(ref.subLevelId());
-                return new BearingSettingsBlueprintCodec.PlacedRef(pos, placed == null ? null : placed.getUniqueId());
-            });
+            BearingSettingsBlueprintCodec.load(tag, SETTINGS, PORTABLE_SETTINGS, ref -> placedBearingSettingsRef(context, ref));
+            BearingSettingsBlueprintCodec.load(tag, NEUTRAL_ANGLES, PORTABLE_NEUTRAL_ANGLES,
+                    ref -> placedBearingSettingsRef(context, ref));
         }
 
         private static void savePortableList(
@@ -936,7 +919,7 @@ public final class FireControlBlueprintCompat {
         private static CompoundTag portableRef(
                 BlueprintBlockSaveContext context, BindingRef binding
         ) {
-            Optional<BlueprintBlockRef> ref = context.blockRef(binding.pos());
+            Optional<BlueprintBlockRef> ref = targetRef(context, binding);
             if (ref.isEmpty()) return null;
             CompoundTag portable = new CompoundTag();
             portable.putInt("SubLevelId", ref.get().subLevelId());
@@ -944,6 +927,7 @@ public final class FireControlBlueprintCompat {
             CompoundTag saved = binding.save();
             if (saved.contains("Block")) portable.putString("Block", saved.getString("Block"));
             portable.putBoolean("HasBlockEntity", saved.getBoolean("HasBlockEntity"));
+            copyCustomBearingIdentity(saved, portable);
             return portable;
         }
 
@@ -961,10 +945,53 @@ public final class FireControlBlueprintCompat {
                 binding.putString("Block", portable.getString("Block"));
             }
             binding.putBoolean("HasBlockEntity", portable.getBoolean("HasBlockEntity"));
+            remapCustomBearingIdentity(context, portable, binding);
             ServerSubLevel placed = context.session().placedSubLevel(subLevelId);
             if (placed != null) binding.putUUID("SubLevel", placed.getUniqueId());
             return binding;
         }
+    }
+
+    private static Optional<BlueprintBlockRef> targetRef(BlueprintBlockSaveContext context, BindingRef binding) {
+        if (!binding.isCustomBearing()) return context.blockRef(binding.pos());
+        var bearing = binding.resolveCustomBearing(context.level());
+        if (bearing == null || bearing.parentId() == null) return Optional.empty();
+        // An attachment can be in air just outside the blocks' saved bounds.
+        return context.session().frames().stream().filter(frame -> frame.sourceUuid().equals(bearing.parentId()))
+                .findFirst().map(frame -> new BlueprintBlockRef(frame.blueprintId(),
+                        bearing.cell().subtract(frame.blocksOrigin())));
+    }
+
+    private static BearingSettingsBlueprintCodec.PortableRef portableBearingSettingsRef(
+            BlueprintBlockSaveContext context, BindingRef binding) {
+        return targetRef(context, binding).map(ref -> new BearingSettingsBlueprintCodec.PortableRef(
+                ref.subLevelId(), ref.localPos())).orElse(null);
+    }
+
+    private static BearingSettingsBlueprintCodec.PlacedRef placedBearingSettingsRef(
+            BlueprintBlockPlaceContext context, BearingSettingsBlueprintCodec.PortableRef ref) {
+        BlockPos pos = context.mapBlock(new BlueprintBlockRef(ref.subLevelId(), ref.localPos()));
+        if (pos == null) return null;
+        var placed = context.session().placedSubLevel(ref.subLevelId());
+        return new BearingSettingsBlueprintCodec.PlacedRef(pos, placed == null ? null : placed.getUniqueId(),
+                ref.bearingId() == null ? null : context.allocateMappedUuid(ref.bearingId()),
+                context.level().dimension().location().toString());
+    }
+
+    private static void copyCustomBearingIdentity(CompoundTag source, CompoundTag target) {
+        String id = BindingRef.CUSTOM_BEARING_ID_TAG;
+        if (!source.hasUUID(id)) return;
+        target.putUUID(id, source.getUUID(id));
+        String face = BindingRef.CUSTOM_BEARING_FACE_TAG;
+        target.putByte(face, source.getByte(face));
+    }
+
+    private static void remapCustomBearingIdentity(BlueprintBlockPlaceContext context, CompoundTag source, CompoundTag target) {
+        String id = BindingRef.CUSTOM_BEARING_ID_TAG;
+        if (!source.hasUUID(id)) return;
+        copyCustomBearingIdentity(source, target);
+        target.putUUID(id, context.allocateMappedUuid(source.getUUID(id)));
+        target.putString("Dimension", context.level().dimension().location().toString());
     }
 
     private static void copyProcessorIdentity(CompoundTag source, CompoundTag target) {

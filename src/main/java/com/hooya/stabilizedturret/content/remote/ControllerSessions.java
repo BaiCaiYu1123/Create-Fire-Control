@@ -2,6 +2,7 @@ package com.hooya.stabilizedturret.content.remote;
 
 import com.hooya.stabilizedturret.StabilizedTurret;
 import com.hooya.stabilizedturret.content.controller.BindingRef;
+import com.hooya.stabilizedturret.content.controller.ControllerTracker;
 import com.hooya.stabilizedturret.network.*;
 import com.hooya.stabilizedturret.registry.ModItems;
 import com.hooya.stabilizedturret.registry.ModSounds;
@@ -257,6 +258,12 @@ public final class ControllerSessions {
                 && Objects.equals(session.hub, hub);
     }
 
+    public static boolean hasNativeSession(ServerPlayer player) {
+        Session session = SESSIONS.get(player.getUUID());
+        return session != null && !session.apiControlled && session.valid()
+                && session.level.getGameTime() - session.lastInput <= 30;
+    }
+
     /** Reads our validated session directly, without consulting or writing any wire API. */
     public static com.hooya.stabilizedturret.content.controller.NativeInputSnapshot inputSnapshot(
             net.minecraft.world.level.Level level, BlockPos hub) {
@@ -331,6 +338,7 @@ public final class ControllerSessions {
         BlockPos hub; Set<String> wired = Set.of(), actions = Set.of(), effective = Set.of(), pressed = Set.of();
         Set<String> outputs = Set.of(), held = Set.of();
         final Map<String,String> chords;
+        final Set<String> chordKeys = new HashSet<>();
         final Map<String,Integer> signalStrengths = new HashMap<>();
         final ControllerPulseQueue wheelPulses=new ControllerPulseQueue();
         long lastInput; boolean alive = true,started;
@@ -413,13 +421,15 @@ public final class ControllerSessions {
             if(channel.equals(ControllerSettings.exitChannel(data))) {stop(player,true);return false;}
             if(!effective.contains(channel))return false;
             Set<String> snapshot=new HashSet<>(held);snapshot.add(channel);
-            Set<String> triggered=new HashSet<>(ControllerChords.outputs(snapshot,outputs,chords,ControllerSettings.exitChannel(data)));
+            Set<String> triggered = new HashSet<>(ControllerChords.outputs(snapshot, outputs, chords,
+                    ControllerSettings.exitChannel(data), new HashSet<>(chordKeys)));
             triggered.removeIf(output->!output.equals(channel)&&!channel.equals(chords.get(output)));
             wheelPulses.add(triggered,steps);lastInput=level.getGameTime();apply(held);return true;
         }
         void apply(Set<String> physical) {
             held = Set.copyOf(physical);
-            Set<String> next=new HashSet<>(ControllerChords.outputs(held,outputs,chords,ControllerSettings.exitChannel(data)));
+            Set<String> next = new HashSet<>(ControllerChords.outputs(held, outputs, chords,
+                    ControllerSettings.exitChannel(data), chordKeys));
             next.addAll(wheelPulses.active(level.getGameTime()));next.retainAll(outputs);
             Set<String> changed = new HashSet<>(pressed); changed.addAll(next);
             Set<String> previous = pressed;
@@ -435,7 +445,16 @@ public final class ControllerSessions {
                 if (hub != null && wired.contains(channel))
                     ControllerWireBridge.set(level, hub, channel, strength);
             }
-            if (started && hub!=null) ControllerActionRegistry.update(level,hub,pressed);
+            if (started && hub != null) {
+                if (!previous.equals(pressed)) {
+                    for (var controller : ControllerTracker.loadedControllers()) {
+                        if (controller.getLevel() == level && !controller.isRemoved()) {
+                            controller.queueWirelessInput(hub, previous, pressed);
+                        }
+                    }
+                }
+                ControllerActionRegistry.update(level, hub, pressed);
+            }
         }
         void sync(int mode) {
             if (apiControlled) return;

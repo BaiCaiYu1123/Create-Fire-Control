@@ -1,7 +1,7 @@
 package com.hooya.stabilizedturret.client.armor;
 
-import com.caca.copypoly.Copypoly;
-import com.caca.copypoly.PolyBlockEntity;
+import com.hooya.stabilizedturret.copypoly.Copypoly;
+import com.hooya.stabilizedturret.copypoly.PolyBlockEntity;
 import com.cbc_terminal_ballistics.client.ClientInspectionSnapshots;
 import com.cbc_terminal_ballistics.registry.ModItems;
 import com.hooya.stabilizedturret.StabilizedTurret;

@@ -1,6 +1,6 @@
 package com.hooya.stabilizedturret.mixin.client;
 
-import com.caca.copypoly.client.PolyScreen;
+import com.hooya.stabilizedturret.copypoly.client.PolyScreen;
 import com.hooya.stabilizedturret.client.armor.ArmorEditorTheme;
 import com.llamalad7.mixinextras.injector.wrapoperation.*;
 import net.minecraft.client.gui.Font;

@@ -10,6 +10,8 @@ import com.hooya.stabilizedturret.content.iff.IffTransponderBlock;
 import com.hooya.stabilizedturret.content.loader.Type10LoaderBlock;
 import com.hooya.stabilizedturret.content.loader.AzLoaderBlock;
 import com.hooya.stabilizedturret.content.loader.MzLoaderBlock;
+import com.hooya.stabilizedturret.content.magazine.FoldingMagazineBlock;
+import com.hooya.stabilizedturret.content.magazine.FoldingMagazineSpaceBlock;
 import com.hooya.stabilizedturret.content.missile.Df26BallisticMissileBlock;
 import com.hooya.stabilizedturret.content.turbine.GasTurbineBlock;
 import net.minecraft.world.level.block.Block;
@@ -108,6 +110,15 @@ public final class ModBlocks {
                             .sound(SoundType.METAL)
                             .pushReaction(PushReaction.BLOCK))
             );
+
+    public static final DeferredBlock<FoldingMagazineBlock> FOLDING_MAGAZINE = REGISTER.register(
+            "folding_magazine", () -> new FoldingMagazineBlock(BlockBehaviour.Properties.of()
+                    .strength(3.0F, 6.0F).sound(SoundType.METAL).noOcclusion().dynamicShape().pushReaction(PushReaction.BLOCK)));
+    public static final DeferredBlock<FoldingMagazineSpaceBlock> FOLDING_MAGAZINE_SPACE = REGISTER.register(
+            "folding_magazine_space", () -> new FoldingMagazineSpaceBlock(BlockBehaviour.Properties.of()
+                    .strength(-1.0F, 3_600_000.0F).noLootTable().noOcclusion().dynamicShape()
+                    .isSuffocating((state, level, pos) -> false).isViewBlocking((state, level, pos) -> false)
+                    .pushReaction(PushReaction.BLOCK)));
 
     private ModBlocks() {
     }

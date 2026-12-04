@@ -1,7 +1,7 @@
 package com.hooya.stabilizedturret.mixin;
 
-import com.caca.copypoly.PolyBlockEntity;
-import com.caca.copypoly.compat.PhysicsCompat;
+import com.hooya.stabilizedturret.copypoly.PolyBlockEntity;
+import com.hooya.stabilizedturret.copypoly.compat.PhysicsCompat;
 import com.hooya.stabilizedturret.content.armor.*;
 import com.simibubi.create.content.contraptions.StructureTransform;
 import net.minecraft.core.HolderLookup;
@@ -39,14 +39,18 @@ public abstract class PolyArmorBlockEntityMixin implements PolyArmorAccess {
     @Inject(method="read",at=@At("RETURN"))
     private void fireControl$load(CompoundTag tag,HolderLookup.Provider registries,boolean packet,CallbackInfo ci){
         fireControl$level = ArmorUpgrade.clamp(tag.getInt(ArmorUpgrade.LEVEL_TAG));
-        var old=fireControl$damage.stamp();fireControl$damage.read(tag);var be=(PolyBlockEntity)(Object)this;
+        var old=fireControl$damage.stamp();var be=(PolyBlockEntity)(Object)this;fireControl$damage.read(tag,be.poly());
         if(old!=fireControl$damage.stamp()&&be.getLevel()!=null){
             PhysicsCompat.shapeChanged(be.getLevel(),be.getBlockPos());
             if(packet){be.requestModelDataUpdate();be.getLevel().sendBlockUpdated(be.getBlockPos(),be.getBlockState(),be.getBlockState(),3);}
         }
     }
-    @Inject(method={"shape","outline"},at=@At("HEAD"),cancellable=true)
+    @Inject(method="shape",at=@At("HEAD"),cancellable=true)
     private void fireControl$cutCollision(CallbackInfoReturnable<VoxelShape> cir){if(fireControl$damage.damaged())cir.setReturnValue(fireControl$damage.shape(((PolyBlockEntity)(Object)this).poly()));}
+    @Inject(method="outline",at=@At("HEAD"),cancellable=true)
+    private void fireControl$cutOutline(CallbackInfoReturnable<VoxelShape> cir){
+        if(fireControl$damage.damaged())cir.setReturnValue(fireControl$damage.selectionShape(((PolyBlockEntity)(Object)this).poly()));
+    }
     @Inject(method="getModelData",at=@At("RETURN"),cancellable=true)
     private void fireControl$cutModel(CallbackInfoReturnable<ModelData> cir){if(fireControl$damage.damaged()){
         var data=cir.getReturnValue();var base=data.get(PolyBlockEntity.GEOMETRY);

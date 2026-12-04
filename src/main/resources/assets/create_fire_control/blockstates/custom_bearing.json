@@ -1,0 +1,10 @@
+{
+  "variants": {
+    "facing=up": {"model": "create_fire_control:block/custom_bearing"},
+    "facing=down": {"model": "create_fire_control:block/custom_bearing", "x": 180},
+    "facing=north": {"model": "create_fire_control:block/custom_bearing", "x": 90},
+    "facing=south": {"model": "create_fire_control:block/custom_bearing", "x": 90, "y": 180},
+    "facing=west": {"model": "create_fire_control:block/custom_bearing", "x": 90, "y": 270},
+    "facing=east": {"model": "create_fire_control:block/custom_bearing", "x": 90, "y": 90}
+  }
+}

@@ -31,5 +31,12 @@ public final class ControllerInputRouting {
     public void reconcile(Set<String> physicallyDown) {
         pressed.retainAll(physicallyDown); waitForRelease.retainAll(physicallyDown);
     }
+    public Set<String> missingPresses(Set<String> physicallyDown) {
+        Set<String> missing = new HashSet<>(physicallyDown);
+        missing.retainAll(uses);
+        missing.removeAll(pressed);
+        missing.removeAll(waitForRelease);
+        return missing;
+    }
     public void reset() { uses = Set.of(); pressed.clear(); waitForRelease.clear(); }
 }

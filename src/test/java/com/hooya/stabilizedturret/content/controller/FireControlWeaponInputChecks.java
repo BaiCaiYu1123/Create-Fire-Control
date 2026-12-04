@@ -1,5 +1,7 @@
 package com.hooya.stabilizedturret.content.controller;
 
+import com.hooya.stabilizedturret.network.AircraftRadarControlPayload.Action;
+import net.minecraft.nbt.CompoundTag;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
@@ -86,6 +88,26 @@ public final class FireControlWeaponInputChecks {
         require(first.equals(RadarTargetCycle.next(List.of(), first))
                         && RadarTargetCycle.next(List.of(), null) == null,
                 "An empty scan must not create or change a lock");
+        var offReticle = new Vec3(3, 0, 8);
+        var onReticle = new Vec3(0, 0, 20);
+        var twsContacts = List.of(
+                new StabilizerControllerBlockEntity.RadarContact(first, offReticle, Vec3.ZERO,
+                        AABB.ofSize(offReticle, 1, 1, 1), Set.of(first)),
+                new StabilizerControllerBlockEntity.RadarContact(second, onReticle, Vec3.ZERO,
+                        AABB.ofSize(onReticle, 1, 1, 1), Set.of(second)));
+        require(second.equals(RadarTargetCycle.nearestToSight(twsContacts, Vec3.ZERO, new Vec3(0, 0, 1))),
+                "The first TWS selection must prefer the reticle over range or scan order");
+        require(first.equals(RadarTargetCycle.next(twsContacts, second)), "Later presses must cycle the contacts");
+
+        CompoundTag legacy = new CompoundTag();
+        CompoundTag wirelessKeys = new CompoundTag();
+        wirelessKeys.putString("8", "key_67");
+        legacy.put("WirelessRemoteKeys", wirelessKeys);
+        AircraftRadarKeys migrated = AircraftRadarKeys.load(legacy);
+        require(migrated.key(Action.CYCLE_TARGET).equals("key_67"), "Migrate only the existing full-keyboard binding");
+        migrated.with(Action.CYCLE_TARGET, "").save(legacy);
+        require(AircraftRadarKeys.load(legacy).key(Action.CYCLE_TARGET).isEmpty(),
+                "Clearing the new binding must not restore the legacy key");
     }
 
     private static StabilizerControllerBlockEntity.RadarContact contact(UUID id, Set<UUID> members) {

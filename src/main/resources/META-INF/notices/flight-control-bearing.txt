@@ -1,0 +1,6 @@
+The custom bearing implementation and non-art resources come from Create: Flight Control
+(AceVolca, BaiCaiYu, Jucent, and contributors) and retain their GPL-3.0-only license.
+See META-INF/licenses/flight-control-bearing-GPL-3.0.txt.
+
+The bearing blockstates, models, and textures retain the original asset license.
+See META-INF/licenses/flight-control-bearing-assets.txt.

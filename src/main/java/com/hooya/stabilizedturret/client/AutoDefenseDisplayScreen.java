@@ -74,7 +74,7 @@ public final class AutoDefenseDisplayScreen extends Screen {
         int firstField=firstColumn+columnWidth-fieldWidth;
         int secondField=secondColumn+columnWidth-fieldWidth;
         structurePreviewButton = null;
-        if (initial.subLevelId() != null) {
+        if (initial.subLevelId() != null || initial.devices().stream().anyMatch(OpenAutoDefenseDisplayPayload.Device::customBearing)) {
             structurePreviewButton = addRenderableWidget(brass(StructurePreviewScreen.text("entry"),
                     b -> minecraft.setScreen(new StructurePreviewScreen(this, initial.pos(), initial.subLevelId(), true, p -> {})),
                     left+panelWidth-(compactLayout()?128:64),top+9,52,16));

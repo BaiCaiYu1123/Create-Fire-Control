@@ -1,6 +1,6 @@
 # CopyPoly 1.9.0 API
 
-包名 `com.caca.copypoly.api`，服务器与无 Sable 环境均可使用。开发引用发布 jar，例如 `compileOnly files('libs/copypoly-1.9.0.jar')`，源码包供 IDE 关联。
+火控装甲的形状接口位于 `com.hooya.stabilizedturret.copypoly.api`，可通过火控发行 JAR 引用。接口的数据结构同时适用于客户端和专用服务器。
 
 ## 顶点与无向连线
 

@@ -1,8 +1,10 @@
 package com.hooya.stabilizedturret.content.controller;
 
 import com.hooya.stabilizedturret.StabilizedTurret;
+import com.hooya.stabilizedturret.config.FireControlSettings;
 import com.hooya.stabilizedturret.content.controller.MianbaoAircraftCompat.WeaponType;
 import com.hooya.stabilizedturret.network.BombFlightPayload;
+import com.hooya.stabilizedturret.network.MianbaoDetonationVisualPayload;
 import dev.ryanhcode.sable.Sable;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -43,7 +45,7 @@ public final class MianbaoBombProjectileHandler {
         WeaponType type = MianbaoBombCompat.entityWeapon(entityType);
         if (type == null || !hasLaunchCapacity(type)) return false;
         bomb.getPersistentData().putBoolean("CreateFireControlCruiseClusterWarhead", true);
-        ACTIVE.put(bomb.getUUID(), new State(root, bomb, entityType, type, null, bomb.position(), bomb.getDeltaMovement()));
+        ACTIVE.put(bomb.getUUID(), new State(root, bomb, entityType, type, Set.of(), bomb.position(), bomb.getDeltaMovement()));
         return true;
     }
     static BombFlightPayload.State snapshot(UUID id) { State state = ACTIVE.get(id); return state == null ? null : state.snapshot(); }
@@ -68,7 +70,8 @@ public final class MianbaoBombProjectileHandler {
         if (ACTIVE.containsKey(bomb.getUUID()) || ACTIVE.size() >= BombFlightPayload.MAX_BOMBS) return;
         Vec3 position = MianbaoMissileCompat.getWorldPosition(bomb);
         Vec3 velocity = MianbaoMissileCompat.getWorldVelocity(bomb);
-        UUID carrier = parent == null ? launch.binding().subLevelId() : parent.carrier;
+        Set<UUID> carrierBodies = parent == null
+                ? AircraftCarrierCollision.capture(bomb, root, launch.binding()) : parent.carrierBodies;
         if (parent == null) {
             if (!bomb.getPersistentData().getBoolean("MianbaoCarrierMotionApplied") || Sable.HELPER.getContaining(bomb) != null) {
                 Vec3 local = MianbaoBombCompat.localReleasePoint(launch.pos(), launch.level().getBlockState(launch.pos()));
@@ -80,12 +83,12 @@ public final class MianbaoBombProjectileHandler {
         }
         if (!MianbaoBombBallistics.finite(position) || !MianbaoBombBallistics.finite(velocity) || velocity.lengthSqr() > 512.0 * 512.0) return;
         bomb.setPos(position); bomb.setDeltaMovement(velocity);
-        ACTIVE.put(bomb.getUUID(), new State(root, bomb, entityType, type, carrier, position, velocity));
+        ACTIVE.put(bomb.getUUID(), new State(root, bomb, entityType, type, carrierBodies, position, velocity));
         if (parent == null) AirborneWeaponViewHandler.launched(
                 AirborneWeaponViewHandler.launchingController(), bomb.getUUID(), () -> {
                     var state = snapshot(bomb.getUUID());
                     return state == null ? null : new AirborneWeaponViewHandler.Pose(
-                            state.entityType(), state.position(), state.velocity());
+                            state.entityType(), state.position(), state.velocity(), state.scale());
                 });
     }
 
@@ -105,10 +108,11 @@ public final class MianbaoBombProjectileHandler {
                 s.water = water;
                 VirtualBombFlight.Segment segment = s.flight.advance(s.coordinates(), s.target(), s.lasers, water);
                 var structure = SableMissileFuze.firstBlockContact(s.level, segment.from(), segment.to(),
-                        s.carrier != null && segment.age() <= 10 ? Set.of(s.carrier) : Set.of());
+                        s.carrierBodies);
                 var entity = ProjectileUtil.getEntityHitResult(s.level, null, segment.from(), segment.to(),
                         new AABB(segment.from(), segment.to()).inflate(0.3), candidate -> candidate.isPickable()
-                                && candidate.isAlive() && (!(s.source instanceof Projectile p) || candidate != p.getOwner()));
+                                && candidate.isAlive() && !AircraftCarrierCollision.ignoresEntity(candidate, s.carrierBodies)
+                                && (!(s.source instanceof Projectile p) || candidate != p.getOwner()));
                 Vec3 body = structure == null ? null : structure.position();
                 Vec3 living = entity == null ? null : entity.getLocation();
                 Vec3 hit = MianbaoRocketPodProjectileHandler.nearest(segment.from(), body, living);
@@ -164,7 +168,8 @@ public final class MianbaoBombProjectileHandler {
             if (segment.age() == 30) s.reserved -= 6;
             procedure = "White_phosphorus_bomb_tanshe_trail";
         }
-        if (s.type == WeaponType.EARTH_PENETRATOR_BOMB && segment.age() > 20
+        if (FireControlSettings.weaponBlockDamageEnabled()
+                && s.type == WeaponType.EARTH_PENETRATOR_BOMB && segment.age() > 20
                 && s.source.getPersistentData().getDouble("钻地") < s.source.getPersistentData().getDouble("深度")) {
             Vec3 ahead = segment.to().add(segment.incoming().scale(segment.water() ? 0.6F : 0.99F));
             var drillingContact = terrain.sweep(segment.to(), ahead);
@@ -196,6 +201,15 @@ public final class MianbaoBombProjectileHandler {
     }
 
     private static void nativeImpact(State s, Vec3 point, Entity target, VirtualBombFlight.Segment segment) throws ReflectiveOperationException {
+        if (MianbaoMissileCompat.visualOnlyImpact(s.level, point)) {
+            byte profile = switch (s.type) {
+                case NUCLEAR_BOMB -> MianbaoDetonationVisualPayload.NUCLEAR;
+                case SMALL_BOMB -> MianbaoDetonationVisualPayload.LITTLE_BOMB;
+                default -> MianbaoDetonationVisualPayload.BOMB;
+            };
+            MianbaoMissileEffects.broadcastDetonationVisual(s.level, point, profile, s.level.getRandom().nextLong());
+            return;
+        }
         positionSource(s, point, segment);
         s.source.setDeltaMovement(segment.incoming());
         s.reserved = 0;
@@ -256,7 +270,7 @@ public final class MianbaoBombProjectileHandler {
         final Entity source; // Unregistered effect context only; never ticked, saved or tracked by Minecraft.
         final ResourceLocation entityType;
         final WeaponType type;
-        final UUID carrier;
+        final Set<UUID> carrierBodies;
         final Vec3 origin;
         final VirtualBombFlight flight;
         final long bornAt;
@@ -265,14 +279,14 @@ public final class MianbaoBombProjectileHandler {
         long lastAdvanced;
         int reserved;
         boolean unsent = true, water;
-        State(ServerLevel level, Entity source, ResourceLocation entityType, WeaponType type, UUID carrier, Vec3 position, Vec3 velocity) {
-            this.level = level; this.source = source; this.entityType = entityType; this.type = type; this.carrier = carrier;
+        State(ServerLevel level, Entity source, ResourceLocation entityType, WeaponType type, Set<UUID> carrierBodies, Vec3 position, Vec3 velocity) {
+            this.level = level; this.source = source; this.entityType = entityType; this.type = type; this.carrierBodies = carrierBodies;
             origin = position; flight = new VirtualBombFlight(type, position, velocity, 0); bornAt = lastAdvanced = level.getGameTime();
             reserved = entityType.getPath().equals("clusterbombtanshe") ? 20 : entityType.getPath().equals("white_phosphorusbombtanshe") ? 12 : 0;
         }
         boolean coordinates() { return source.getPersistentData().getBoolean("坐标模式"); }
         Vec3 target() { var data = source.getPersistentData(); return new Vec3(data.getDouble("target_x"), data.getDouble("target_y"), data.getDouble("target_z")); }
-        BombFlightPayload.State snapshot() { return new BombFlightPayload.State(source.getUUID(), entityType, flight.position(), flight.velocity(), flight.age(), coordinates(), target(), lasers, water); }
+        BombFlightPayload.State snapshot() { return new BombFlightPayload.State(source.getUUID(), entityType, flight.position(), flight.velocity(), flight.age(), coordinates(), target(), lasers, water, MianbaoRackScale.get(source)); }
     }
     private MianbaoBombProjectileHandler() {}
 }

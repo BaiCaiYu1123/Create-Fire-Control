@@ -68,7 +68,8 @@ public final class RemoteControllerApi {
             Objects.requireNonNull(input);Objects.requireNonNull(label);
             if (label.length()>48) throw new IllegalArgumentException("Controller labels are limited to 48 characters");
             if (signalStrength<0 || signalStrength>ControllerSettings.MAX_SIGNAL_STRENGTH)
-                throw new IllegalArgumentException("Controller signal strength must be between 0 and 16");
+                throw new IllegalArgumentException("Controller signal strength must be between 0 and "
+                        + ControllerSettings.MAX_SIGNAL_STRENGTH);
             first=ControllerSettings.normalize(Objects.requireNonNull(first));second=ControllerSettings.normalize(Objects.requireNonNull(second));
         }
         @Override public ItemStack first() { return first.copy(); }

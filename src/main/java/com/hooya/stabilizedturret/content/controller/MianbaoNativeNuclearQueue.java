@@ -1,6 +1,7 @@
 package com.hooya.stabilizedturret.content.controller;
 
 import com.hooya.stabilizedturret.StabilizedTurret;
+import com.hooya.stabilizedturret.config.FireControlSettings;
 import com.hooya.stabilizedturret.content.display.CruiseMissileGuidance;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -29,6 +30,10 @@ public final class MianbaoNativeNuclearQueue {
 
     public static void enqueue(ServerLevel level, UUID missileId, Vec3 position) {
         if (level == null || missileId == null || position == null) return;
+        if (!FireControlSettings.weaponBlockDamageEnabled()) {
+            CruiseMissileGuidance.completeNativeNuclearImpactDestruction(missileId);
+            return;
+        }
         if (active != null && active.missileId.equals(missileId)) return;
         if (WAITING.stream().anyMatch(work -> work.missileId.equals(missileId))) return;
         long queuedAhead = WAITING.stream()
@@ -47,6 +52,11 @@ public final class MianbaoNativeNuclearQueue {
     public static void onServerTick(ServerTickEvent.Post event) {
         MinecraftServer server = event.getServer();
         if (active != null && active.level.getServer() != server) return;
+        if (!FireControlSettings.weaponBlockDamageEnabled()) {
+            for (Work waiting; (waiting = poll(server)) != null;) {
+                CruiseMissileGuidance.completeNativeNuclearImpactDestruction(waiting.missileId);
+            }
+        }
         if (active == null) {
             active = poll(server);
             if (active == null) return;

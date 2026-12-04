@@ -138,6 +138,7 @@ public final class MianbaoCannonTurretPodCompat {
         entity.setPos(muzzle.x, muzzle.y, muzzle.z);
         entity.setSilent(true);
         entity.getPersistentData().putBoolean(PROJECTILE_TAG, true);
+        AircraftCarrierCollision.capture(entity, root, ref);
         MianbaoAutocannonProjectileLifetimeHandler.arm(entity, root);
         if (entity instanceof AbstractArrow arrow) {
             arrow.setBaseDamage(5.0);

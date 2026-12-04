@@ -1,6 +1,6 @@
 package com.hooya.stabilizedturret.mixin;
 
-import com.hooya.stabilizedturret.content.controller.LandAttackMissileFlight;
+import com.hooya.stabilizedturret.config.MissileSettings;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.LevelAccessor;
 import org.spongepowered.asm.mixin.Mixin;
@@ -18,7 +18,6 @@ public abstract class MianbaoLandAttackExhaustMixin {
     @Inject(method = "execute", at = @At("HEAD"), cancellable = true)
     private static void createFireControl$poweredEffects(LevelAccessor level, double x, double y, double z,
             Entity missile, CallbackInfo ci) {
-        if (!LandAttackMissileFlight.emitting(missile)
-                || !com.hooya.stabilizedturret.config.MissileSettings.emitting(missile)) ci.cancel();
+        if (!MissileSettings.emitting(missile)) ci.cancel();
     }
 }

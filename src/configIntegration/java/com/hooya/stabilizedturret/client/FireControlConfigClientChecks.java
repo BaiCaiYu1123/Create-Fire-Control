@@ -1,6 +1,13 @@
 package com.hooya.stabilizedturret.client;
 
 import com.hooya.stabilizedturret.StabilizedTurret;
+import com.hooya.stabilizedturret.content.armor.ArmorGroupMenu;
+import com.hooya.stabilizedturret.content.controller.ManagedCannonDamage;
+import com.hooya.stabilizedturret.content.controller.MianbaoDeferredDetonation;
+import com.hooya.stabilizedturret.copypoly.Copypoly;
+import com.hooya.stabilizedturret.copypoly.PolyMenu;
+import com.hooya.stabilizedturret.copypoly.client.PolyScreen;
+import net.minecraft.core.BlockPos;
 import com.hooya.stabilizedturret.config.FireControlSettings;
 import net.createmod.catnip.config.ui.ConfigScreenList;
 import net.createmod.catnip.config.ui.ConfigHelper;
@@ -10,33 +17,47 @@ import net.createmod.catnip.config.ui.entries.ValueEntry;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.components.AbstractWidget;
+import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.PauseScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.Difficulty;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.LevelSettings;
 import net.minecraft.world.level.WorldDataConfiguration;
+import net.minecraft.world.level.LevelAccessor;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.levelgen.WorldOptions;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
+import net.minecraft.world.phys.Vec3;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
+import rbasamoyai.createbigcannons.index.CBCEntityTypes;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.UUID;
 
 /** Real client navigation, Chinese rendering, global-file save and return-path verification. */
 @EventBusSubscriber(modid = StabilizedTurret.MOD_ID, value = Dist.CLIENT)
 public final class FireControlConfigClientChecks {
     private static int age, settle, stage, titleStage, titleSettle;
     private static boolean launched, finished, originalRadar, originalShortcut, originalArmor;
+    private static boolean originalBlockDamage;
     private static Screen pause, root, serverRoot, gameplayRoot;
-    private static Screen titleParent, titleRoot;
+    private static Screen titleParent, titleRoot, armorLimits, weaponSettings;
+    private static int originalBoreLimit;
+    private static BlockPos armorRow;
+    private static BlockPos protectedImpact, protectedRocket;
+    private static int originalBlockLimit, originalVertexLimit;
 
     @SubscribeEvent
     public static void tick(ClientTickEvent.Post event) {
@@ -90,7 +111,7 @@ public final class FireControlConfigClientChecks {
                 }
                 case 3 -> {
                     snapshot("03-server-categories");
-                    click("导弹参数与雷达");
+                    clickGroup("导弹参数与雷达");
                     gameplayRoot = mc.screen;
                 }
                 case 4 -> {
@@ -123,23 +144,27 @@ public final class FireControlConfigClientChecks {
                 case 9 -> click("保存修改");
                 case 10 -> click("确认");
                 case 11 -> mc.setScreen(gameplayRoot);
-                case 12 -> clickGroup(Component.translatable("create_fire_control.config.missiles").getString());
+                case 12 -> {
+                    clickGroup(Component.translatable("create_fire_control.config.missiles").getString());
+                    mc.screen.children().stream().filter(EditBox.class::isInstance).map(EditBox.class::cast)
+                            .findFirst().orElseThrow().setValue("AIM-9X");
+                }
                 case 13 -> {
-                    snapshot("06-all-missile-models");
-                    var first = entries((SubMenuConfigScreen) mc.screen).children().stream()
-                            .filter(SubMenuEntry.class::isInstance).findFirst().orElseThrow();
-                    clickEntry(first);
+                    snapshot("06-aim-9x-model");
+                    clickGroup("AIM-9X 红外格斗弹");
                 }
                 case 14 -> {
-                    long fields = entries((SubMenuConfigScreen) mc.screen).children().stream().filter(ValueEntry.class::isInstance).count();
-                    require(fields == 3, "A missile must have individual lifetime, speed and powered duration fields");
-                    snapshot("07-missile-settings");
+                    var fields = entries((SubMenuConfigScreen) mc.screen).children().stream().filter(ValueEntry.class::isInstance)
+                            .map(row -> ((ValueEntry<?>) row).getLabelTooltip().getFirst().getString()).toList();
+                    require(fields.size() == 3 && fields.containsAll(java.util.List.of("寿命（秒）", "最大速度（方块/秒）", "动力段时长（秒）")),
+                            "AIM-9X must show its own lifetime, speed and powered duration fields: " + fields);
+                    snapshot("07-aim-9x-settings");
                     mc.setScreen(root);
                 }
                 case 15 -> click("客户端配置");
                 case 16 -> {
                     snapshot("08-client-categories");
-                    click("瞄准镜与光电吊舱");
+                    clickGroup("瞄准镜与光电吊舱");
                 }
                 case 17 -> {
                     snapshot("09-client-scope-settings");
@@ -176,7 +201,7 @@ public final class FireControlConfigClientChecks {
                     require(mc.screen == pause, "Closing the config root did not return to pause menu");
                     snapshot("12-returned-to-pause");
                     mc.setScreen(serverRoot);
-                    click("装甲与穿透");
+                    clickGroup("装甲与穿透");
                 }
                 case 24 -> {
                     require(mc.screen instanceof FireControlConfigScreen,"Armor button did not open translated server settings");
@@ -200,6 +225,176 @@ public final class FireControlConfigClientChecks {
                 case 30 -> mc.screen.onClose();
                 case 31 -> {
                     require(mc.screen==serverRoot&&FireControlSettings.equivalentArmorEnabled()==originalArmor,"Armor submenu did not restore its value and return to server categories");
+                    clickGroup("多面体装甲");
+                    armorLimits = mc.screen;
+                }
+                case 32 -> {
+                    require(mc.screen instanceof FireControlConfigScreen, "Polyhedral armor settings page did not open");
+                    var rows = entries((SubMenuConfigScreen)mc.screen).children();
+                    require(rows.size() == 3, "Expected three polyhedral armor settings");
+                    var blocks = (ValueEntry<Integer>) rows.getFirst();
+                    var vertices = (ValueEntry<Integer>) rows.get(1);
+                    var bores = (ValueEntry<Integer>) rows.getLast();
+                    require(blocks.getLabelTooltip().getFirst().getString().equals("多方块编辑最大方块数"),
+                            "Block limit label is missing");
+                    require(vertices.getLabelTooltip().getFirst().getString().equals("多方块编辑最大顶点数"),
+                            "Vertex limit label is missing");
+                    require(bores.getLabelTooltip().getFirst().getString().equals("每块多面体最多弹孔")
+                            && FireControlSettings.ARMOR_MAX_HOLES_PER_BLOCK.getDefault() == 36, "Bore limit row or default is wrong");
+                    snapshot("14-polyhedral-armor-limits");
+                    originalBlockLimit = FireControlSettings.armorMaxEditBlocks();
+                    originalVertexLimit = FireControlSettings.armorMaxEditVertices();
+                    originalBoreLimit = FireControlSettings.armorMaxHolesPerBlock();
+                    blocks.setValue(1024);
+                    vertices.setValue(16);
+                    bores.setValue(12);
+                }
+                case 33 -> click("保存修改");
+                case 34 -> click("确认");
+                case 35 -> {
+                    require(FireControlSettings.armorMaxEditBlocks() == 1024 && FireControlSettings.armorMaxEditVertices() == 16
+                                    && FireControlSettings.armorMaxHolesPerBlock() == 12,
+                            "Limits did not apply after saving the settings page");
+                    String text = Files.readString(FMLPaths.CONFIGDIR.get().resolve(FireControlSettings.SERVER_FILE));
+                    require(text.contains("maxEditBlocks = 1024") && text.contains("maxEditVertices = 16")
+                            && text.contains("maxHolesPerBlock = 12"),
+                            "Limits did not persist to the server TOML");
+                    mc.setScreen(null);
+                    var server = mc.getSingleplayerServer();
+                    server.submit(() -> {
+                        var level = server.overworld();
+                        var player = server.getPlayerList().getPlayers().getFirst();
+                        armorRow = player.blockPosition().offset(0,2,3);
+                        var state = Copypoly.POLY.get().defaultBlockState();
+                        for (int y = 0; y < 4; y++) for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
+                            level.setBlockAndUpdate(armorRow.offset(x,y,z), state);
+                        }
+                        level.setBlockAndUpdate(armorRow.offset(16,3,15), state);
+                        var damaged = (com.hooya.stabilizedturret.copypoly.PolyBlockEntity) level.getBlockEntity(armorRow.east());
+                        var armor = (com.hooya.stabilizedturret.content.armor.PolyArmorAccess) damaged;
+                        armor.fireControl$armorDamage().perforate(damaged.poly(), com.hooya.stabilizedturret.content.armor.ArmorHole.along(
+                                new net.minecraft.world.phys.Vec3(.5,.5,0), new net.minecraft.world.phys.Vec3(0,0,1)));
+                        armor.fireControl$armorChanged();
+                    }).join();
+                }
+                case 36 -> {
+                    var server = mc.getSingleplayerServer();
+                    server.submit(() -> {
+                        var player = server.getPlayerList().getPlayers().getFirst();
+                        Copypoly.POLY.get().openEditor(server.overworld(), armorRow, player);
+                    }).join();
+                }
+                case 37 -> {
+                    require(mc.screen instanceof PolyScreen, "Single block editor did not open: " + mc.screen);
+                    var editor = (PolyScreen)mc.screen;
+                    mc.gameMode.handleInventoryButtonClick(editor.getMenu().containerId, PolyMenu.MULTI_EDIT_BUTTON);
+                }
+                case 38 -> {
+                    require(mc.player.containerMenu instanceof ArmorGroupMenu, "Group editor did not open");
+                    var menu = (ArmorGroupMenu)mc.player.containerMenu;
+                    require(menu.members().size() == 1024
+                            && menu.members().stream().noneMatch(member -> member.pos().equals(armorRow.offset(16,3,15))),
+                            "Configured cap did not truncate the 1025-block group");
+                    var mesh = com.hooya.stabilizedturret.content.armor.ArmorMesh.of(menu.document.previewGeometry());
+                    var front = mesh.clip(new net.minecraft.world.phys.Vec3(1.5,.5,-1), new net.minecraft.world.phys.Vec3(1.5,.5,1));
+                    require(front != null && Math.abs(front.fraction() - .5) < 1e-8, "The bore leaked into the group draft");
+                    var server = mc.getSingleplayerServer();
+                    String rejected = server.submit(() -> {
+                        var player = server.getPlayerList().getPlayers().getFirst();
+                        var group = (ArmorGroupMenu)player.containerMenu;
+                        var shape = group.document;
+                        var draft = shape.toBuilder();
+                        for (int i = shape.vertices().size(); i <= Math.max(shape.vertices().size(), 16); i++) {
+                            draft.addNormalVertex(1, 1, 1);
+                        }
+                        return group.apply(player, draft.build().packed(), true);
+                    }).join();
+                    require(rejected.equals("vertex_limit"), "Server accepted a draft over the configured vertex limit: " + rejected);
+                    mc.screen.onClose();
+                    mc.setScreen(armorLimits);
+                    var rows = entries((SubMenuConfigScreen)mc.screen).children();
+                    ((ValueEntry<Integer>)rows.getFirst()).setValue(originalBlockLimit);
+                    ((ValueEntry<Integer>)rows.get(1)).setValue(originalVertexLimit);
+                    ((ValueEntry<Integer>)rows.getLast()).setValue(originalBoreLimit);
+                }
+                case 39 -> click("保存修改");
+                case 40 -> click("确认");
+                case 41 -> {
+                    require(FireControlSettings.armorMaxEditBlocks() == originalBlockLimit
+                            && FireControlSettings.armorMaxEditVertices() == originalVertexLimit
+                            && FireControlSettings.armorMaxHolesPerBlock() == originalBoreLimit, "Original limits did not restore");
+                    mc.setScreen(serverRoot);
+                }
+                case 42 -> {
+                    clickGroup("武器破坏方块");
+                    weaponSettings = mc.screen;
+                }
+                case 43 -> {
+                    originalBlockDamage = FireControlSettings.weaponBlockDamageEnabled();
+                    snapshot("15-weapon-block-damage");
+                    weaponBlockDamageRow(mc.screen).setValue(false);
+                    if (originalBlockDamage) {
+                        mc.screen.setFocused(entries((SubMenuConfigScreen) mc.screen));
+                        mc.screen.keyPressed(org.lwjgl.glfw.GLFW.GLFW_KEY_BACKSPACE, 0, 0);
+                        require(hasButton(mc.screen, "取消"), "Category backstep did not prompt for the pending change");
+                        click("取消");
+                    }
+                }
+                case 44 -> { if (originalBlockDamage) click("保存修改"); }
+                case 45 -> { if (originalBlockDamage) click("确认"); }
+                case 46 -> {
+                    verifyWeaponBlockDamage(mc, false);
+                    var server = mc.getSingleplayerServer();
+                    server.submit(() -> {
+                        var level = server.overworld();
+                        var player = server.getPlayerList().getPlayers().getFirst();
+                        protectedRocket = player.blockPosition().offset(-6, 25, 0);
+                        level.setBlockAndUpdate(protectedRocket, Blocks.WHITE_WOOL.defaultBlockState());
+                        MianbaoDeferredDetonation.detonateVirtualRocket(level, UUID.randomUUID(),
+                                Vec3.atCenterOf(protectedRocket), MianbaoDeferredDetonation.PROFILE_ROCKET);
+                        if (net.neoforged.fml.ModList.get().isLoaded("createbigcannons")) {
+                            protectedImpact = player.blockPosition().offset(6, 25, 0);
+                            fireCannonAt(level, protectedImpact);
+                        }
+                    }).join();
+                    mc.setScreen(null);
+                }
+                case 47 -> {
+                    verifyProtectedImpacts(mc, false);
+                    mc.setScreen(weaponSettings);
+                    weaponBlockDamageRow(mc.screen).setValue(true);
+                }
+                case 48 -> click("保存修改");
+                case 49 -> click("确认");
+                case 50 -> {
+                    verifyWeaponBlockDamage(mc, true);
+                    var server = mc.getSingleplayerServer();
+                    server.submit(() -> {
+                        if (protectedImpact != null) fireCannonAt(server.overworld(), protectedImpact);
+                        if (net.neoforged.fml.ModList.get().isLoaded("mianbaos_modernwarfare")) {
+                            for (boolean enabled : new boolean[]{false, true}) {
+                                server.getCommands().performPrefixedCommand(server.createCommandSourceStack(),
+                                        "mianbao ExplosionBlockChange " + enabled);
+                                require(FireControlSettings.weaponBlockDamageEnabled() == enabled,
+                                        "Native Mianbao command did not update the Fire Control config");
+                            }
+                        }
+                    }).join();
+                    mc.setScreen(null);
+                }
+                case 51 -> {
+                    verifyProtectedImpacts(mc, true);
+                    if (originalBlockDamage) {
+                        finish(null);
+                    } else {
+                        mc.setScreen(weaponSettings);
+                        weaponBlockDamageRow(mc.screen).setValue(false);
+                    }
+                }
+                case 52 -> click("保存修改");
+                case 53 -> click("确认");
+                case 54 -> {
+                    require(!FireControlSettings.weaponBlockDamageEnabled(), "Original block damage setting did not restore");
                     finish(null);
                 }
                 default -> throw new AssertionError("Unexpected stage");
@@ -234,7 +429,7 @@ public final class FireControlConfigClientChecks {
                 snapshot("00a-title-config-root");
                 click("服务端配置");
             }
-            case 3 -> click("导弹参数与雷达");
+            case 3 -> clickGroup("导弹参数与雷达");
             case 4 -> clickGroup("雷达");
             case 5 -> {
                 require(FireControlSettings.serverValuesSynced() && FireControlSettings.canEditServer(),
@@ -289,6 +484,79 @@ public final class FireControlConfigClientChecks {
         require(widget.mouseClicked(widget.getX() + 2, widget.getY() + 2, 0), "Submenu click did not open");
     }
 
+    @SuppressWarnings("unchecked")
+    private static ValueEntry<Boolean> weaponBlockDamageRow(Screen screen) throws Exception {
+        var rows = entries((SubMenuConfigScreen) screen).children();
+        require(rows.size() == 1 && rows.getFirst() instanceof ValueEntry<?> entry
+                && entry.getLabelTooltip().getFirst().getString().equals("武器破坏方块"), "Weapon setting row is missing");
+        return (ValueEntry<Boolean>) rows.getFirst();
+    }
+
+    private static void fireCannonAt(ServerLevel level, BlockPos pos) {
+        level.setBlockAndUpdate(pos, Blocks.WHITE_WOOL.defaultBlockState());
+        var shot = CBCEntityTypes.SHOT.create(level);
+        shot.setPos(Vec3.atCenterOf(pos).subtract(3, 0, 0));
+        shot.setNoGravity(true);
+        shot.setProjectileMass(20.0F);
+        shot.setDeltaMovement(4.0, 0.0, 0.0);
+        require(ManagedCannonDamage.runLaunch(() -> level.addFreshEntity(shot)), "Could not spawn the managed CBC round");
+    }
+
+    private static void verifyProtectedImpacts(Minecraft mc, boolean enabled) {
+        var server = mc.getSingleplayerServer();
+        server.submit(() -> {
+            var level = server.overworld();
+            require(level.getBlockState(protectedRocket).is(Blocks.WHITE_WOOL),
+                    "A rocket fired with block damage off destroyed terrain");
+            if (protectedImpact != null) {
+                require(level.isEmptyBlock(protectedImpact) == enabled, "The managed CBC round ignored the setting");
+            }
+        }).join();
+    }
+
+    private static void verifyWeaponBlockDamage(Minecraft mc, boolean enabled) throws Exception {
+        require(FireControlSettings.weaponBlockDamageEnabled() == enabled, "Block damage setting did not apply");
+        require(Files.readString(FMLPaths.CONFIGDIR.get().resolve(FireControlSettings.SERVER_FILE))
+                .contains("blockDamage = " + enabled), "Block damage setting was not saved");
+        var server = mc.getSingleplayerServer();
+        server.submit(() -> {
+            var level = server.overworld();
+            var pos = server.getPlayerList().getPlayers().getFirst().blockPosition().above(25);
+            level.setBlockAndUpdate(pos, Blocks.WHITE_WOOL.defaultBlockState());
+            try {
+                var detonation = Class.forName("com.hooya.stabilizedturret.content.controller.MianbaoMissileDetonation")
+                        .getDeclaredMethod("explode", ServerLevel.class, Vec3.class, float.class);
+                detonation.setAccessible(true);
+                detonation.invoke(null, level, Vec3.atCenterOf(pos), 4.0F);
+                require(level.isEmptyBlock(pos) == enabled, "Fire Control explosion ignored the setting");
+                if (net.neoforged.fml.ModList.get().isLoaded("mianbaos_modernwarfare")) {
+                    var api = Class.forName("net.mcreator.myfirstmod.api.WeaponBlockDamageApi");
+                    var getter = api.getMethod("isEnabled", LevelAccessor.class);
+                    require((boolean) getter.invoke(null, level) == enabled, "Mianbao block damage setting did not sync");
+                    level.setBlockAndUpdate(pos, Blocks.WHITE_WOOL.defaultBlockState());
+                    api.getMethod("destroyBlock", LevelAccessor.class, BlockPos.class, boolean.class)
+                            .invoke(null, level, pos, false);
+                    require(level.isEmptyBlock(pos) == enabled, "Native Mianbao block damage ignored the setting");
+                    level.setBlockAndUpdate(pos, Blocks.WHITE_WOOL.defaultBlockState());
+                    var drill = EntityType.ARMOR_STAND.create(level);
+                    var drillStart = Vec3.atCenterOf(pos).subtract(1, 0, 0);
+                    drill.setPos(drillStart);
+                    drill.setDeltaMovement(2, 0, 0);
+                    drill.tickCount = 21;
+                    drill.getPersistentData().putDouble("深度", 1);
+                    var procedure = Class.forName("net.mcreator.myfirstmod.procedures.EarthpenetratorbombtrailProcedure");
+                    procedure.getMethod("execute", LevelAccessor.class, double.class, double.class, double.class, Entity.class)
+                            .invoke(null, level, drillStart.x, drillStart.y, drillStart.z, drill);
+                    require(level.isEmptyBlock(pos) == enabled, "The Mianbao drill ignored the setting");
+                }
+            } catch (ReflectiveOperationException error) {
+                throw new IllegalStateException(error);
+            } finally {
+                level.removeBlock(pos, false);
+            }
+        }).join();
+    }
+
     private static void snapshot(String name) throws Exception {
         var mc = Minecraft.getInstance();
         try (var image = Screenshot.takeScreenshot(mc.getMainRenderTarget())) {
@@ -307,7 +575,7 @@ public final class FireControlConfigClientChecks {
             Files.writeString(Path.of("config-ui-client-result.txt"), failure == null
                     ? "PASS: title and pause square icons, offline title configuration and return, Chinese navigation, "
                     + "individual missile fields, global config save/restore, Chinese prompts and Escape/back/save/discard/cancel, "
-                    + "equivalent armor default/off, translated server submenu, authoritative save/restore and return"
+                    + "equivalent armor, translated server pages, persisted armor limits, group truncation, server vertex rejection and weapon block damage"
                     : "FAIL: " + failure);
         } catch (Exception io) { io.printStackTrace(); }
         Minecraft.getInstance().stop();

@@ -1,6 +1,7 @@
 package com.hooya.stabilizedturret.registry;
 
 import com.hooya.stabilizedturret.StabilizedTurret;
+import com.hooya.stabilizedturret.content.magazine.FoldingMagazineItem;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
 import net.neoforged.neoforge.registries.DeferredItem;
@@ -67,6 +68,9 @@ public final class ModItems {
                     ModBlocks.DF_26_BALLISTIC_MISSILE,
                     new Item.Properties().stacksTo(16)
             );
+
+    public static final DeferredItem<FoldingMagazineItem> FOLDING_MAGAZINE = REGISTER.register(
+            "folding_magazine", () -> new FoldingMagazineItem(ModBlocks.FOLDING_MAGAZINE.get(), new Item.Properties()));
 
     private ModItems() {
     }

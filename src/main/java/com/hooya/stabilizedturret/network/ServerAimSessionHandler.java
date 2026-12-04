@@ -12,7 +12,6 @@ import com.hooya.stabilizedturret.compat.synaxis.SynaxisWeldCompat;
 import dev.ryanhcode.sable.Sable;
 import dev.ryanhcode.sable.api.sublevel.SubLevelContainer;
 import dev.ryanhcode.sable.sublevel.SubLevel;
-import dev.simulated_team.simulated.content.blocks.swivel_bearing.SwivelBearingBlockEntity;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.AABB;
@@ -49,12 +48,13 @@ public final class ServerAimSessionHandler {
                 player.getVehicle()
         );
         StabilizerControllerBlockEntity previousSeat = LAST_SEATED.get(player.getUUID());
-        if (previousSeat != null && previousSeat != seatedController)
+        if (previousSeat != null && previousSeat != seatedController) {
+            previousSeat.cancelAircraftHelmetSearch();
             com.hooya.stabilizedturret.content.controller.AntiRadiationTargeting.clear(previousSeat);
-        if (previousSeat != null && previousSeat != seatedController
-                && !previousSeat.canUseScope(player)) {
-            previousSeat.closeScope(player);
-            com.hooya.stabilizedturret.content.controller.InfraredTargeting.clear(previousSeat);
+            if (!previousSeat.canUseScope(player)) {
+                previousSeat.closeScope(player);
+                com.hooya.stabilizedturret.content.controller.InfraredTargeting.clear(previousSeat);
+            }
         }
         if (seatedController == null) {
             LAST_SEATED.remove(player.getUUID());
@@ -130,14 +130,9 @@ public final class ServerAimSessionHandler {
         UUID cannonSubLevelId = mount == null || controller.getLevel() == null
                 ? null
                 : CannonMountCompat.getMountedCannonSubLevelId(controller.getLevel(), mount);
-        UUID pitchSubLevelId = null;
         BindingRef pitch = controller.getBinding(BindingSlot.PITCH);
-        if (pitch != null
-                && controller.getLevel() != null
-                && pitch.resolve(controller.getLevel()) instanceof SwivelBearingBlockEntity bearing
-                && bearing.isAssembled()) {
-            pitchSubLevelId = bearing.getSubLevelID();
-        }
+        UUID pitchSubLevelId = pitch == null || controller.getLevel() == null
+                ? null : pitch.physicalBearingChildId(controller.getLevel());
         if (scope == null) {
             scope = player.getEyePosition();
         }
@@ -313,6 +308,7 @@ public final class ServerAimSessionHandler {
         StabilizerControllerBlockEntity seated = LAST_SEATED.remove(player.getUUID());
         CAMERA_IGNORE_CACHE.remove(player.getUUID());
         if (seated != null) {
+            seated.cancelAircraftHelmetSearch();
             seated.closeScope(player);
             com.hooya.stabilizedturret.content.controller.AntiRadiationTargeting.clear(seated);
         }
@@ -327,7 +323,10 @@ public final class ServerAimSessionHandler {
         if (!(event.getEntity() instanceof ServerPlayer player)) return;
         AUXILIARY_SYNC.forget(player.getUUID());
         var seated = LAST_SEATED.remove(player.getUUID());
-        if (seated != null) com.hooya.stabilizedturret.content.controller.AntiRadiationTargeting.clear(seated);
+        if (seated != null) {
+            seated.cancelAircraftHelmetSearch();
+            com.hooya.stabilizedturret.content.controller.AntiRadiationTargeting.clear(seated);
+        }
         CAMERA_IGNORE_CACHE.remove(player.getUUID());
         ACTIVE.remove(player.getUUID());
         AIM_GROUP_ACTIVE.remove(player.getUUID());

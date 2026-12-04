@@ -1,6 +1,6 @@
 package com.hooya.stabilizedturret.content.armor;
 
-import com.caca.copypoly.geometry.Polyhedron;
+import com.hooya.stabilizedturret.copypoly.geometry.Polyhedron;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.Test;
@@ -21,7 +21,7 @@ class EditableArmorMeshTest {
             System.out.printf(Locale.ROOT,"ARMOR_PROFILE warm median %s csg=%.3f contacts=%.3f shape=%.3f editor=%.3f ms boxes=%d vertices=16%n",direction,median[0],median[1],median[2],median[3],count);}
     }
     @Test void originalCustomControlsAndPlayerConnectionsSurviveTheShot(){
-        var builder=com.caca.copypoly.api.PolyShape.fromGeometry(Polyhedron.CUBE).toBuilder();int custom=builder.addVertex(com.caca.copypoly.api.VertexType.CUSTOM,new Polyhedron.Point(0,8,0));builder.connect(custom,0);builder.connect(custom,2);var doc=builder.build();
+        var builder=com.hooya.stabilizedturret.copypoly.api.PolyShape.fromGeometry(Polyhedron.CUBE).toBuilder();int custom=builder.addVertex(com.hooya.stabilizedturret.copypoly.api.VertexType.CUSTOM,new Polyhedron.Point(0,8,0));builder.connect(custom,0);builder.connect(custom,2);var doc=builder.build();
         var damage=new ArmorDamage();damage.add(ArmorHole.along(new Vec3(.5,.5,0),new Vec3(0,0,1)));var edit=damage.editable(doc.compile().geometry(),doc);
         assertEquals(doc.vertices().size()+8,edit.vertices().size());assertEquals(new Vec3(0,.5,0),edit.vertices().get(8));assertEquals(1,edit.kinds().get(8));assertEquals(2,edit.guides().size());edit.validate();
     }

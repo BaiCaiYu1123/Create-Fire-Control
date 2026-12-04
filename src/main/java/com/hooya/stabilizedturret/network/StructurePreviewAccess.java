@@ -18,16 +18,19 @@ final class StructurePreviewAccess {
     record Device(BindingSlot slot, BindingRef ref) {}
 
     static BlockEntity host(ServerPlayer player, BlockPos pos, UUID body, boolean display) {
-        if (body == null) return null;
-        var sub = SubLevelContainer.getContainer(player.level()).getSubLevel(body);
-        if (sub == null || sub.isRemoved() || !sub.getPlot().contains(pos.getCenter())
-                || !sub.getLevel().hasChunkAt(pos)) return null;
-        BlockEntity host = sub.getLevel().getBlockEntity(pos);
+        var level = player.level();
+        if (body != null) {
+            var sub = SubLevelContainer.getContainer(level).getSubLevel(body);
+            if (sub == null || sub.isRemoved() || !sub.getPlot().contains(pos.getCenter())) return null;
+            level = sub.getLevel();
+        }
+        if (!level.hasChunkAt(pos)) return null;
+        BlockEntity host = level.getBlockEntity(pos);
         if (!(display ? host instanceof ConnectedDisplayBlockEntity
                 : host instanceof StabilizerControllerBlockEntity)
                 || !C2SWriteAuthorization.canEditNearby(player, host)) return null;
         var actual = Sable.HELPER.getContaining(host);
-        return actual != null && body.equals(actual.getUniqueId()) ? host : null;
+        return Objects.equals(body, actual == null ? null : actual.getUniqueId()) ? host : null;
     }
 
     static List<Device> devices(BlockEntity host) {

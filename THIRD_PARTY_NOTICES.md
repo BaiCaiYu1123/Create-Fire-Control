@@ -13,20 +13,21 @@ below does not override any additional third-party copyright or license notice.
 - Source supplied for this integration: a user-provided CopyPoly 1.9.1 source
   snapshot. No upstream repository URL or Git revision was supplied with it.
 - Separate source tree: [third_party/copypoly](third_party/copypoly); package:
-  `com.caca.copypoly`.
-- JAR contents covered by MIT: `com/caca/copypoly/**`, `assets/copypoly/**`,
-  `data/copypoly/**`, `copypoly.mixins.json`,
+  `com.hooya.stabilizedturret.copypoly`.
+- JAR contents covered by MIT: `com/hooya/stabilizedturret/copypoly/**`, the armor editor translations
+  under `assets/create_fire_control_armor/**`, `create_fire_control.copypoly.mixins.json`,
   `data/create/tags/block/copycat_deny.json`, and the CopyPoly entry in
   `data/minecraft/tags/block/mineable/pickaxe.json`.
 - The MIT adapter also supplies
   `assets/create_fire_control/blockstates/camouflaged_polyhedral_armor.json`,
-  `assets/create_fire_control/models/item/camouflaged_polyhedral_armor.json` and
-  `data/create_fire_control/loot_table/blocks/camouflaged_polyhedral_armor.json`.
+  the armor block and item models, `assets/create_fire_control/shaders/core/armor_overlay.*`,
+  the `camouflaged_polyhedral_armor` crafting recipe, recipe advancement, and block loot table
+  under `data/create_fire_control`.
 - The block, item and block entity use
-  `create_fire_control:camouflaged_polyhedral_armor`; registry aliases retain
-  old `copypoly:copycat_polyhedron` saved data. Packets and the original menu
-  retain their `copypoly` identity. The same JAR supplies both mod IDs;
-  installing a second standalone CopyPoly JAR would duplicate the mod ID.
+  `create_fire_control:camouflaged_polyhedral_armor`. The menu and packets use
+  the Fire Control namespace. Registry aliases read old `copypoly:copycat_polyhedron`
+  saved data when standalone CopyPoly is absent. When both are installed, the
+  standalone mod supplies `copypoly:copycat_polyhedron`.
 - JAR license and attribution: `META-INF/licenses/copypoly-MIT.txt` and
   `META-INF/notices/copypoly.txt`.
 - Original files and hashes: `third_party/copypoly/UPSTREAM_FILES.json`.
@@ -45,7 +46,7 @@ below does not override any additional third-party copyright or license notice.
   meshes. That file and the corresponding
   `com/hooya/stabilizedturret/client/armor/PolyArmorModel*.class` JAR entries
   are also MIT, with the original author and adaptation copyright retained.
-  `fire_control_adapter/java/com/caca/copypoly/client/ArmorEditorView.java` is
+  `fire_control_adapter/java/com/hooya/stabilizedturret/copypoly/client/ArmorEditorView.java` is
   an explicitly MIT facade for the original camera, Sable projection and
   overlay. The original Fire Control armor geometry, ballistics, persistence
   and compatibility implementation, including the perforated-mesh editor, menu

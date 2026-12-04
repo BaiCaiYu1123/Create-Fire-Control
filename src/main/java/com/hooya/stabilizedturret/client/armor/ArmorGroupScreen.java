@@ -1,9 +1,9 @@
 package com.hooya.stabilizedturret.client.armor;
 
-import com.caca.copypoly.PolyBlockEntity;
-import com.caca.copypoly.api.PolyShape;
-import com.caca.copypoly.client.PolyScreen;
-import com.caca.copypoly.geometry.Polyhedron;
+import com.hooya.stabilizedturret.copypoly.PolyBlockEntity;
+import com.hooya.stabilizedturret.copypoly.api.PolyShape;
+import com.hooya.stabilizedturret.copypoly.client.PolyScreen;
+import com.hooya.stabilizedturret.copypoly.geometry.Polyhedron;
 import com.hooya.stabilizedturret.content.armor.ArmorGroupMenu;
 import com.hooya.stabilizedturret.content.armor.ArmorMesh;
 import com.hooya.stabilizedturret.content.armor.PolyArmorAccess;
@@ -28,6 +28,7 @@ public final class ArmorGroupScreen extends PolyScreen {
     private final ArmorGroupPreview materials;
     private final Set<PolyBlockEntity> hidden = new LinkedHashSet<>();
     private final Set<BlockPos> synchronizedMembers = new LinkedHashSet<>();
+    private boolean loadedBlueprint;
 
     public ArmorGroupScreen(ArmorGroupMenu menu, Inventory inventory, Component title) {
         super(menu,inventory,title);
@@ -35,16 +36,27 @@ public final class ArmorGroupScreen extends PolyScreen {
         this.materials = new ArmorGroupPreview(menu);
     }
 
-    @Override protected BlockPos editOrigin() { return menu.origin(); }
-    @Override protected int editingBlockCount() { return menu.members().size(); }
-    @Override protected boolean canRepairGroup() { return menu.hasHoles(); }
-    @Override protected void requestGroupRepair() {
-        minecraft.gameMode.handleInventoryButtonClick(menu.containerId,ArmorGroupMenu.CLEAR_HOLES_BUTTON);
+    @Override protected void init() {
+        super.init();
+        if (!loadedBlueprint && menu.importedDraft() != null) {
+            loadedBlueprint = true;
+            importBlueprint(menu.importedDraft());
+        }
     }
 
+    @Override protected BlockPos editOrigin() { return menu.origin(); }
+    @Override protected int initialVertexCount() {
+        return menu.importedDraft() == null ? super.initialVertexCount() : menu.importedDraft().vertices().size();
+    }
+
+    @Override protected int editingBlockCount() { return menu.members().size(); }
     @Override protected boolean targetChanged() {
         if (minecraft.level == null) return true;
         for (var member : menu.members()) {
+            if (member.vacant()) {
+                if (!minecraft.level.isEmptyBlock(member.pos())) return true;
+                continue;
+            }
             if (!(minecraft.level.getBlockEntity(member.pos()) instanceof PolyBlockEntity be)) return true;
             int revisionDelta = be.revision() - member.revision();
             if (revisionDelta == 0) synchronizedMembers.add(member.pos());
@@ -81,5 +93,8 @@ public final class ArmorGroupScreen extends PolyScreen {
 
     @Override protected void submit(PolyShape shape) {
         PacketDistributor.sendToServer(new ApplyArmorGroupPayload(menu.containerId,shape.packed()));
+    }
+    @Override protected void submit(PolyShape shape,boolean confirmed) {
+        PacketDistributor.sendToServer(new ApplyArmorGroupPayload(menu.containerId,shape.packed(),confirmed));
     }
 }

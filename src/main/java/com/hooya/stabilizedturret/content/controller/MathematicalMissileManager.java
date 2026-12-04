@@ -8,6 +8,7 @@ import com.hooya.stabilizedturret.mixin.MathematicalMissileEntityAccess;
 import com.hooya.stabilizedturret.mixin.MathematicalMissileImpactAccess;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.projectile.ProjectileUtil;
 import net.minecraft.world.phys.AABB;
@@ -32,11 +33,15 @@ public final class MathematicalMissileManager {
     private static final class Shot {
         final Entity adapter;
         final ServerLevel root;
+        final Set<UUID> carrierBodies;
         final ArrayDeque<GuidedMissileFlight.Step> pending = new ArrayDeque<>();
         Vec3 previous;
         long advanced = Long.MIN_VALUE;
         Shot(Entity adapter, ServerLevel root, Vec3 position) {
-            this.adapter = adapter; this.root = root; previous = position;
+            this.adapter = adapter;
+            this.root = root;
+            this.carrierBodies = AircraftCarrierCollision.bodies(adapter);
+            previous = position;
         }
     }
 
@@ -78,6 +83,8 @@ public final class MathematicalMissileManager {
             missile.setPos(position.x, position.y, position.z);
             missile.setDeltaMovement(velocity);
             ((MathematicalMissileEntityAccess) missile).createFireControl$setAdapterLevel(root);
+            Vec3 heading = MianbaoAircraftGuidanceHandler.flightHeading(missile);
+            if (heading != null) rotate(missile, heading, true);
             ACTIVE.put(missile.getUUID(), new Shot(missile, root, position));
         }
         event.setCanceled(true);
@@ -109,13 +116,9 @@ public final class MathematicalMissileManager {
                 || !antiRadiation && step.to().y < shot.root.getMinBuildHeight() - 64
                 || !shot.root.getWorldBorder().isWithinBounds(step.to())) missile.discard();
         advanceNativeEngine(missile);
-        // Native collision rotation is interpolated by .2 each tick (AbstractArrow).
-        double horizontal = Math.hypot(velocity.x, velocity.z);
-        float yaw = (float) (net.minecraft.util.Mth.atan2(velocity.x, velocity.z) * 180.0F / (float) Math.PI);
-        float pitch = (float) (net.minecraft.util.Mth.atan2(velocity.y, horizontal) * 180.0F / (float) Math.PI);
-        if (missile.yRotO == 0 && missile.xRotO == 0) { missile.yRotO = yaw; missile.xRotO = pitch; }
-        missile.setYRot(lerpRotation(missile.yRotO, yaw));
-        missile.setXRot(lerpRotation(missile.xRotO, pitch));
+        Vec3 heading = MianbaoAircraftGuidanceHandler.flightHeading(missile);
+        if (heading != null) rotate(missile, heading, false);
+        else rotate(missile, velocity, missile.yRotO == 0 && missile.xRotO == 0);
         int safety = missile.getPersistentData().contains("CreateFireControlSafetyTicks")
                 ? missile.getPersistentData().getInt("CreateFireControlSafetyTicks") : 10;
         boolean grace = missile.getPersistentData().getBoolean("CreateFireControlCountermeasureDecoyed")
@@ -183,7 +186,7 @@ public final class MathematicalMissileManager {
             var terrainHit = terrain.sweep(step.from(), step.to());
             if (!terrainHit.ready()) break;
             shot.pending.removeFirst();
-            var structure = SableMissileFuze.firstBlockContact(shot.root, step.from(), step.to());
+            var structure = SableMissileFuze.firstBlockContact(shot.root, step.from(), step.to(), shot.carrierBodies);
             var access = (MathematicalMissileImpactAccess) shot.adapter;
             var target = ProjectileUtil.getEntityHitResult(shot.root, shot.adapter, step.from(), step.to(),
                     shot.adapter.getBoundingBox().move(step.from().subtract(shot.adapter.position()))
@@ -193,9 +196,11 @@ public final class MathematicalMissileManager {
                     target == null ? null : target.getLocation());
             if (hit != null) {
                 Entity missile = shot.adapter;
+                var face = net.minecraft.core.Direction.getNearest(-step.incoming().x, -step.incoming().y, -step.incoming().z);
                 net.minecraft.world.phys.HitResult result = target != null && hit == target.getLocation() ? target
+                        : structure != null && hit == structure.position() ? new SableMissileFuze.StructureHit(structure, face)
                         : new net.minecraft.world.phys.BlockHitResult(hit,
-                        net.minecraft.core.Direction.getNearest(-step.incoming().x, -step.incoming().y, -step.incoming().z),
+                        face,
                         net.minecraft.core.BlockPos.containing(hit), false);
                 Vec3 after = missile.position(), afterVelocity = missile.getDeltaMovement();
                 // Arrow impacts run before its movement. Some native warheads use
@@ -222,10 +227,22 @@ public final class MathematicalMissileManager {
         return best;
     }
 
+    private static void rotate(Entity missile, Vec3 direction, boolean initialize) {
+        double horizontal = Math.hypot(direction.x, direction.z);
+        float yaw = (float) (Mth.atan2(direction.x, direction.z) * 180.0F / (float) Math.PI);
+        float pitch = (float) (Mth.atan2(direction.y, horizontal) * 180.0F / (float) Math.PI);
+        if (initialize) {
+            missile.yRotO = yaw;
+            missile.xRotO = pitch;
+        }
+        missile.setYRot(lerpRotation(missile.yRotO, yaw));
+        missile.setXRot(lerpRotation(missile.xRotO, pitch));
+    }
+
     private static float lerpRotation(float previous, float current) {
         while (current - previous < -180) previous -= 360;
         while (current - previous >= 180) previous += 360;
-        return net.minecraft.util.Mth.lerp(.2F, previous, current);
+        return Mth.lerp(.2F, previous, current);
     }
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
@@ -257,7 +274,7 @@ public final class MathematicalMissileManager {
                                     AirToAirMissileFlight.managed(missile) ? AirToAirMissileFlight.poweredAge(missile)
                                             : missile.getPersistentData().getDouble("fadongji1"),
                                     missile.getPersistentData().getDouble("fadongji"),
-                                    missile.getPersistentData().getDouble("time"));
+                                    missile.getPersistentData().getDouble("time"), MianbaoRackScale.get(missile));
                         }).toList();
                 // Bounded packet size without dropping shots from a large launch wave.
                 for (int offset = 0; offset < states.size(); offset += MathematicalMissilePayload.MAX_STATES) {

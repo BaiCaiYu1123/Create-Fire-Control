@@ -1,6 +1,6 @@
 package com.hooya.stabilizedturret.mixin;
 
-import com.caca.copypoly.Copypoly;
+import com.hooya.stabilizedturret.copypoly.Copypoly;
 import com.hooya.stabilizedturret.registry.ModArmorUpgrades;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;

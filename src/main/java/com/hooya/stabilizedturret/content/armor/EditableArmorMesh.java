@@ -28,11 +28,19 @@ public record EditableArmorMesh(List<Vec3> vertices,List<Triangle> triangles,Lis
     }
     public static EditableArmorMesh from(ArmorMesh mesh){return ArmorMeshSimplifier.compact(triangulated(mesh),null);}
     public static EditableArmorMesh from(ArmorMesh mesh,EditableArmorMesh reference){return ArmorMeshSimplifier.compact(triangulated(mesh),reference);}
-    public static EditableArmorMesh reference(com.caca.copypoly.api.PolyShape document){
+    public static EditableArmorMesh reference(com.hooya.stabilizedturret.copypoly.api.PolyShape document){
         var points=new ArrayList<Vec3>();var kinds=new ArrayList<Integer>();var ids=new HashMap<Integer,Integer>();
-        for(var v:document.vertices()){ids.put(v.id(),points.size());points.add(new Vec3(v.position().x()/16,v.position().y()/16,v.position().z()/16));kinds.add(v.type()==com.caca.copypoly.api.VertexType.CUSTOM?1:0);}
+        for(var v:document.vertices()){ids.put(v.id(),points.size());points.add(new Vec3(v.position().x()/16,v.position().y()/16,v.position().z()/16));kinds.add(v.type()==com.hooya.stabilizedturret.copypoly.api.VertexType.CUSTOM?1:0);}
         var guides=document.connections().stream().map(e->new Edge(ids.get(e.source()),ids.get(e.target()))).distinct().toList();
         return new EditableArmorMesh(points,List.of(),kinds,guides);
+    }
+    /** Preserve the blueprint controls and face indices, including unfinished faces. */
+    public static EditableArmorMesh fromDocument(com.hooya.stabilizedturret.copypoly.api.PolyShape document) {
+        var reference = reference(document);
+        var geometry = document.previewGeometry();
+        if (!geometry.freeform()) return from(ArmorMesh.of(geometry), reference);
+        var triangles = geometry.triangles().stream().map(t -> new Triangle(t.a(), t.b(), t.c())).toList();
+        return new EditableArmorMesh(reference.vertices(), triangles, reference.kinds(), reference.guides());
     }
     static EditableArmorMesh triangulated(ArmorMesh mesh){
         var points=new ArrayList<Vec3>();var indices=new LinkedHashMap<Key,Integer>();
@@ -124,6 +132,20 @@ public record EditableArmorMesh(List<Vec3> vertices,List<Triangle> triangles,Lis
         for(var e:List.of(new Edge(t.a,t.b),new Edge(t.b,t.c),new Edge(t.c,t.a))){var previous=normals.putIfAbsent(e,n);if(previous!=null&&previous.dot(n)<1-1e-8)edges.add(e);}}
         var counts=new HashMap<Edge,Integer>();for(var t:triangles)for(var e:List.of(new Edge(t.a,t.b),new Edge(t.b,t.c),new Edge(t.c,t.a)))counts.merge(e,1,Integer::sum);
         counts.forEach((e,n)->{if(n!=2)edges.add(e);});edges.addAll(guides);return List.copyOf(edges);}
+    public EditableArmorMesh repairForApply(){
+        try{validate();return this;}
+        catch(IllegalArgumentException unfinished){
+            try{
+                // Doubles in damaged meshes may retain more precision than the block editor's lattice.
+                // Skip repair rather than moving a point to fit that lattice.
+                var points=vertices.stream().map(p->new com.hooya.stabilizedturret.copypoly.geometry.Polyhedron.Point(p.x*16,p.y*16,p.z*16)).toList();
+                var source=triangles.stream().map(t->new com.hooya.stabilizedturret.copypoly.geometry.Polyhedron.Triangle(t.a,t.b,t.c)).toList();
+                var faces=com.hooya.stabilizedturret.copypoly.geometry.MeshRepair.repair(points,source);
+                var repaired=new EditableArmorMesh(vertices,faces.stream().map(t->new Triangle(t.a(),t.b(),t.c())).toList(),kinds,guides);
+                repaired.validate();return repaired;
+            }catch(IllegalArgumentException ambiguous){return this;}
+        }
+    }
     public EditableArmorMesh simplifyVertices() { return ArmorMeshSimplifier.simplify(this); }
     public EditableArmorMesh withTriangles(List<Triangle> value){return new EditableArmorMesh(vertices,value,kinds,guides);}
     /** Adds a player-drawn cut by flipping only invisible diagonals on the same planar patch. */
@@ -200,6 +222,12 @@ public record EditableArmorMesh(List<Vec3> vertices,List<Triangle> triangles,Lis
             if(a.max[1]<b.min[1]-1e-9||b.max[1]<a.min[1]-1e-9||a.max[2]<b.min[2]-1e-9||b.max[2]<a.min[2]-1e-9)continue;
             if(intersects(a.points,b.points))throw new IllegalArgumentException("intersection");
         }}
+    }
+    public com.hooya.stabilizedturret.copypoly.geometry.MeshOpenings.Issues faceIssues(){
+        var points=vertices.stream().map(p->new com.hooya.stabilizedturret.copypoly.geometry.Polyhedron.Point(
+            Math.round(p.x*16000)/1000.0,Math.round(p.y*16000)/1000.0,Math.round(p.z*16000)/1000.0)).toList();
+        var faces=triangles.stream().map(t->new com.hooya.stabilizedturret.copypoly.geometry.Polyhedron.Triangle(t.a,t.b,t.c)).toList();
+        return com.hooya.stabilizedturret.copypoly.geometry.MeshOpenings.inspect(points,faces);
     }
     private static final class Bounds {final Vec3[] points;final double[] min=new double[3],max=new double[3];Bounds(Vec3[] points){this.points=points;for(int a=0;a<3;a++){min[a]=Math.min(coord(points[0],a),Math.min(coord(points[1],a),coord(points[2],a)));max[a]=Math.max(coord(points[0],a),Math.max(coord(points[1],a),coord(points[2],a)));}}}
     private static boolean intersects(Vec3[] a,Vec3[] b){

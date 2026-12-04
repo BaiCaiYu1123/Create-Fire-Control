@@ -3,6 +3,7 @@ package com.hooya.stabilizedturret.network;
 import com.hooya.stabilizedturret.StabilizedTurret;
 import com.hooya.stabilizedturret.client.StructurePreviewScreen;
 import com.hooya.stabilizedturret.content.bearing.PreviewBearingSettings;
+import com.hooya.stabilizedturret.content.bearing.custom.CustomBearings;
 import com.hooya.stabilizedturret.content.controller.StabilizerControllerBlockEntity;
 import com.hooya.stabilizedturret.content.display.ConnectedDisplayBlockEntity;
 import com.hooya.stabilizedturret.content.iff.IffStructureTopology;
@@ -27,7 +28,9 @@ public record StructurePreviewStatePayload(BlockPos pos, UUID body, boolean disp
             StabilizedTurret.MOD_ID, "structure_preview_state"));
     public static final StreamCodec<RegistryFriendlyByteBuf, StructurePreviewStatePayload> STREAM_CODEC = StreamCodec.of(
             (b, p) -> {
-                b.writeBlockPos(p.pos); b.writeUUID(p.body); b.writeBoolean(p.display);
+                b.writeBlockPos(p.pos); b.writeBoolean(p.body != null);
+                if (p.body != null) b.writeUUID(p.body);
+                b.writeBoolean(p.display);
                 b.writeVarInt(p.bodies.size()); p.bodies.forEach(b::writeUUID);
                 b.writeVarInt(p.opaqueBodies.size()); p.opaqueBodies.forEach(b::writeUUID);
                 b.writeVarInt(p.devices.size());
@@ -38,7 +41,7 @@ public record StructurePreviewStatePayload(BlockPos pos, UUID body, boolean disp
                     if (d.settings != null) b.writeNbt(d.settings.save());
                 }
             }, b -> {
-                BlockPos pos = b.readBlockPos(); UUID body = b.readUUID(); boolean display = b.readBoolean();
+                BlockPos pos = b.readBlockPos(); UUID body = b.readBoolean() ? b.readUUID() : null; boolean display = b.readBoolean();
                 int count = bounded(b.readVarInt()); List<UUID> bodies = new ArrayList<>();
                 for (int i = 0; i < count; i++) bodies.add(b.readUUID());
                 count = bounded(b.readVarInt()); List<UUID> opaqueBodies = new ArrayList<>();
@@ -65,13 +68,19 @@ public record StructurePreviewStatePayload(BlockPos pos, UUID body, boolean disp
                     settings = new PreviewBearingSettings(s.depression(), s.elevation(), s.speed(), s.reversed(),
                             s.headHidden(), s.offset(), s.yawLimits());
                 } else settings = ((ConnectedDisplayBlockEntity)host).getPreviewBearingSettings(d.slot(), d.ref());
+                if (d.ref().isCustomBearing()) {
+                    var bearing = d.ref().resolveCustomBearing(host.getLevel());
+                    settings = bearing == null ? null : settings.withGeometry(
+                            bearing.settings().offset(), bearing.settings().pivotOffset(), bearing.revision());
+                }
             }
-            String name = d.ref().isValidIn(host.getLevel()) && host.getLevel().hasChunkAt(d.ref().pos())
+            String name = d.ref().isCustomBearing() ? CustomBearings.BLOCK.get().getDescriptionId()
+                    : d.ref().isValidIn(host.getLevel()) && host.getLevel().hasChunkAt(d.ref().pos())
                     ? host.getLevel().getBlockState(d.ref().pos()).getBlock().getDescriptionId()
                     : "screen.create_fire_control.preview.unloaded";
             result.add(new Device(d.slot().name(), d.ref().pos(), d.ref().subLevelId(), name, settings));
         }
-        Set<UUID> bodies = new LinkedHashSet<>(IffStructureTopology.expand(host.getLevel(), Set.of(body)));
+        Set<UUID> bodies = new LinkedHashSet<>(IffStructureTopology.expand(host.getLevel(), body == null ? Set.of() : Set.of(body)));
         result.stream().map(Device::body).filter(Objects::nonNull).forEach(bodies::add);
         Set<UUID> opaque = turretBodies(host);
         bodies.addAll(opaque);
@@ -90,12 +99,18 @@ public record StructurePreviewStatePayload(BlockPos pos, UUID body, boolean disp
                     children.computeIfAbsent(parent.getUniqueId(), ignored -> new HashSet<>()).add(bearing.getSubLevelID());
             }
         }
+        for (var bearing : CustomBearings.loaded(host.getLevel())) {
+            var child = bearing.physical();
+            if (bearing.parentId() != null && child != null) {
+                children.computeIfAbsent(bearing.parentId(), ignored -> new HashSet<>()).add(child.getUniqueId());
+            }
+        }
         Set<UUID> roots = new HashSet<>();
         for (var device : StructurePreviewAccess.devices(host)) {
             if (device.slot() != com.hooya.stabilizedturret.content.controller.BindingSlot.YAW
                     && device.slot() != com.hooya.stabilizedturret.content.controller.BindingSlot.PITCH) continue;
-            if (device.ref().resolve(host.getLevel()) instanceof dev.simulated_team.simulated.content.blocks.swivel_bearing.SwivelBearingBlockEntity bearing
-                    && bearing.isAssembled() && bearing.getSubLevelID() != null) roots.add(bearing.getSubLevelID());
+            UUID child = device.ref().physicalBearingChildId(host.getLevel());
+            if (child != null) roots.add(child);
         }
         return container.getLevel() instanceof net.minecraft.server.level.ServerLevel level
                 ? com.hooya.stabilizedturret.content.bearing.PreviewTurretBodies.select(level, roots, children) : Set.of();

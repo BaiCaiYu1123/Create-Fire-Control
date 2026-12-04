@@ -1,6 +1,7 @@
 package com.hooya.stabilizedturret.content.controller;
 
 import com.hooya.stabilizedturret.StabilizedTurret;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
@@ -24,6 +25,16 @@ public final class RwrManagedMissiles {
         if (missile != null && !missile.level().isClientSide) {
             MANAGED.put(missile, Set.copyOf(launcherStructure));
         }
+    }
+
+    static List<Entity> missiles(ServerLevel root) {
+        return MANAGED.keySet().stream()
+                .filter(missile -> missile.isAlive() && MianbaoMissileCompat.getRootServerLevel(missile) == root)
+                .toList();
+    }
+
+    public static Set<UUID> launcherStructure(Entity missile) {
+        return MANAGED.getOrDefault(missile, Set.of());
     }
 
     public static List<RwrThreat> collect(StabilizerControllerBlockEntity receiver,

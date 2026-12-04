@@ -1,5 +1,6 @@
 package com.hooya.stabilizedturret.mixin.client;
 
+import com.hooya.stabilizedturret.client.MianbaoMissileExhaust;
 import com.hooya.stabilizedturret.content.controller.MianbaoBallisticMissileCompat;
 import com.hooya.stabilizedturret.content.missile.client.BallisticMissileWingRenderer;
 import com.mojang.blaze3d.vertex.PoseStack;
@@ -65,6 +66,7 @@ public abstract class MianbaoBallisticMissileRendererMixin {
                 .getModel(createFireControl$df26Model);
         poseStack.pushPose();
         poseStack.mulPose(rotation);
+        MianbaoMissileExhaust.renderDf26Exhaust(createFireControl$currentMissile, poseStack, buffer, partialTick);
         poseStack.translate(-0.5D, -0.5D, -0.5D);
         blockRenderer.getModelRenderer().renderModel(
                 poseStack.last(), buffer.getBuffer(RenderType.cutout()), null,

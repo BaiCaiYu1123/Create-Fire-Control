@@ -19,7 +19,9 @@ import java.util.function.Supplier;
 /** Observes existing flights without adding entities, tickets, or a server camera. */
 @EventBusSubscriber(modid = StabilizedTurret.MOD_ID)
 public final class AirborneWeaponViewHandler {
-    public record Pose(ResourceLocation type, Vec3 position, Vec3 velocity) {}
+    public record Pose(ResourceLocation type, Vec3 position, Vec3 velocity, float scale) {
+        public Pose(ResourceLocation type, Vec3 position, Vec3 velocity) { this(type, position, velocity, 1F); }
+    }
     private record Shot(UUID id, Supplier<Pose> pose) {}
     private static final class State {
         final WeaponViewSelection<Shot> selection = new WeaponViewSelection<>();
@@ -52,7 +54,8 @@ public final class AirborneWeaponViewHandler {
     static void launched(StabilizerControllerBlockEntity controller, Entity missile) {
         launched(controller, missile.getUUID(), () -> missile.isRemoved() ? null : new Pose(
                 BuiltInRegistries.ENTITY_TYPE.getKey(missile.getType()),
-                MianbaoMissileCompat.getWorldPosition(missile), MianbaoMissileCompat.getWorldVelocity(missile)));
+                MianbaoMissileCompat.getWorldPosition(missile), MianbaoMissileCompat.getWorldVelocity(missile),
+                MianbaoRackScale.get(missile)));
     }
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
@@ -77,7 +80,7 @@ public final class AirborneWeaponViewHandler {
             if (shot != null && pose == null) state.selection.removed(shot);
             if (viewer != null && pose != null) {
                 PacketDistributor.sendToPlayer(viewer, new WeaponViewPayload(viewer.level().dimension().location(),
-                        shot.id, pose.type, pose.position, pose.velocity, viewer.level().getGameTime()));
+                        shot.id, pose.type, pose.position, pose.velocity, viewer.level().getGameTime(), pose.scale));
                 state.sentId = shot.id;
             } else if (state.sentId != null) leave(state);
             if (controller.isRemoved() || controller.getLevel() == null

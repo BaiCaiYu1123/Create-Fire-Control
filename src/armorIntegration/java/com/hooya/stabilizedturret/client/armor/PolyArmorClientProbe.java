@@ -1,7 +1,7 @@
 package com.hooya.stabilizedturret.client.armor;
 
-import com.caca.copypoly.*;
-import com.caca.copypoly.geometry.Polyhedron;
+import com.hooya.stabilizedturret.copypoly.*;
+import com.hooya.stabilizedturret.copypoly.geometry.Polyhedron;
 import com.hooya.stabilizedturret.StabilizedTurret;
 import com.hooya.stabilizedturret.content.armor.*;
 import com.hooya.stabilizedturret.registry.ModCbcContent;
@@ -29,7 +29,6 @@ public final class PolyArmorClientProbe {
     private static final BlockPos P=new BlockPos(0,101,0),Q=new BlockPos(2,101,0);
     private static int stage,ticks,total;
     private static double originalVolume;
-    private static Vec3 editedControl;
     private static EditableArmorMesh savedMesh;
     private static volatile net.minecraft.world.entity.Entity flight;
     private static volatile int flightStamp;
@@ -73,48 +72,55 @@ public final class PolyArmorClientProbe {
         if(stage==5&&ticks>25){verifyMesh(mc,P);shot(mc,"armor-hole-after-reshape.png");
             mc.getSingleplayerServer().execute(()->{var server=mc.getSingleplayerServer();Copypoly.POLY.get().openEditor(server.overworld(),P,server.getPlayerList().getPlayers().getFirst());});next();return;}
         if(stage==6&&ticks>25&&mc.screen instanceof ArmorMeshScreen screen&&screen.getMenu().snapshot()!=null){
-            verifyMesh(mc,P);shot(mc,"armor-hole-world-editor.png");var mesh=screen.getMenu().snapshot();originalVolume=mesh.mesh().volume();
-            check(mesh.vertices().size()==16,"One simple hole exposed extra tessellation controls: "+mesh.vertices().size());check(mesh.kinds().stream().filter(k->k==0).count()==8&&mesh.kinds().stream().filter(k->k==2).count()==8,"Shot lost original/generation vertex types");
-            check(net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(mc.level.getBlockState(P).getBlock()).equals(Copypoly.ARMOR_ID),"Client still uses the old block ID");
-            // Use the upper rim: the rear corner projects over the vertical rim in this camera view.
-            var edge=mesh.edges().stream().filter(e->{var a=mesh.vertices().get(e.a());var b=mesh.vertices().get(e.b());return java.lang.Math.abs(a.y-.5625)<1e-7&&java.lang.Math.abs(b.y-.5625)<1e-7&&a.z<1e-7&&b.z<1e-7;})
-                    .max(Comparator.comparingDouble(e->mesh.vertices().get(e.a()).distanceToSqr(mesh.vertices().get(e.b())))).orElseThrow();
-            var center=mesh.vertices().get(edge.a()).lerp(mesh.vertices().get(edge.b()),.5);var projected=screen.view.project(center);check(projected!=null,"Hole edge is not visible in the editor");
-            screen.keyPressed(org.lwjgl.glfw.GLFW.GLFW_KEY_2,0,0);screen.mouseClicked(projected.x,projected.y,0);screen.mouseReleased(projected.x,projected.y,0);
-            var x=screen.children().stream().filter(net.minecraft.client.gui.components.EditBox.class::isInstance).map(net.minecraft.client.gui.components.EditBox.class::cast).skip(1).findFirst().orElseThrow();
-            var yField=screen.children().stream().filter(net.minecraft.client.gui.components.EditBox.class::isInstance).map(net.minecraft.client.gui.components.EditBox.class::cast).skip(1).findFirst().orElseThrow();
-            check(java.lang.Math.abs(Double.parseDouble(yField.getValue())-center.y*16)<1e-6,"Generated edge click selected a neighboring point instead of both endpoints");
-            check(!x.getValue().isEmpty(),"Clicking a generated edge did not select its editable vertices");x.setValue(Double.toString(Double.parseDouble(x.getValue())+1));
-            check(!button(screen,"screen.create_fire_control.armor.clear_holes").active,"Clearing would discard pending edits");
-            double changed=previewVolume(mc);check(changed<originalVolume,"Coordinate field did not update the actual mesh preview");
-            click(screen,"screen.create_fire_control.armor.undo");check(java.lang.Math.abs(previewVolume(mc)-originalVolume)<1e-8,"Undo did not restore generated hole geometry");
-            click(screen,"screen.create_fire_control.armor.redo");check(java.lang.Math.abs(previewVolume(mc)-changed)<1e-8,"Redo did not restore the edited edge");
-            Vec3 shifted=center.add(0,1.0/16,0),handle=screen.view.project(shifted.add(0,.4,0)),movedHandle=screen.view.project(shifted.add(0,.4+1.0/16,0));
-            check(handle!=null&&movedHandle!=null,"Y handle not visible");screen.mouseClicked(handle.x,handle.y,0);screen.mouseDragged(movedHandle.x,movedHandle.y,0,movedHandle.x-handle.x,movedHandle.y-handle.y);
-            var dragPreview=previewMesh(mc);
-            screen.mouseDragged(movedHandle.x,movedHandle.y,0,0,0);
-            check(previewMesh(mc)==dragPreview,"Duplicate drag rebuilt the same armor preview");
-            screen.mouseReleased(movedHandle.x,movedHandle.y,0);
-            check(previewVolume(mc)<changed-1e-6,"Dragging the generated edge's Y arrow did not move its vertices");
-            click(screen,"screen.create_fire_control.armor.undo");check(java.lang.Math.abs(previewVolume(mc)-changed)<1e-8,"Undo did not restore a dragged hole edge");
-            click(screen,"screen.create_fire_control.armor.split");check(java.lang.Math.abs(previewVolume(mc)-changed)<1e-8,"Edge subdivision changed the solid");check(previewVertices(mc)==17,"Edge subdivision did not add one control");click(screen,"screen.create_fire_control.armor.undo");check(previewVertices(mc)==16,"Undo did not restore the compact control mesh");
-            editedControl=mesh.vertices().get(edge.a()).add(0,1.0/16,0);stage=60;ticks=0;return;
+            var mesh=screen.getMenu().snapshot();
+            originalVolume=mesh.mesh().volume();
+            check(mesh.vertices().size()==8 && mesh.kinds().stream().allMatch(kind -> kind==0),
+                    "The editor exposed generated bore vertices");
+            verifyMesh(mc,P,true);
+            check(screen.children().stream().filter(net.minecraft.client.gui.components.Button.class::isInstance)
+                            .map(net.minecraft.client.gui.components.Button.class::cast)
+                            .noneMatch(b -> b.getMessage().equals(net.minecraft.network.chat.Component.translatable("screen.create_fire_control.armor.clear_holes"))),
+                    "The repair button is still present");
+            shot(mc,"armor-hole-hidden-in-editor.png");
+            var edge=mesh.edges().stream().filter(e -> {
+                var a=mesh.vertices().get(e.a());var b=mesh.vertices().get(e.b());
+                return a.y==1 && b.y==1 && a.z==0 && b.z==0;
+            }).findFirst().orElseThrow();
+            var center=mesh.vertices().get(edge.a()).lerp(mesh.vertices().get(edge.b()),.5);
+            var projected=screen.view.project(center);
+            check(projected!=null,"Armor edge is outside the editor view");
+            screen.keyPressed(org.lwjgl.glfw.GLFW.GLFW_KEY_2,0,0);
+            screen.mouseClicked(projected.x,projected.y,0);
+            screen.mouseReleased(projected.x,projected.y,0);
+            var yField=screen.children().stream().filter(net.minecraft.client.gui.components.EditBox.class::isInstance)
+                    .map(net.minecraft.client.gui.components.EditBox.class::cast).skip(1).findFirst().orElseThrow();
+            check(Double.parseDouble(yField.getValue())==16,"Clicking the edge did not select its endpoints");
+            yField.setValue("15");
+            double changed=previewVolume(mc);
+            check(changed<originalVolume,"Coordinate field did not update the armor preview");
+            click(screen,"screen.create_fire_control.armor.undo");
+            check(java.lang.Math.abs(previewVolume(mc)-originalVolume)<1e-8,"Undo did not restore the armor shape");
+            click(screen,"screen.create_fire_control.armor.redo");
+            check(java.lang.Math.abs(previewVolume(mc)-changed)<1e-8,"Redo did not restore the edited edge");
+            click(screen,"screen.create_fire_control.armor.apply");
+            next();return;
         }
-        if(stage==60&&ticks>15&&mc.screen instanceof ArmorMeshScreen screen){screen.keyPressed(org.lwjgl.glfw.GLFW.GLFW_KEY_1,0,0);var point=screen.view.project(editedControl);check(point!=null,"Edited corner is not visible");screen.mouseClicked(point.x,point.y,0);screen.mouseReleased(point.x,point.y,0);stage=61;ticks=0;return;}
-        if(stage==61&&ticks>15&&mc.screen instanceof ArmorMeshScreen screen){shot(mc,"armor-hole-edited-preview.png");click(screen,"screen.create_fire_control.armor.apply");stage=7;ticks=0;return;}
         if(stage==7&&ticks>20&&mc.screen==null){
-            verifyMesh(mc,P);var damage=((PolyArmorAccess)mc.level.getBlockEntity(P)).fireControl$armorDamage();check(damage.holes().isEmpty(),"UI did not bake editable hole geometry");
-            check(damage.volume(((PolyBlockEntity)mc.level.getBlockEntity(P)).poly())<originalVolume-1e-5,"UI edit did not widen the real opening");
+            verifyMesh(mc,P);
+            var be=(PolyBlockEntity)mc.level.getBlockEntity(P);
+            var damage=((PolyArmorAccess)be).fireControl$armorDamage();
+            check(damage.holes().size()==1,"Applying an edit removed the saved bore");
+            check(damage.meshWithoutHoles(be.poly()).volume()<originalVolume-1e-5,"Applying did not change the armor shape");
             mc.getSingleplayerServer().execute(()->{var server=mc.getSingleplayerServer();Copypoly.POLY.get().openEditor(server.overworld(),P,server.getPlayerList().getPlayers().getFirst());});next();return;
         }
         if(stage==8&&ticks>20&&mc.screen instanceof ArmorMeshScreen screen&&screen.getMenu().snapshot()!=null){
-            check(screen.getMenu().snapshot().vertices().stream().anyMatch(p->java.lang.Math.abs(p.y-.625)<1e-7),"Reopened editor lost the saved hole-edge coordinate");
+            check(screen.getMenu().snapshot().vertices().stream().anyMatch(p->java.lang.Math.abs(p.y-.9375)<1e-7),"Reopened editor lost the saved outer-edge coordinate");
             savedMesh=screen.getMenu().snapshot();
             shot(mc,"armor-hole-reopened-after-edit.png");screen.onClose();
             mc.getSingleplayerServer().execute(()->{var level=mc.getSingleplayerServer().overworld();var shot=ModCbcContent.APFSDS_MEDIUM_CANNON_PROJECTILE.get().create(level);shot.setPos(.2,101.2,-2);shot.setDeltaMovement(0,0,20);shot.setNoGravity(true);shot.setProjectileMass(200);flightStamp=((PolyArmorAccess)level.getBlockEntity(P)).fireControl$armorDamage().stamp();flight=shot;level.addFreshEntity(shot);});next();return;
         }
-        if(stage==9&&ticks>30&&mc.level.getBlockEntity(P) instanceof PolyArmorAccess armor&&!armor.fireControl$armorDamage().holes().isEmpty()){
-            verifyMesh(mc,P);armor.fireControl$armorDamage().editable(((PolyBlockEntity)mc.level.getBlockEntity(P)).poly()).validate();
+        if(stage==9&&ticks>30&&mc.level.getBlockEntity(P) instanceof PolyArmorAccess armor&&armor.fireControl$armorDamage().holes().size()==2){
+            verifyMesh(mc,P);
             mc.getSingleplayerServer().execute(()->{
                 var server=mc.getSingleplayerServer();var level=server.overworld();
                 ((PolyArmorAccess)level.getBlockEntity(P)).fireControl$setArmorLevel(7);
@@ -122,17 +128,16 @@ public final class PolyArmorClientProbe {
             });stage=90;ticks=0;return;
         }
         if(stage==90&&ticks>20&&mc.screen instanceof ArmorMeshScreen screen&&screen.getMenu().snapshot()!=null){
-            var clear=button(screen,"screen.create_fire_control.armor.clear_holes");
-            check(clear.active,"Clear button did not enable on recorded holes");
-            shot(mc,"armor-clear-holes-button.png");
-            check(screen.mouseClicked(clear.getX()+clear.getWidth()/2.0,clear.getY()+clear.getHeight()/2.0,0),
-                    "Clear button could not be clicked");
+            check(screen.getMenu().snapshot().equals(savedMesh),"Additional damage changed the editable controls");
+            verifyMesh(mc,P,true);
+            screen.onClose();
+            nextAfterRepair(mc);
             stage=91;ticks=0;return;
         }
         if(stage==91&&ticks>20&&mc.screen==null&&mc.level.getBlockEntity(P) instanceof PolyBlockEntity be){
             var armor=(PolyArmorAccess)be;var damage=armor.fireControl$armorDamage();
-            check(damage.holes().isEmpty(),"Bullet holes remained after the server reply");
-            check(damage.editable(be.poly()).equals(savedMesh),"Clearing lost saved custom mesh controls, faces or connections");
+            check(damage.holes().isEmpty(),"Bullet holes remained after composite plate repair");
+            check(damage.editorSnapshot(be.poly(),be.document()).equals(savedMesh),"Repair changed saved armor geometry");
             check(armor.fireControl$armorLevel()==7&&be.getMaterial().is(Blocks.IRON_BLOCK),
                     "Clearing changed the copied material or armor level");
             var center=new Vec3(.2,.2,0);
@@ -144,25 +149,38 @@ public final class PolyArmorClientProbe {
         }
         if(stage==92){stage=10;ticks=0;return;}
         if(stage==10&&ticks>20&&mc.screen==null){mc.getSingleplayerServer().execute(()->{var server=mc.getSingleplayerServer();Copypoly.POLY.get().openEditor(server.overworld(),P.east(4),server.getPlayerList().getPlayers().getFirst());});next();return;}
-        if(stage==11&&ticks>20&&mc.screen instanceof com.caca.copypoly.client.PolyScreen screen){
-            shot(mc,"armor-brass-undamaged-world.png");click(screen,"screen.copypoly.table");next();return;
+        if(stage==11&&ticks>20&&mc.screen instanceof com.hooya.stabilizedturret.copypoly.client.PolyScreen screen){
+            shot(mc,"armor-brass-undamaged-world.png");click(screen,"screen.create_fire_control.polyhedron.table");next();return;
         }
-        if(stage==12&&ticks>20&&mc.screen instanceof com.caca.copypoly.client.PolyScreen screen){
-            shot(mc,"armor-brass-undamaged-table.png");click(screen,"screen.copypoly.apply");next();return;
+        if(stage==12&&ticks>20&&mc.screen instanceof com.hooya.stabilizedturret.copypoly.client.PolyScreen screen){
+            shot(mc,"armor-brass-undamaged-table.png");click(screen,"screen.create_fire_control.polyhedron.apply");next();return;
         }
         if(stage==13&&ticks>20&&mc.screen==null){
-            LogUtils.getLogger().info("ARMOR_CLIENT_PASS: actual APFSDS impacts, editable holes, real clear button and server sync preserving custom mesh, protection level, material and adjacent damage");stage=999;mc.stop();
+            LogUtils.getLogger().info("ARMOR_CLIENT_PASS: actual APFSDS impacts, hidden editor bores, applied shape retaining damage, composite plate repair preserving geometry and adjacent damage");stage=999;mc.stop();
         }
     }
-    private static void verifyMesh(Minecraft mc,BlockPos pos){
+    private static void nextAfterRepair(Minecraft mc) {
+        mc.getSingleplayerServer().execute(() -> {
+            var server=mc.getSingleplayerServer();
+            var player=server.getPlayerList().getPlayers().getFirst();
+            var hand=net.minecraft.world.InteractionHand.MAIN_HAND;
+            player.setItemInHand(hand,new net.minecraft.world.item.ItemStack(com.hooya.stabilizedturret.registry.ModItems.COMPOSITE_ARMOR_PLATE.get()));
+            ArmorRepair.repair(player,hand,P,net.minecraft.core.Direction.NORTH,List.of(),1);
+        });
+    }
+    private static void verifyMesh(Minecraft mc,BlockPos pos){verifyMesh(mc,pos,false);}
+    private static void verifyMesh(Minecraft mc,BlockPos pos,boolean editor){
         var be=(PolyBlockEntity)mc.level.getBlockEntity(pos);var data=be.getModelData();var damage=((PolyArmorAccess)be).fireControl$armorDamage();
         check(data.has(PolyArmorAccess.MESH),"Client BE lost damage model data");
         var model=mc.getBlockRenderer().getBlockModel(be.getBlockState());
         var quads=model.getQuads(be.getBlockState(),null,RandomSource.create(42),data,null);check(!quads.isEmpty(),"Damaged armor has no rendered material");
         var faces=new ArrayList<ArmorMesh.Face>();for(var quad:quads){int[] raw=quad.getVertices();int stride=raw.length/4;var points=new ArrayList<Vec3>();for(int i=0;i<3;i++)points.add(new Vec3(Float.intBitsToFloat(raw[i*stride]),Float.intBitsToFloat(raw[i*stride+1]),Float.intBitsToFloat(raw[i*stride+2])));if(points.get(1).subtract(points.getFirst()).cross(points.get(2).subtract(points.getFirst())).lengthSqr()>1e-16)faces.add(new ArmorMesh.Face(points));check(!quad.getSprite().contents().name().getPath().equals("missingno"),"Bore wall has missing texture");}
         var rendered=new ArmorMesh(faces);var bore=damage.holes().isEmpty()?ArmorHole.along(new Vec3(.5,.5,0),new Vec3(0,0,1)):damage.holes().getFirst();var direction=bore.direction();
-        check(rendered.clip(bore.center().subtract(direction.scale(2)),bore.center().add(direction.scale(2)))==null,"Rendered material filled the real bullet hole");
-        check(java.lang.Math.abs(rendered.volume()-damage.volume(be.poly()))<1e-5,"Rendered solid differs from server damage solid");
+        var from=bore.center().subtract(direction.scale(2));var to=bore.center().add(direction.scale(2));
+        check((rendered.clip(from,to)!=null)==editor,"Rendered material used the wrong bore visibility");
+        check(damage.mesh(be.poly()).clip(from,to)==null,"The preview changed real damage");
+        double expectedVolume=editor?damage.meshWithoutHoles(be.poly()).volume():damage.volume(be.poly());
+        check(java.lang.Math.abs(rendered.volume()-expectedVolume)<1e-5,"Rendered solid differs from the expected mesh");
         var baked=model.getModelData(mc.level,pos,be.getBlockState(),data);check(baked.has(PolyArmorAccess.MESH),"Chunk baking lost bullet holes");
     }
     private static void camera(Minecraft mc,Vec3 eye,Vec3 target){
@@ -173,7 +191,6 @@ public final class PolyArmorClientProbe {
     private static void shot(Minecraft mc,String name){Screenshot.grab(mc.gameDirectory,name,mc.getMainRenderTarget(),m->{});}
     private static ArmorMesh previewMesh(Minecraft mc){var be=(PolyBlockEntity)mc.level.getBlockEntity(P);return ((PolyArmorAccess)be).fireControl$armorDamage().renderMesh(be.poly());}
     private static double previewVolume(Minecraft mc){return previewMesh(mc).volume();}
-    private static long previewVertices(Minecraft mc){var be=(PolyBlockEntity)mc.level.getBlockEntity(P);return ((PolyArmorAccess)be).fireControl$armorDamage().renderMesh(be.poly()).faces().stream().flatMap(f->f.vertices().stream()).distinct().count();}
     private static net.minecraft.client.gui.components.Button button(Screen screen,String key){var message=net.minecraft.network.chat.Component.translatable(key).getString();return screen.children().stream().filter(net.minecraft.client.gui.components.Button.class::isInstance).map(net.minecraft.client.gui.components.Button.class::cast).filter(b->b.getMessage().getString().equals(message)).findFirst().orElseThrow();}
     private static void click(Screen screen,String key){button(screen,key).onPress();}
     private static void check(boolean condition,String message){if(!condition)throw new IllegalStateException(message);}

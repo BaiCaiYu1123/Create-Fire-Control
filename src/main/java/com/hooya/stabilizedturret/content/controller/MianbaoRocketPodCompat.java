@@ -164,7 +164,7 @@ public final class MianbaoRocketPodCompat {
                 context.family(), MianbaoRocketPodCompat::findFireMethod);
         if (method.isEmpty()) return false;
         try (FireControlMissileCommandGuard.Scope ignored =
-                     FireControlMissileCommandGuard.enter()) {
+                     FireControlMissileCommandGuard.enter(ref)) {
             Method fire = method.get();
             Object[] arguments = fire.getParameterCount() == 5
                     ? new Object[]{context.level(), (double) context.pos().getX(),

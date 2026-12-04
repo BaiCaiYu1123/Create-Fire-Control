@@ -1,6 +1,6 @@
 package com.hooya.stabilizedturret.content.armor;
 
-import com.caca.copypoly.*;
+import com.hooya.stabilizedturret.copypoly.*;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.gametest.framework.*;
@@ -14,7 +14,7 @@ import java.util.*;
 
 @PrefixGameTestTemplate(false)
 public final class CannonBoreGameTests {
-    @GameTest(template="empty",templateNamespace="copypoly",batch="armor_all_calibers",timeoutTicks=200)
+    @GameTest(template="empty",templateNamespace="create_fire_control",batch="armor_all_calibers",timeoutTicks=200)
     public static void realCbcRoundsUseFlyingBodyCalibersAndPreserveTheArmor(GameTestHelper h) {
         var cases=new LinkedHashMap<String,Double>();
         cases.put("createbigcannons:ap_shot",10.0);

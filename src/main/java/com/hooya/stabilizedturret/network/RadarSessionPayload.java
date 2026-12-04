@@ -2,12 +2,19 @@ package com.hooya.stabilizedturret.network;
 
 import com.hooya.stabilizedturret.StabilizedTurret;
 import com.hooya.stabilizedturret.client.ClientPayloadHandlers;
+import com.hooya.stabilizedturret.content.controller.AircraftRadarAngles;
+import com.hooya.stabilizedturret.content.controller.AircraftRadarKeys;
+import com.hooya.stabilizedturret.content.controller.AircraftRadarMode;
+import com.hooya.stabilizedturret.content.controller.AircraftRadarSector;
+import com.hooya.stabilizedturret.content.controller.MianbaoAircraftGuidanceHandler;
+import com.hooya.stabilizedturret.content.controller.MianbaoAircraftGuidanceHandler.RadarMissileTrack;
 import com.hooya.stabilizedturret.content.controller.StabilizerControllerBlockEntity;
 import com.hooya.stabilizedturret.content.controller.RwrThreatCollector;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.phys.Vec3;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.loading.FMLEnvironment;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
@@ -34,8 +41,10 @@ public record RadarSessionPayload(
         double forwardX, double forwardY, double forwardZ,
         double upX, double upY, double upZ,
         double ownVelocityX, double ownVelocityY, double ownVelocityZ,
-        double aircraftHorizontalHalfAngle,
-        double aircraftVerticalAngle,
+        AircraftRadarSector aircraftSector,
+        AircraftRadarMode aircraftRadarMode,
+        AircraftRadarKeys aircraftRadarKeys,
+        long aircraftHelmetSearchStart,
         int selectedAircraftWeapon,
         int farAmmo, int mediumAmmo, int closeAmmo,
         int airToGroundDirectAmmo, int airToGroundTopAttackAmmo, int laserGuidedAmmo,
@@ -43,10 +52,12 @@ public record RadarSessionPayload(
         double aircraftHudScale, double aircraftHudX, double aircraftHudY,
         double rwrRange, double rwrScale,
         List<Threat> threats,
-        List<Contact> contacts
+        List<Contact> contacts,
+        List<RadarMissileTrack> missileTracks
 ) implements CustomPacketPayload {
     private static final int MAX_THREATS = 64;
     private static final int MAX_CONTACTS = 20;
+    private static final int MAX_MISSILE_TRACKS = 64;
 
     public static final Type<RadarSessionPayload> TYPE = new Type<>(
             ResourceLocation.fromNamespaceAndPath(StabilizedTurret.MOD_ID, "radar_session"));
@@ -73,8 +84,12 @@ public record RadarSessionPayload(
         buffer.writeDouble(payload.forwardX); buffer.writeDouble(payload.forwardY); buffer.writeDouble(payload.forwardZ);
         buffer.writeDouble(payload.upX); buffer.writeDouble(payload.upY); buffer.writeDouble(payload.upZ);
         buffer.writeDouble(payload.ownVelocityX); buffer.writeDouble(payload.ownVelocityY); buffer.writeDouble(payload.ownVelocityZ);
-        buffer.writeDouble(payload.aircraftHorizontalHalfAngle);
-        buffer.writeDouble(payload.aircraftVerticalAngle);
+        AircraftRadarAngles.STREAM_CODEC.encode(buffer, payload.aircraftSector.angles());
+        buffer.writeDouble(payload.aircraftSector.centerAzimuth());
+        buffer.writeDouble(payload.aircraftSector.centerElevation());
+        buffer.writeEnum(payload.aircraftRadarMode);
+        AircraftRadarKeys.STREAM_CODEC.encode(buffer, payload.aircraftRadarKeys);
+        buffer.writeVarLong(payload.aircraftHelmetSearchStart + 1);
         buffer.writeVarInt(payload.selectedAircraftWeapon);
         buffer.writeVarInt(payload.farAmmo); buffer.writeVarInt(payload.mediumAmmo); buffer.writeVarInt(payload.closeAmmo);
         buffer.writeVarInt(payload.airToGroundDirectAmmo);
@@ -108,6 +123,16 @@ public record RadarSessionPayload(
             buffer.writeBoolean(c.missile);
             TargetLockTelemetry.write(buffer, c.telemetry);
         }
+        int missileCount = Math.min(MAX_MISSILE_TRACKS, payload.missileTracks.size());
+        buffer.writeVarInt(missileCount);
+        for (int i = 0; i < missileCount; i++) {
+            RadarMissileTrack missile = payload.missileTracks.get(i);
+            buffer.writeUUID(missile.id());
+            buffer.writeUUID(missile.target());
+            buffer.writeVec3(missile.position());
+            buffer.writeVec3(missile.velocity());
+            buffer.writeBoolean(missile.seekerLocked());
+        }
     }
 
     private static RadarSessionPayload read(RegistryFriendlyByteBuf buffer) {
@@ -126,7 +151,11 @@ public record RadarSessionPayload(
         double fx=buffer.readDouble(), fy=buffer.readDouble(), fz=buffer.readDouble();
         double ux=buffer.readDouble(), uy=buffer.readDouble(), uz=buffer.readDouble();
         double vx=buffer.readDouble(), vy=buffer.readDouble(), vz=buffer.readDouble();
-        double horizontal=buffer.readDouble(), vertical=buffer.readDouble();
+        AircraftRadarSector sector = new AircraftRadarSector(AircraftRadarAngles.STREAM_CODEC.decode(buffer),
+                buffer.readDouble(), buffer.readDouble());
+        AircraftRadarMode mode = buffer.readEnum(AircraftRadarMode.class);
+        AircraftRadarKeys keys = AircraftRadarKeys.STREAM_CODEC.decode(buffer);
+        long helmetSearchStart = buffer.readVarLong() - 1;
         int selected=buffer.readVarInt(), far=buffer.readVarInt(), medium=buffer.readVarInt(), close=buffer.readVarInt();
         int direct=buffer.readVarInt(), top=buffer.readVarInt(), laser=buffer.readVarInt();
         int rockets=buffer.readVarInt();
@@ -163,16 +192,28 @@ public record RadarSessionPayload(
                      buffer.readDouble(), buffer.readDouble(), buffer.readDouble(),
                      buffer.readBoolean(), TargetLockTelemetry.read(buffer)));
         }
+        int missileCount = buffer.readVarInt();
+        if (missileCount < 0 || missileCount > MAX_MISSILE_TRACKS) {
+            throw new IllegalArgumentException("Invalid radar missile count: " + missileCount);
+        }
+        List<RadarMissileTrack> missileTracks = new ArrayList<>(missileCount);
+        for (int i = 0; i < missileCount; i++) {
+            missileTracks.add(new RadarMissileTrack(buffer.readUUID(), buffer.readUUID(),
+                    buffer.readVec3(), buffer.readVec3(), buffer.readBoolean()));
+        }
         return new RadarSessionPayload(active, range, depression, elevation, hudScale, hudX, hudY, ox, oy, oz, sweep, locked, selectedTarget,
-                aircraft, fx, fy, fz, ux, uy, uz, vx, vy, vz, horizontal, vertical, selected, far, medium, close,
+                aircraft, fx, fy, fz, ux, uy, uz, vx, vy, vz, sector, mode, keys, helmetSearchStart, selected, far, medium, close,
                 direct, top, laser, rockets, optical, micaEm, aim120d,
                 aircraftHudScale, aircraftHudX, aircraftHudY,
-                rwrRange, rwrScale, List.copyOf(threats), List.copyOf(contacts));
+                rwrRange, rwrScale, List.copyOf(threats), List.copyOf(contacts), List.copyOf(missileTracks));
     }
 
     public static RadarSessionPayload from(StabilizerControllerBlockEntity controller) {
-        if (controller == null || !controller.isRadarActive()) return inactive();
-        net.minecraft.world.phys.Vec3 origin = controller.getRadarOrigin();
+        if (controller == null) return inactive();
+        if (!controller.isRadarActive()) {
+            return controller.hasAircraftRadar() ? inactive(true, controller.getAircraftRadarKeys()) : inactive();
+        }
+        Vec3 origin = controller.getRadarOrigin();
         List<Contact> contacts = controller.getRadarContacts().stream().map(c -> new Contact(
                 c.subLevelId(), c.center().x, c.center().y, c.center().z,
                  c.velocity().x, c.velocity().y, c.velocity().z,
@@ -180,6 +221,11 @@ public record RadarSessionPayload(
                  c.bounds().maxX, c.bounds().maxY, c.bounds().maxZ,
                  c.missile(), controller.getTargetLockTelemetry(c.center(), c.velocity()))).toList();
         boolean aircraft = controller.isAircraftRadarMode();
+        double range = aircraft ? controller.getAircraftRadarRange() : controller.getRadarRange();
+        AircraftRadarMode mode = controller.getAircraftRadarMode();
+        List<RadarMissileTrack> missileTracks = aircraft && !mode.isAcquisition()
+                ? MianbaoAircraftGuidanceHandler.radarMissileTracks(controller, origin, range, MAX_MISSILE_TRACKS)
+                : List.of();
         net.minecraft.world.phys.Vec3 forward = controller.getAircraftRadarForward();
         net.minecraft.world.phys.Vec3 up = controller.getAircraftRadarUp();
         net.minecraft.world.phys.Vec3 ownVelocity = controller.getAircraftVelocity();
@@ -189,13 +235,16 @@ public record RadarSessionPayload(
                         threat.position().x, threat.position().y, threat.position().z,
                         threat.incoming()))
                 .toList();
-        return new RadarSessionPayload(true, aircraft ? controller.getAircraftRadarRange() : controller.getRadarRange(),
+        return new RadarSessionPayload(true, range,
                 controller.getRadarDepression(), controller.getRadarElevation(), controller.getRadarHudScale(),
                 controller.getRadarHudX(), controller.getRadarHudY(), origin.x, origin.y, origin.z,
                 controller.getRadarSweepDegrees(), com.hooya.stabilizedturret.content.controller.RadarLockMemory.displayLock(controller), controller.getAircraftSelectedTargetId(),
                 aircraft, forward.x, forward.y, forward.z, up.x, up.y, up.z,
                 ownVelocity.x, ownVelocity.y, ownVelocity.z,
-                controller.getAircraftRadarHorizontalHalfAngle(), controller.getAircraftRadarVerticalAngle(),
+                controller.getAircraftRadarSector(),
+                mode,
+                controller.getAircraftRadarKeys(),
+                controller.getAircraftHelmetSearchStart(),
                 controller.getSelectedAircraftWeapon().ordinal(),
                 controller.getAircraftAmmoCount(com.hooya.stabilizedturret.content.controller.MianbaoAircraftCompat.WeaponType.FAR),
                 controller.getAircraftAmmoCount(com.hooya.stabilizedturret.content.controller.MianbaoAircraftCompat.WeaponType.MEDIUM),
@@ -208,13 +257,19 @@ public record RadarSessionPayload(
                 controller.getAircraftAmmoCount(com.hooya.stabilizedturret.content.controller.MianbaoAircraftCompat.WeaponType.MICA_EM),
                 controller.getAircraftAmmoCount(com.hooya.stabilizedturret.content.controller.MianbaoAircraftCompat.WeaponType.AIM_120D),
                 controller.getAircraftRadarHudScale(), controller.getAircraftRadarHudX(), controller.getAircraftRadarHudY(),
-                controller.getRwrRange(), controller.getRwrScale(), threats, contacts);
+                controller.getRwrRange(), controller.getRwrScale(), threats, contacts, missileTracks);
     }
 
     public static RadarSessionPayload inactive() {
+        return inactive(false, AircraftRadarKeys.DEFAULT);
+    }
+
+    static RadarSessionPayload inactive(boolean aircraft, AircraftRadarKeys keys) {
         return new RadarSessionPayload(false, 10000.0, 0.0, 75.0, 70.0, 1.0, 1.0, 0, 0, 0, 0, null, null,
-                false, 0,0,-1, 0,1,0, 0,0,0, 90,16, 0,0,0,0,0,0,0,0,0,0,0,
-                100,98,50, 2_000,100, List.of(), List.of());
+                aircraft, 0,0,-1, 0,1,0, 0,0,0, new AircraftRadarSector(AircraftRadarAngles.DEFAULT, 0.0, 0.0),
+                AircraftRadarMode.SEARCH, keys, AircraftRadarMode.NO_HELMET_SEARCH,
+                0,0,0,0,0,0,0,0,0,0,0,
+                100,98,50, 2_000,100, List.of(), List.of(), List.of());
     }
 
     public static void handle(RadarSessionPayload payload, IPayloadContext context) {

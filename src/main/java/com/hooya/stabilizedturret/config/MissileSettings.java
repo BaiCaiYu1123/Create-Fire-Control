@@ -1,5 +1,7 @@
 package com.hooya.stabilizedturret.config;
 
+import com.hooya.stabilizedturret.content.controller.AirToAirMissileFlight;
+import com.hooya.stabilizedturret.content.controller.LandAttackMissileFlight;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.entity.Entity;
 import net.neoforged.neoforge.common.ModConfigSpec;
@@ -15,6 +17,33 @@ public final class MissileSettings {
                           ModConfigSpec.DoubleValue powered) {}
     private static final Map<String, Defaults> DEFAULTS = defaults();
     private static final Map<String, Values> VALUES = new LinkedHashMap<>();
+    private static final Map<String, Double> EXHAUST_DEFAULTS = Map.ofEntries(
+            Map.entry("laserguidedmissiletanshe", .75),
+            Map.entry("portableantiairsystemmissiletanshe", 10.5),
+            Map.entry("portableantimissilemissiletanshe", 5.45),
+            Map.entry("ciws_missiletanshe", 14.75),
+            Map.entry("missileturret_missiletanshe", 14.75),
+            Map.entry("antitankmissile_3tanshe", 9.6),
+            Map.entry("antitankmissile_4tanshe", 7.05),
+            Map.entry("lasermissilelaunchertanshe", .75),
+            Map.entry("rocketstanshewu", 15.0),
+            Map.entry("rocket_he_tanshe", 15.0),
+            Map.entry("rocket_visual_guided_tanshe", 15.0),
+            Map.entry("rocket_turrettanshe", 60.0),
+            Map.entry("farrocketexplosiontanshe", 30.0),
+            Map.entry("farrocketclustertanshe", 30.0),
+            Map.entry("farrocketfiretanshe", 30.0),
+            Map.entry("farrocketlaserguidedtanshe", 30.0),
+            Map.entry("farrocketwptanshe", 30.0),
+            Map.entry("heavyrocketexplosiontanshe", 15.0),
+            Map.entry("heavyrocketfiretanshe", 15.0),
+            Map.entry("heavyrocketlaserguidedtanshe", 30.0),
+            Map.entry("portableantitankrockettanshe", 5.0),
+            Map.entry("portableantitankrockettanshe_2", 5.0),
+            Map.entry("gundefendcarrocket", 5.0),
+            Map.entry("headattackminerocket", 5.0),
+            Map.entry("rocketertanshe", 2.0));
+    private static final Map<String, ModConfigSpec.DoubleValue> EXHAUST_VALUES = new LinkedHashMap<>();
 
     private static Map<String, Defaults> defaults() {
         Map<String, Defaults> result = new LinkedHashMap<>();
@@ -25,7 +54,7 @@ public final class MissileSettings {
         add(result, 20, 680.6, 10, false, "portableantiairmissiletanshe_2");
         add(result, 120, 680.6, 12, false, "farmissile_1tanshe", "farmissile_2tanshe");
         add(result, 80, 680.6, 8, false, "missile_2tanshe", "medium_aim_missile_2tanshe", "mica_em_tanshe", "aim_120_tanshe");
-        add(result, 30, 680.6, 5, false, "closemissile_1tanshe", "closemissile_2tanshe");
+        add(result, 30, 680.6, 5, false, "closemissile_1tanshe", "closemissile_2tanshe", "aim_9x_tanshe");
         add(result, 15, 340.3, 2.5, false, "agm_1tanshe", "agm_2tanshe", "agm_3tanshe", "agm_4tanshe");
         add(result, 15, 340.3, .75, false, "missiletanshe");
         add(result, 20, 170.15, 2.5, false, "opticalguidedmissiletanshe");
@@ -43,7 +72,9 @@ public final class MissileSettings {
     }
 
     public static void register(ModConfigSpec.Builder builder) {
-        builder.translation("create_fire_control.config.missiles").comment("Only missiles adopted by fire control. Times are seconds; one block is one metre.").push("missiles");
+        builder.translation("create_fire_control.config.missiles")
+                .comment("Flight parameters for missiles adopted by fire control and engine exhaust duration for supported Mianbao missiles. Times are in seconds.")
+                .push("missiles");
         DEFAULTS.forEach((path, defaults) -> {
             builder.translation("create_fire_control.config.missile." + path).push(path);
             ModConfigSpec.DoubleValue life = builder.translation("create_fire_control.config.lifetimeSeconds")
@@ -59,6 +90,13 @@ public final class MissileSettings {
                     .comment("Powered/exhaust duration in seconds. After burnout guidance and coasting continue; changing this scales acceleration time while preserving the default flight profile.")
                     .defineInRange("poweredSeconds", defaults.poweredSeconds, .05, 3600.0);
             VALUES.put(path, new Values(life, speed, powered));
+            builder.pop();
+        });
+        EXHAUST_DEFAULTS.keySet().stream().sorted().forEach(path -> {
+            builder.translation("create_fire_control.config.missile." + path).push(path);
+            EXHAUST_VALUES.put(path, builder.translation("create_fire_control.config.exhaustPoweredSeconds")
+                    .comment("Engine exhaust duration from ignition in seconds.")
+                    .defineInRange("poweredSeconds", EXHAUST_DEFAULTS.get(path), .05, 3600.0));
             builder.pop();
         });
         builder.pop();
@@ -97,14 +135,52 @@ public final class MissileSettings {
     }
 
     public static boolean emitting(Entity missile) {
+        if (AirToAirMissileFlight.managed(missile)) return AirToAirMissileFlight.emitting(missile);
+        if (LandAttackMissileFlight.managed(missile)) return LandAttackMissileFlight.emitting(missile);
         if (!adopted(missile)) return true;
-        var defaults = DEFAULTS.get(model(missile));
-        if (defaults == null || poweredTicks(missile) == ticks(defaults.poweredSeconds)) return true;
+        String path = model(missile);
+        int duration = customExhaustTicks(path);
+        if (duration < 0 && FireControlSettings.ribbonMissileSmoke()) {
+            duration = switch (path) {
+                case "antitankmissile_1tanshe", "antitankmissile_7tanshe" -> 15;
+                case "antitankmissile_2tanshe" -> 41;
+                default -> EXHAUST_DEFAULTS.containsKey(path) ? poweredTicks(path) : -1;
+            };
+        }
+        if (duration < 0) return true;
         var data = missile.getPersistentData();
         long age = missile.level().isClientSide() && data.contains("CreateFireControlConfiguredFlightAge")
                 ? data.getInt("CreateFireControlConfiguredFlightAge") + Math.max(0,
                         missile.level().getGameTime() - data.getLong("CreateFireControlConfiguredAgeReceived")) : missile.tickCount;
-        return age < poweredTicks(missile);
+        int ignition = exhaustIgnitionTick(path);
+        return age >= ignition && age - ignition < duration;
+    }
+
+    /** Native exhaust procedures already own the ignition clock and retain their usual windows at defaults. */
+    public static int configuredExhaustTicks(Entity missile) {
+        if (AirToAirMissileFlight.managed(missile) || LandAttackMissileFlight.managed(missile)) {
+            return poweredTicks(missile);
+        }
+        return customExhaustTicks(model(missile));
+    }
+
+    private static int customExhaustTicks(String path) {
+        var defaults = DEFAULTS.get(path);
+        var exhaustDefault = EXHAUST_DEFAULTS.get(path);
+        if (defaults == null && exhaustDefault == null) return -1;
+        int duration = poweredTicks(path);
+        return duration == ticks(defaults == null ? exhaustDefault : defaults.poweredSeconds) ? -1 : duration;
+    }
+
+    private static int exhaustIgnitionTick(String path) {
+        return switch (path) {
+            case "antiairmissiletanshe", "ciws_missiletanshe", "missileturret_missiletanshe" -> 5;
+            case "portableantiairmissiletanshe", "portableantiairmissiletanshe_2", "portableantiairsystemmissiletanshe" -> 10;
+            case "antitankmissile_2tanshe", "antitankmissile_3tanshe" -> 10;
+            case "antitankmissile_4tanshe" -> 11;
+            case "portableantimissilemissiletanshe" -> 2;
+            default -> 1;
+        };
     }
 
     public static int lifetimeTicks(Entity missile) { return lifetimeTicks(model(missile)); }
@@ -120,7 +196,13 @@ public final class MissileSettings {
         return defaults != null && lifetimeTicks(missile) != ticks(defaults.lifetimeSeconds);
     }
     public static int poweredTicks(Entity missile) { return poweredTicks(model(missile)); }
-    public static int poweredTicks(String path) { return ticks(read(path, 2)); }
+    public static int poweredTicks(String path) {
+        var original = EXHAUST_DEFAULTS.get(path);
+        if (original == null) return ticks(read(path, 2));
+        var exhaust = EXHAUST_VALUES.get(path);
+        return ticks(FireControlSettings.number("missiles." + path + ".poweredSeconds",
+                exhaust != null && FireControlSettings.SERVER_SPEC.isLoaded() ? exhaust.get() : original));
+    }
     public static double speedBlocksPerTick(Entity missile) { return speedBlocksPerTick(model(missile)); }
     public static double speedBlocksPerTick(String path) { return read(path, 1) / 20.0; }
     public static double speedScale(Entity missile) { return speedScale(model(missile)); }

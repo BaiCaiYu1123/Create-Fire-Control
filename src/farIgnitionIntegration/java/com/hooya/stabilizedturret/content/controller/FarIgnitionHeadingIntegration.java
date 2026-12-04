@@ -11,6 +11,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.block.state.properties.BooleanProperty;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
@@ -42,7 +43,7 @@ public final class FarIgnitionHeadingIntegration {
 
     @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = true)
     public static void join(EntityJoinLevelEvent event) {
-        if (capturing && MianbaoAircraftCompat.typeOf(event.getEntity()) == MianbaoAircraftCompat.WeaponType.FAR)
+        if (capturing && MianbaoAircraftCompat.isAirToAir(MianbaoAircraftCompat.typeOf(event.getEntity())))
             captured = event.getEntity();
     }
 
@@ -53,11 +54,17 @@ public final class FarIgnitionHeadingIntegration {
         Throwable failure = null;
         try {
             int index = 0;
-            for (String rack : List.of("far_missile_1rack", "far_missile_2rack"))
+            var racks = new ArrayList<>(List.of("far_missile_1rack", "far_missile_2rack"));
+            if (BuiltInRegistries.BLOCK.get(id("medium_missile_rack")).defaultBlockState()
+                    .getBlock().getStateDefinition().getProperty("drop_launch") instanceof BooleanProperty) {
+                racks.add("medium_missile_rack");
+                racks.add("aim_120_rack");
+            }
+            for (String rack : racks)
                 for (boolean math : new boolean[]{false, true})
                     for (int pose = 0; pose < 3; pose++) run(rack, math, pose, index++);
             checkMetadata();
-            report.add("PASS: 12 real launches; both far variants and flight routes; level low-altitude, tilted/inherited-motion and spinning releases; first powered displacement, clearance heading, speed, one-shot correction, restore and math handoff; ignition-based 0.5s safety, native impacts, math obstacle collisions and tickCount-reset persistence");
+            report.add("PASS: " + index + " actual rack releases across native and math routes, with ignition attitude, inherited motion, axial thrust and safety verified");
         } catch (Throwable error) {
             failure = error;
             StabilizedTurret.LOGGER.error("FAR IGNITION HEADING CHECK FAILED", error);
@@ -75,7 +82,7 @@ public final class FarIgnitionHeadingIntegration {
 
     private static void run(String rackPath, boolean math, int pose, int index) throws Exception {
         String name = rackPath + "/" + (math ? "math" : "entity") + "/pose" + pose;
-        BlockPos rackPos = new BlockPos(32 + index * 32, pose == 0 ? 7 : 80, 32);
+        BlockPos rackPos = new BlockPos(32 + index * 32, pose == 0 ? 15 : 80, 32);
         for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++)
             level.getChunk(rackPos.getX() / 16 + dx, rackPos.getZ() / 16 + dz);
         BlockPos computerPos = rackPos.west(4), radarPos = rackPos.west(6);
@@ -86,6 +93,9 @@ public final class FarIgnitionHeadingIntegration {
         rackState = rackState.hasProperty(BlockStateProperties.FACING)
                 ? rackState.setValue(BlockStateProperties.FACING, Direction.EAST)
                 : rackState.setValue(BlockStateProperties.HORIZONTAL_FACING, Direction.EAST);
+        if (rackState.getBlock().getStateDefinition().getProperty("drop_launch") instanceof BooleanProperty drop) {
+            rackState = rackState.setValue(drop, true);
+        }
         level.setBlockAndUpdate(rackPos, rackState);
         BindingRef rack = BindingRef.capture(level, rackPos);
         computer.bind(BindingSlot.AIRCRAFT_MISSILE_RACK, rack);
@@ -99,12 +109,14 @@ public final class FarIgnitionHeadingIntegration {
         set(computer, "lastRadarScanTick", level.getGameTime());
         set(computer, "aircraftProximityFuseRange", 0.0);
         set(computer, "aircraftFuseSafetySeconds", .5);
+        var weapon = MianbaoAircraftRackCompat.weaponAt(level, rack);
+        set(computer, "selectedAircraftWeapon", weapon);
         ControllerTracker.add(computer);
         level.getServer().getCommands().performPrefixedCommand(level.getServer().createCommandSourceStack(),
                 "cfc missile mode " + (math ? "math" : "entity"));
-        require(computer.isAircraftWeaponGuidanceReady(MianbaoAircraftCompat.WeaponType.FAR), name + " radar readiness");
+        require(computer.isAircraftWeaponGuidanceReady(weapon), name + " radar readiness");
         capturing = true; captured = null;
-        try { require(MianbaoAircraftCompat.fireOne(level, rack, MianbaoAircraftCompat.WeaponType.FAR), name + " native fire"); }
+        try { require(MianbaoAircraftCompat.fireOne(level, rack, weapon), name + " native fire"); }
         finally { capturing = false; }
         Entity missile = captured;
         require(missile != null && missile.getPersistentData().getBoolean("CreateFireControlAircraftGuided"), name + " adoption");
@@ -155,12 +167,16 @@ public final class FarIgnitionHeadingIntegration {
         require(beforeCorrection.normalize().distanceTo(expected) > .02, name + " reproduces inherited downward/sideways heading");
         // The registered Pre handler must run before native powered movement.
         net.neoforged.neoforge.common.NeoForge.EVENT_BUS.post(pre());
-        near(missile.getDeltaMovement(), expected.scale(ignitionSpeed), name + " ignition heading and scalar speed");
+        near(missile.getDeltaMovement(), beforeCorrection, name + " ignition keeps inherited world velocity");
         near((Vec3) get(state, "worldVelocity"), missile.getDeltaMovement(), name + " guidance state velocity");
         near((Vec3) get(state, "flightDirection"), expected, name + " guidance state direction");
+        require(Vec3.directionFromRotation(-missile.getXRot(), -missile.getYRot()).distanceTo(expected) < 2.0e-4,
+                name + " ignition body angles");
         require(Math.abs((double) get(state, "initialSpeed") - ignitionSpeed) < 1e-9, name + " acceleration starts at ignition speed");
         require(missile.getPersistentData().getBoolean(FarMissileIgnitionHeading.ALIGNED_TAG), name + " persisted one-shot marker");
-        Vec3 ignitionPosition = missile.position();
+        Vec3 previousVelocity = beforeCorrection;
+        Vec3 previousHeading = expected;
+        var profile = MianbaoAircraftCompat.speedProfile(missile, ignitionSpeed);
         for (int powered = 1; powered <= 12; powered++) {
             advanceClock();
             MianbaoAircraftGuidanceHandler.beforeTick(pre());
@@ -184,21 +200,33 @@ public final class FarIgnitionHeadingIntegration {
                 restored.discard();
             }
             Vec3 movement = missile.position().subtract(from);
+            Vec3 heading = MianbaoAircraftGuidanceHandler.flightHeading(missile);
             if (powered <= 9) {
-                near(movement.normalize(), expected, name + " powered clearance movement " + powered);
-                near(missile.getDeltaMovement().normalize(), expected, name + " powered clearance velocity " + powered);
-                if (pose == 0) require(Math.abs(missile.getY() - ignitionPosition.y) < 1e-8, name + " low-altitude clearance does not descend");
+                near(movement, previousVelocity, name + " keeps the prior world velocity through movement " + powered);
+                Vec3 currentVelocity = missile.getDeltaMovement();
+                double increase = profile.speedAt(powered) - profile.speedAt(powered - 1);
+                near(currentVelocity.subtract(previousVelocity), expected.scale(increase), name + " thrust follows the body " + powered);
+                near(heading, expected, name + " no pose snap " + powered);
+                require(currentVelocity.normalize().dot(expected) > previousVelocity.normalize().dot(expected),
+                        name + " forward thrust reduces angular slip " + powered);
+                previousVelocity = currentVelocity;
             }
+            double turn = Math.acos(Math.clamp(previousHeading.dot(heading), -1.0, 1.0));
+            require(turn <= MianbaoAircraftCompat.maxTurnRadians(weapon) + 1e-8,
+                    name + " steering does not snap the body at clearance or backend handoff " + powered);
+            previousHeading = heading;
             record(name, powered, "powered", missile);
         }
         require(MathematicalMissileManager.contains(missile) == math, name + " native math/entity handoff");
         Vec3 guidedVelocity = missile.getDeltaMovement();
+        Vec3 guidedHeading = MianbaoAircraftGuidanceHandler.flightHeading(missile);
         MianbaoAircraftGuidanceHandler.beforeTick(pre());
         near(missile.getDeltaMovement(), guidedVelocity, name + " correction does not restart after guidance");
         // Re-enter via the production save-restoration branch; the persistent marker prevents a second snap.
         MianbaoAircraftGuidanceHandler.onJoin(new EntityJoinLevelEvent(missile, level, true));
         MianbaoAircraftGuidanceHandler.beforeTick(pre());
         near(missile.getDeltaMovement(), guidedVelocity, name + " restore does not realign a guided missile");
+        near(MianbaoAircraftGuidanceHandler.flightHeading(missile), guidedHeading, name + " restore preserves body heading");
         if (math && pose == 0) checkMathCollisionClock(missile);
         report.add("PASS " + name + " drop=" + dropTicks + " ignitionSpeed=" + ignitionSpeed + " before=" + beforeCorrection + " heading=" + expected);
         missile.discard();

@@ -1,6 +1,6 @@
 package com.hooya.stabilizedturret.content.armor;
 
-import com.caca.copypoly.Copypoly;
+import com.hooya.stabilizedturret.copypoly.Copypoly;
 import com.hooya.stabilizedturret.registry.ModArmorUpgrades;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;

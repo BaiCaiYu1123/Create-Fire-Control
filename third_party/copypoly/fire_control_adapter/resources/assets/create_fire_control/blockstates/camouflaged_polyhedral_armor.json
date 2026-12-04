@@ -1,5 +1,5 @@
 {
   "variants": {
-    "": { "model": "copypoly:block/copycat_polyhedron" }
+    "": { "model": "create_fire_control:block/camouflaged_polyhedral_armor" }
   }
 }

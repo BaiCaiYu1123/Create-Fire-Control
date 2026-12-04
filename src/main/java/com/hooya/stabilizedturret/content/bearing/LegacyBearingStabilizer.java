@@ -4,7 +4,6 @@ import com.hooya.stabilizedturret.StabilizedTurret;
 import com.hooya.stabilizedturret.compat.synaxis.SynaxisNoContactCompat;
 import com.hooya.stabilizedturret.compat.synaxis.SynaxisWeldCompat;
 import com.hooya.stabilizedturret.mixin.SwivelBearingBlockEntityAccessor;
-import com.simibubi.create.content.kinetics.base.KineticBlockEntity;
 import dev.ryanhcode.sable.Sable;
 import dev.ryanhcode.sable.api.block.BlockEntitySubLevelActor;
 import dev.ryanhcode.sable.api.physics.PhysicsPipeline;
@@ -59,9 +58,9 @@ public final class LegacyBearingStabilizer {
     private static final String ASSEMBLY_PIVOT_Y_TAG = "CreateFireControlAssemblyPivotY";
     private static final String ASSEMBLY_PIVOT_Z_TAG = "CreateFireControlAssemblyPivotZ";
 
-    private static final Map<SwivelBearingBlockEntity, BoundState> BOUND =
+    private static final Map<StabilizerAxis, BoundState> BOUND =
             Collections.synchronizedMap(new WeakHashMap<>());
-    private static final Map<SwivelBearingBlockEntity, AxisLock> ACTIVE =
+    private static final Map<StabilizerAxis, AxisLock> ACTIVE =
             Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<SwivelBearingBlockEntity, ConstrainedServo> CONSTRAINED =
             Collections.synchronizedMap(new WeakHashMap<>());
@@ -79,6 +78,7 @@ public final class LegacyBearingStabilizer {
     /** This backend has no native joints to release; shared physical properties are cleaned by the facade. */
     public static void clearRuntimeState() {
         BOUND.clear();
+        ACTIVE.keySet().forEach(StabilizerAxis::releaseLegacyControl);
         ACTIVE.clear();
         CONSTRAINED.clear();
         ASSEMBLY_ZEROS.clear();
@@ -96,7 +96,23 @@ public final class LegacyBearingStabilizer {
         return false;
     }
 
+    static Set<UUID> activeChildren(SubLevelPhysicsSystem physicsSystem) {
+        Set<UUID> children = new HashSet<>();
+        for (var entry : activeSnapshot()) {
+            var axis = entry.getKey();
+            if (entry.getValue().initialized && isActive(axis) && isBound(axis)
+                    && rootServerLevel(axis.getLevel()) == physicsSystem.getLevel()) {
+                children.add(entry.getValue().childId);
+            }
+        }
+        return children;
+    }
+
     public static void calibrateYawDirection(SwivelBearingBlockEntity bearing, Vec3 measured) {
+        calibrateYawDirection(StabilizerAxis.of(bearing), measured);
+    }
+
+    public static void calibrateYawDirection(StabilizerAxis bearing, Vec3 measured) {
         AxisLock lock = ACTIVE.get(bearing);
         if (lock != null && lock.yawAxis && lock.initialize(bearing) && !lock.yawReferenceInitialized) {
             SubLevel child = SubLevelContainer.getContainer(bearing.getLevel()).getSubLevel(bearing.getSubLevelID());
@@ -118,6 +134,20 @@ public final class LegacyBearingStabilizer {
             double elevationLimitDegrees,
             Vec3 localOffset
     ) {
+        maintainBinding(StabilizerAxis.of(bearing), yawAxis, decouplePhysics, stabilizeWorld, acceptMechanicalInput, maxDegreesPerSecond, depressionLimitDegrees, elevationLimitDegrees, localOffset);
+    }
+
+    public static void maintainBinding(
+            StabilizerAxis bearing,
+            boolean yawAxis,
+            boolean decouplePhysics,
+            boolean stabilizeWorld,
+            boolean acceptMechanicalInput,
+            double maxDegreesPerSecond,
+            double depressionLimitDegrees,
+            double elevationLimitDegrees,
+            Vec3 localOffset
+    ) {
         Level level = bearing.getLevel();
         UUID childId = bearing.getSubLevelID();
         if (level == null || level.isClientSide || childId == null || !bearing.isAssembled()) {
@@ -126,7 +156,7 @@ public final class LegacyBearingStabilizer {
 
         BOUND.put(bearing, new BoundState(level, childId, yawAxis, decouplePhysics, level.getGameTime()));
         if (!decouplePhysics) {
-            ACTIVE.remove(bearing);
+            if (ACTIVE.remove(bearing) != null) bearing.releaseLegacyControl();
             return;
         }
         removeConstrained(bearing);
@@ -151,12 +181,7 @@ public final class LegacyBearingStabilizer {
             lock.previousAimTargets = List.of();
             lock.parentRelativeTraverse = false;
             lock.inheritedTraverse = lock.acquisitionRemaining = 0.0;
-            double angularStep = KineticBlockEntity.convertToAngular(
-                    bearing.getExtraKinetics().getSpeed());
-            if (bearing.getBlockState().getValue(SwivelBearingBlock.FACING).getAxisDirection()
-                    == Direction.AxisDirection.NEGATIVE) {
-                angularStep *= -1.0;
-            }
+            double angularStep = bearing.mechanicalStep();
             double maxStep = Math.max(0.0, maxDegreesPerSecond) / 20.0;
             lock.rotateMechanically(bearing, Mth.clamp(angularStep, -maxStep, maxStep));
         }
@@ -175,6 +200,19 @@ public final class LegacyBearingStabilizer {
             double elevationLimitDegrees,
             Vec3 localOffset
     ) {
+        commandAim(StabilizerAxis.of(bearing), measuredWorldDirection, requestedWorldDirection, yawAxis, maxDegreesPerSecond, depressionLimitDegrees, elevationLimitDegrees, localOffset);
+    }
+
+    public static void commandAim(
+            StabilizerAxis bearing,
+            Vec3 measuredWorldDirection,
+            Vec3 requestedWorldDirection,
+            boolean yawAxis,
+            double maxDegreesPerSecond,
+            double depressionLimitDegrees,
+            double elevationLimitDegrees,
+            Vec3 localOffset
+    ) {
         commandAim(bearing, measuredWorldDirection, requestedWorldDirection, yawAxis, maxDegreesPerSecond,
                 depressionLimitDegrees, elevationLimitDegrees, localOffset, List.of());
     }
@@ -183,11 +221,25 @@ public final class LegacyBearingStabilizer {
             Vec3 requestedWorldDirection, boolean yawAxis, double maxDegreesPerSecond,
             double depressionLimitDegrees, double elevationLimitDegrees, Vec3 localOffset,
             List<FiniteAimTarget> targets) {
+        commandAim(StabilizerAxis.of(bearing), measuredWorldDirection, requestedWorldDirection, yawAxis, maxDegreesPerSecond, depressionLimitDegrees, elevationLimitDegrees, localOffset, targets);
+    }
+
+    public static void commandAim(StabilizerAxis bearing, Vec3 measuredWorldDirection,
+            Vec3 requestedWorldDirection, boolean yawAxis, double maxDegreesPerSecond,
+            double depressionLimitDegrees, double elevationLimitDegrees, Vec3 localOffset,
+            List<FiniteAimTarget> targets) {
         commandAim(bearing, measuredWorldDirection, requestedWorldDirection, yawAxis, maxDegreesPerSecond,
                 depressionLimitDegrees, elevationLimitDegrees, localOffset, targets, null, true);
     }
 
     public static void commandAim(SwivelBearingBlockEntity bearing, Vec3 measuredWorldDirection,
+            Vec3 requestedWorldDirection, boolean yawAxis, double maxDegreesPerSecond,
+            double depressionLimitDegrees, double elevationLimitDegrees, Vec3 localOffset,
+            List<FiniteAimTarget> targets, Vec3 operatorDirection, boolean stabilizeWorld) {
+        commandAim(StabilizerAxis.of(bearing), measuredWorldDirection, requestedWorldDirection, yawAxis, maxDegreesPerSecond, depressionLimitDegrees, elevationLimitDegrees, localOffset, targets, operatorDirection, stabilizeWorld);
+    }
+
+    public static void commandAim(StabilizerAxis bearing, Vec3 measuredWorldDirection,
             Vec3 requestedWorldDirection, boolean yawAxis, double maxDegreesPerSecond,
             double depressionLimitDegrees, double elevationLimitDegrees, Vec3 localOffset,
             List<FiniteAimTarget> targets, Vec3 operatorDirection, boolean stabilizeWorld) {
@@ -382,11 +434,20 @@ public final class LegacyBearingStabilizer {
     }
 
     public static void disable(SwivelBearingBlockEntity bearing) {
-        ACTIVE.remove(bearing);
+        disable(StabilizerAxis.of(bearing));
+    }
+
+    public static void disable(StabilizerAxis bearing) {
+        if (ACTIVE.remove(bearing) != null) bearing.releaseLegacyControl();
+        BOUND.remove(bearing);
         removeConstrained(bearing);
     }
 
     public static boolean isActive(SwivelBearingBlockEntity bearing) {
+        return isActive(StabilizerAxis.of(bearing));
+    }
+
+    public static boolean isActive(StabilizerAxis bearing) {
         AxisLock lock = ACTIVE.get(bearing);
         Level level = bearing.getLevel();
         return lock != null && level != null
@@ -395,6 +456,13 @@ public final class LegacyBearingStabilizer {
 
     public static void calibrateElevationDirection(
             SwivelBearingBlockEntity bearing,
+            Vec3 measuredWorldDirection
+    ) {
+        calibrateElevationDirection(StabilizerAxis.of(bearing), measuredWorldDirection);
+    }
+
+    public static void calibrateElevationDirection(
+            StabilizerAxis bearing,
             Vec3 measuredWorldDirection
     ) {
         if (measuredWorldDirection.lengthSqr() < 1.0e-8) {
@@ -407,6 +475,10 @@ public final class LegacyBearingStabilizer {
     }
 
     public static boolean isBound(SwivelBearingBlockEntity bearing) {
+        return isBound(StabilizerAxis.of(bearing));
+    }
+
+    public static boolean isBound(StabilizerAxis bearing) {
         BoundState state = BOUND.get(bearing);
         Level level = bearing.getLevel();
         return state != null && level != null && state.level == level
@@ -418,8 +490,8 @@ public final class LegacyBearingStabilizer {
     public static boolean isBoundChild(ServerSubLevel body) {
         if (body == null || body.isRemoved()) return false;
         UUID bodyId = body.getUniqueId();
-        for (Map.Entry<SwivelBearingBlockEntity, BoundState> entry : boundSnapshot()) {
-            SwivelBearingBlockEntity bearing = entry.getKey();
+        for (Map.Entry<StabilizerAxis, BoundState> entry : boundSnapshot()) {
+            StabilizerAxis bearing = entry.getKey();
             BoundState state = entry.getValue();
             if (bodyId.equals(state.childId)
                     && isLiveBinding(bearing, state)
@@ -431,6 +503,10 @@ public final class LegacyBearingStabilizer {
     }
 
     public static void suppressMotor(SwivelBearingBlockEntity bearing) {
+        suppressMotor(StabilizerAxis.of(bearing));
+    }
+
+    public static void suppressMotor(StabilizerAxis bearing) {
         BoundState state = BOUND.get(bearing);
         AxisLock lock = ACTIVE.get(bearing);
         if (isBound(bearing) && state != null && state.decouplePhysics
@@ -439,9 +515,8 @@ public final class LegacyBearingStabilizer {
         }
     }
 
-    private static void suppressBoundConstraint(SwivelBearingBlockEntity bearing) {
-        SwivelBearingBlockEntityAccessor accessor = (SwivelBearingBlockEntityAccessor) bearing;
-        accessor.stabilizedTurret$removeConstraintHandle();
+    private static void suppressBoundConstraint(StabilizerAxis bearing) {
+        bearing.takeLegacyControl();
     }
 
     public static void maintainPhysicalProperties(SubLevelPhysicsSystem physicsSystem, double timeStep) {
@@ -537,7 +612,7 @@ public final class LegacyBearingStabilizer {
             LAST_NO_CONTACT_REFRESH.put(level, now);
         }
         Set<UUID> liveBodyIds = new HashSet<>(SynaxisNoContactCompat.liveBodyIds(level));
-        for (Map.Entry<SwivelBearingBlockEntity, BoundState> entry : boundSnapshot()) {
+        for (Map.Entry<StabilizerAxis, BoundState> entry : boundSnapshot()) {
             if (isLiveBinding(entry.getKey(), entry.getValue())
                     && rootServerLevel(entry.getKey().getLevel()) == level) {
                 liveBodyIds.add(entry.getValue().childId);
@@ -675,8 +750,8 @@ public final class LegacyBearingStabilizer {
         }
 
         List<BearingEdge> boundEdges = new ArrayList<>();
-        for (Map.Entry<SwivelBearingBlockEntity, BoundState> entry : boundSnapshot()) {
-            SwivelBearingBlockEntity bearing = entry.getKey();
+        for (Map.Entry<StabilizerAxis, BoundState> entry : boundSnapshot()) {
+            StabilizerAxis bearing = entry.getKey();
             BoundState state = entry.getValue();
             if (!isLiveBinding(bearing, state)
                     || rootServerLevel(bearing.getLevel()) != level) {
@@ -738,8 +813,8 @@ public final class LegacyBearingStabilizer {
         graph.computeIfAbsent(second, ignored -> new HashSet<>()).add(first);
     }
 
-    private static UUID containingBodyId(SwivelBearingBlockEntity bearing) {
-        SubLevel containing = Sable.HELPER.getContaining(bearing);
+    private static UUID containingBodyId(StabilizerAxis bearing) {
+        SubLevel containing = bearing.parentBody();
         if (containing == null || isGround(containing.getUniqueId())) return null;
         return containing.getUniqueId();
     }
@@ -844,15 +919,15 @@ public final class LegacyBearingStabilizer {
 
     private static Map<UUID, ServerSubLevel> collectLiveDirectChildren(ServerLevel physicsLevel) {
         Map<UUID, ServerSubLevel> result = new HashMap<>();
-        for (Map.Entry<SwivelBearingBlockEntity, BoundState> entry : boundSnapshot()) {
-            SwivelBearingBlockEntity bearing = entry.getKey();
+        for (Map.Entry<StabilizerAxis, BoundState> entry : boundSnapshot()) {
+            StabilizerAxis bearing = entry.getKey();
             BoundState state = entry.getValue();
             Level bearingLevel = bearing.getLevel();
 
             boolean stale = !isLiveBinding(bearing, state);
             if (stale) {
                 BOUND.remove(bearing);
-                ACTIVE.remove(bearing);
+                if (ACTIVE.remove(bearing) != null) bearing.releaseLegacyControl();
                 removeConstrained(bearing);
                 continue;
             }
@@ -872,14 +947,14 @@ public final class LegacyBearingStabilizer {
                 result.put(state.childId, child);
             } else {
                 BOUND.remove(bearing);
-                ACTIVE.remove(bearing);
+                if (ACTIVE.remove(bearing) != null) bearing.releaseLegacyControl();
             }
         }
 
         return result;
     }
 
-    private static boolean isLiveBinding(SwivelBearingBlockEntity bearing, BoundState state) {
+    private static boolean isLiveBinding(StabilizerAxis bearing, BoundState state) {
         Level bearingLevel = bearing.getLevel();
         return bearingLevel != null
                 && bearingLevel == state.level
@@ -915,9 +990,9 @@ public final class LegacyBearingStabilizer {
             SubLevelPhysicsSystem physicsSystem,
             Set<UUID> suspendedBodyIds
     ) {
-        Set<Map.Entry<SwivelBearingBlockEntity, AxisLock>> snapshot = activeSnapshot();
+        Set<Map.Entry<StabilizerAxis, AxisLock>> snapshot = activeSnapshot();
         for (boolean yawPass : new boolean[]{true, false}) {
-            for (Map.Entry<SwivelBearingBlockEntity, AxisLock> entry : snapshot) {
+            for (Map.Entry<StabilizerAxis, AxisLock> entry : snapshot) {
                 UUID childId = entry.getKey().getSubLevelID();
                 if (entry.getValue().yawAxis == yawPass
                         && (childId == null || !suspendedBodyIds.contains(childId))) {
@@ -928,7 +1003,11 @@ public final class LegacyBearingStabilizer {
     }
 
     private static Quaterniond parentOrientation(SwivelBearingBlockEntity bearing, Quaterniond destination) {
-        SubLevel containing = Sable.HELPER.getContaining(bearing);
+        return parentOrientation(StabilizerAxis.of(bearing), destination);
+    }
+
+    private static Quaterniond parentOrientation(StabilizerAxis bearing, Quaterniond destination) {
+        SubLevel containing = bearing.parentBody();
         return containing == null
                 ? destination.identity()
                 : destination.set(containing.logicalPose().orientation()).normalize();
@@ -940,33 +1019,35 @@ public final class LegacyBearingStabilizer {
         return root instanceof ServerLevel serverLevel ? serverLevel : null;
     }
 
+    private static Vector3d worldAxis(SwivelBearingBlockEntity bearing, Vector3d destination, Quaterniond parentOverride) {
+        return worldAxis(StabilizerAxis.of(bearing), destination, parentOverride);
+    }
+
     private static Vector3d worldAxis(
-            SwivelBearingBlockEntity bearing,
+            StabilizerAxis bearing,
             Vector3d destination,
             Quaterniond parentOverride
     ) {
-        Direction facing = bearing.getBlockState().getValue(SwivelBearingBlock.FACING);
-        destination.set(facing.getStepX(), facing.getStepY(), facing.getStepZ());
+        destination.set(bearing.localAxis());
         Quaterniond parent = parentOverride == null
                 ? parentOrientation(bearing, new Quaterniond())
                 : parentOverride;
         return parent.transform(destination).normalize();
     }
 
-    private static Vector3d worldAnchor(SwivelBearingBlockEntity bearing, Vector3d destination) {
-        Direction facing = bearing.getBlockState().getValue(SwivelBearingBlock.FACING);
-        Vec3 local = Vec3.atCenterOf(bearing.getBlockPos().relative(facing));
-        Vec3 projected = Sable.HELPER.projectOutOfSubLevel(bearing.getLevel(), local);
-        return destination.set(projected.x, projected.y, projected.z);
+    private static Vector3d worldAnchor(StabilizerAxis bearing, Vector3d destination) {
+        destination.set(bearing.parentAnchor());
+        var parent = bearing.parentBody();
+        return parent == null ? destination : parent.logicalPose().transformPosition(destination);
     }
 
-    private static Set<Map.Entry<SwivelBearingBlockEntity, BoundState>> boundSnapshot() {
+    private static Set<Map.Entry<StabilizerAxis, BoundState>> boundSnapshot() {
         synchronized (BOUND) {
             return Set.copyOf(BOUND.entrySet());
         }
     }
 
-    private static Set<Map.Entry<SwivelBearingBlockEntity, AxisLock>> activeSnapshot() {
+    private static Set<Map.Entry<StabilizerAxis, AxisLock>> activeSnapshot() {
         synchronized (ACTIVE) {
             return Set.copyOf(ACTIVE.entrySet());
         }
@@ -1231,6 +1312,10 @@ public final class LegacyBearingStabilizer {
         return jointDerivative * elevationDerivative > 0.0 ? 1.0 : -1.0;
     }
 
+    private static void removeConstrained(StabilizerAxis bearing) {
+        if (bearing.swivel() != null) removeConstrained(bearing.swivel());
+    }
+
     private static void removeConstrained(SwivelBearingBlockEntity bearing) {
         ConstrainedServo servo=CONSTRAINED.remove(bearing);
         if(servo!=null&&!bearing.isRemoved()){
@@ -1322,7 +1407,7 @@ public final class LegacyBearingStabilizer {
             elevationLimitDegrees = Mth.clamp(elevation, 0.0, 90.0);
         }
 
-        private void setStabilization(SwivelBearingBlockEntity bearing, boolean enabled) {
+        private void setStabilization(StabilizerAxis bearing, boolean enabled) {
             if (stabilizeWorld == enabled) return;
             stabilizeWorld = enabled;
             StabilizedTurret.LOGGER.info("Changed fire-control self-stabilization: bearing={} enabled={} reactionEnabled=false",
@@ -1343,7 +1428,7 @@ public final class LegacyBearingStabilizer {
             localOffset.set(offset.x, offset.y, offset.z);
         }
 
-        private boolean initialize(SwivelBearingBlockEntity bearing) {
+        private boolean initialize(StabilizerAxis bearing) {
             UUID attachedId = bearing.getSubLevelID();
             Level level = bearing.getLevel();
             if (attachedId == null || level == null) {
@@ -1364,23 +1449,13 @@ public final class LegacyBearingStabilizer {
                 return true;
             }
 
-            BlockPos platePos = bearing.getPlatePos();
-            if (platePos == null) {
-                return false;
-            }
-            BlockState plateState = level.getBlockState(platePos);
-            if (!plateState.hasProperty(SwivelBearingPlateBlock.FACING)) {
-                return false;
-            }
-
-            Direction plateFacing = plateState.getValue(SwivelBearingPlateBlock.FACING);
+            if (bearing.childFrame() == null) return false;
             Pose3d pose = child.logicalPose();
             Vector3d baseWorldAnchor = worldAnchor(bearing, new Vector3d());
             Vector3d desiredWorldAnchor = offsetWorldAnchor(bearing, new Vector3d());
             Vector3d freshAssemblyPivot = new Vector3d();
-            boolean trustedAssemblyPivot = resolveSimulatedAssemblyPivot(
-                    bearing, freshAssemblyPivot);
-            if (trustedAssemblyPivot) {
+            boolean trustedAssemblyPivot = bearing.childAnchor(freshAssemblyPivot);
+            if (trustedAssemblyPivot && bearing.swivel() != null) {
                 Vector3d projectedPivot = new Vector3d(freshAssemblyPivot);
                 pose.transformPosition(projectedPivot);
                 double expectedOffset = desiredWorldAnchor.distance(baseWorldAnchor);
@@ -1397,16 +1472,18 @@ public final class LegacyBearingStabilizer {
             }
             if (trustedAssemblyPivot) {
                 childLocalPivot.set(freshAssemblyPivot);
-                ASSEMBLY_PIVOTS.put(bearing,
-                        new AssemblyPivot(attachedId, new Vector3d(freshAssemblyPivot)));
-                writeAssemblyPivot(bearing.getPersistentData(), freshAssemblyPivot);
-                bearing.setChanged();
+                var nativeBearing = bearing.swivel();
+                if (nativeBearing != null) {
+                    ASSEMBLY_PIVOTS.put(nativeBearing, new AssemblyPivot(attachedId, new Vector3d(freshAssemblyPivot)));
+                    writeAssemblyPivot(nativeBearing.getPersistentData(), freshAssemblyPivot);
+                    nativeBearing.setChanged();
+                }
             } else if (!currentChildPivot(
                     child, desiredWorldAnchor, childLocalPivot)) {
                 return false;
             }
             double initialJointAngle = canonicalJointAngleDegrees(bearing, pose.orientation());
-            targetOrientation.set(orientationForJointAngle(bearing, plateFacing, initialJointAngle));
+            targetOrientation.set(orientationForJointAngle(bearing, initialJointAngle));
             parentOrientation(bearing, lastParentOrientation);
             zeroJointAngleDegrees = 0.0;
             childId = attachedId;
@@ -1426,7 +1503,7 @@ public final class LegacyBearingStabilizer {
         }
 
         private void calibrateElevationDirection(
-                SwivelBearingBlockEntity bearing,
+                StabilizerAxis bearing,
                 Vec3 measuredWorldDirection
         ) {
             if (elevationFrameInitialized) {
@@ -1471,7 +1548,7 @@ public final class LegacyBearingStabilizer {
         }
 
         private void aimAtDirection(
-                SwivelBearingBlockEntity bearing,
+                StabilizerAxis bearing,
                 Vec3 measured,
                 Vec3 requested,
                 double maxAxisDegrees,
@@ -1580,7 +1657,7 @@ public final class LegacyBearingStabilizer {
             }
         }
 
-        private double aimCorrection(SwivelBearingBlockEntity bearing, Vector3d current, Vector3d desired,
+        private double aimCorrection(StabilizerAxis bearing, Vector3d current, Vector3d desired,
                                      Vector3d axis, Quaterniond parent, List<LegacyFiniteAimSolver.Ray> rays) {
             if (yawAxis && yawLimits.enabled()) {
                 if (!rays.isEmpty()) {
@@ -1611,7 +1688,7 @@ public final class LegacyBearingStabilizer {
             return Math.atan2(sine, cosine);
         }
 
-        private double applyManualAimStep(SwivelBearingBlockEntity bearing, Vector3d axis,
+        private double applyManualAimStep(StabilizerAxis bearing, Vector3d axis,
                                           double errorDegrees, double maxAxisDegrees) {
             double step = Math.toDegrees(operatorMotion.advanceDamped(Math.toRadians(errorDegrees),
                             Math.toRadians(maxAxisDegrees * 20.0), 1.0 / 20.0));
@@ -1621,7 +1698,7 @@ public final class LegacyBearingStabilizer {
             return step;
         }
 
-        private List<LegacyFiniteAimSolver.Ray> finiteRays(SwivelBearingBlockEntity bearing,
+        private List<LegacyFiniteAimSolver.Ray> finiteRays(StabilizerAxis bearing,
                                                           List<FiniteAimTarget> targets) {
             if (targets.isEmpty()) return List.of();
             Level level = bearing.getLevel();
@@ -1651,7 +1728,7 @@ public final class LegacyBearingStabilizer {
 
         private static Vec3 vec(Vector3d value) { return new Vec3(value.x, value.y, value.z); }
 
-        private void rotateMechanically(SwivelBearingBlockEntity bearing, double angleDegrees) {
+        private void rotateMechanically(StabilizerAxis bearing, double angleDegrees) {
             if (Math.abs(angleDegrees) < 1.0e-8) {
                 return;
             }
@@ -1660,7 +1737,7 @@ public final class LegacyBearingStabilizer {
         }
 
         private void rotateWithLimit(
-                SwivelBearingBlockEntity bearing,
+                StabilizerAxis bearing,
                 Vector3d axis,
                 double requestedDegrees
         ) {
@@ -1754,7 +1831,7 @@ public final class LegacyBearingStabilizer {
             return delta.mul(new Quaterniond(source)).normalize();
         }
 
-        private void inheritParentSwing(SwivelBearingBlockEntity bearing) {
+        private void inheritParentSwing(StabilizerAxis bearing) {
             Quaterniond currentParent = parentOrientation(bearing, new Quaterniond());
             Quaterniond parentDelta = new Quaterniond(currentParent)
                     .mul(new Quaterniond(lastParentOrientation).conjugate()).normalize();
@@ -1780,7 +1857,7 @@ public final class LegacyBearingStabilizer {
             lastParentOrientation.set(currentParent);
         }
 
-        private void inheritFullParentRotation(SwivelBearingBlockEntity bearing) {
+        private void inheritFullParentRotation(StabilizerAxis bearing) {
             Quaterniond currentParent = parentOrientation(bearing, new Quaterniond());
             Quaterniond parentDelta = new Quaterniond(currentParent)
                     .mul(new Quaterniond(lastParentOrientation).conjugate()).normalize();
@@ -1788,7 +1865,7 @@ public final class LegacyBearingStabilizer {
             lastParentOrientation.set(currentParent);
         }
 
-        private void inheritParentForControl(SwivelBearingBlockEntity bearing) {
+        private void inheritParentForControl(StabilizerAxis bearing) {
             if (!stabilizeWorld) {
                 inheritFullParentRotation(bearing);
                 return;
@@ -1816,11 +1893,11 @@ public final class LegacyBearingStabilizer {
                 parentRelativeTraverse = false;
         }
 
-        private static double yawAxisSign(SwivelBearingBlockEntity bearing) {
-            return bearing.getBlockState().getValue(SwivelBearingBlock.FACING).getStepY() < 0 ? -1.0 : 1.0;
+        private static double yawAxisSign(StabilizerAxis bearing) {
+            return bearing.yawSign();
         }
 
-        private void enforceRigidPitchLimit(SwivelBearingBlockEntity bearing) {
+        private void enforceRigidPitchLimit(StabilizerAxis bearing) {
             if (yawAxis) {
                 if (yawLimits.enabled()) {
                     Quaterniond parent = parentOrientation(bearing, new Quaterniond());
@@ -1898,7 +1975,7 @@ public final class LegacyBearingStabilizer {
         }
 
         private double physicalElevationDegrees(
-                SwivelBearingBlockEntity bearing,
+                StabilizerAxis bearing,
                 Quaterniond orientation
         ) {
             Vector3d forward = new Quaterniond(orientation)
@@ -1912,58 +1989,25 @@ public final class LegacyBearingStabilizer {
                     forward.dot(parentUp), -1.0, 1.0)));
         }
 
-        private double canonicalJointAngleDegrees(
-                SwivelBearingBlockEntity bearing,
-                Quaterniond childOrientation
-        ) {
-            Direction bearingFacing = bearing.getBlockState().getValue(SwivelBearingBlock.FACING);
-            BlockPos platePos = bearing.getPlatePos();
-            if (platePos == null) {
-                return zeroJointAngleDegrees;
-            }
-            BlockState plateState = bearing.getLevel().getBlockState(platePos);
-            if (!plateState.hasProperty(SwivelBearingPlateBlock.FACING)) {
-                return zeroJointAngleDegrees;
-            }
-            Direction plateFacing = plateState.getValue(SwivelBearingPlateBlock.FACING);
-            Quaterniond frameA = parentOrientation(bearing, new Quaterniond())
-                    .mul(new Quaterniond(bearingFacing.getRotation()))
-                    .normalize();
-            Quaterniond frameB = new Quaterniond(childOrientation)
-                    .mul(new Quaterniond(plateFacing.getRotation()))
-                    .normalize();
-            Quaterniond relative = new Quaterniond(frameA).conjugate().mul(frameB).normalize();
-            double angle = -2.0 * Math.toDegrees(Math.atan2(-relative.y, relative.w));
-            return Mth.wrapDegrees(angle);
+        private double canonicalJointAngleDegrees(StabilizerAxis bearing, Quaterniond childOrientation) {
+            double angle = bearing.jointAngle(parentOrientation(bearing, new Quaterniond()), childOrientation);
+            return Double.isFinite(angle) ? angle : zeroJointAngleDegrees;
         }
 
-        private Quaterniond orientationForJointAngle(
-                SwivelBearingBlockEntity bearing,
-                Direction plateFacing,
-                double jointAngleDegrees
-        ) {
-            Direction bearingFacing = bearing.getBlockState().getValue(SwivelBearingBlock.FACING);
-            Quaterniond parentFrame = parentOrientation(bearing, new Quaterniond())
-                    .mul(new Quaterniond(bearingFacing.getRotation()))
-                    .normalize();
-            Quaterniond jointRotation = new Quaterniond().rotationY(
-                    Math.toRadians(jointAngleDegrees)
-            );
-            Quaterniond inversePlateFrame = new Quaterniond(plateFacing.getRotation())
-                    .conjugate();
-            return parentFrame.mul(jointRotation).mul(inversePlateFrame).normalize();
+        private Quaterniond orientationForJointAngle(StabilizerAxis bearing, double jointAngleDegrees) {
+            return bearing.orientation(parentOrientation(bearing, new Quaterniond()), jointAngleDegrees);
         }
 
         private static double unwrapNear(double angle, double reference) {
             return reference + Mth.wrapDegrees(angle - reference);
         }
 
-        private void enforce(SwivelBearingBlockEntity bearing, SubLevelPhysicsSystem physicsSystem) {
+        private void enforce(StabilizerAxis bearing, SubLevelPhysicsSystem physicsSystem) {
             Level level = bearing.getLevel();
             if (!initialized || level == null
                     || level.getGameTime() - lastHeartbeat > HEARTBEAT_TOLERANCE_TICKS
                     || !isBound(bearing)) {
-                ACTIVE.remove(bearing);
+                if (ACTIVE.remove(bearing) != null) bearing.releaseLegacyControl();
                 return;
             }
             // Physics post-step callbacks run once for every loaded server
@@ -1977,7 +2021,7 @@ public final class LegacyBearingStabilizer {
             }
             SubLevel attached = SubLevelContainer.getContainer(level).getSubLevel(childId);
             if (!(attached instanceof ServerSubLevel child) || child.isRemoved()) {
-                ACTIVE.remove(bearing);
+                if (ACTIVE.remove(bearing) != null) bearing.releaseLegacyControl();
                 return;
             }
 
@@ -2021,12 +2065,13 @@ public final class LegacyBearingStabilizer {
             pipeline.resetVelocity(child);
             decoupleReady = true;
             suppressBoundConstraint(bearing);
+            if (bearing.swivel() == null) bearing.publishTarget(canonicalJointAngleDegrees(bearing, targetOrientation));
         }
 
-        private Vector3d offsetWorldAnchor(SwivelBearingBlockEntity bearing, Vector3d destination) {
+        private Vector3d offsetWorldAnchor(StabilizerAxis bearing, Vector3d destination) {
             worldAnchor(bearing, destination);
             Vector3d worldOffset = new Vector3d(localOffset);
-            SubLevel parent = Sable.HELPER.getContaining(bearing);
+            SubLevel parent = bearing.parentBody();
             if (parent != null) {
                 parent.logicalPose().transformNormal(worldOffset);
                 worldOffset.mul(parent.logicalPose().scale());
@@ -2034,21 +2079,10 @@ public final class LegacyBearingStabilizer {
             return destination.add(worldOffset);
         }
 
-        private void projectTargetOntoJoint(SwivelBearingBlockEntity bearing) {
-            BlockPos platePos = bearing.getPlatePos();
-            if (platePos == null || bearing.getLevel() == null) {
-                return;
-            }
-            BlockState plateState = bearing.getLevel().getBlockState(platePos);
-            if (!plateState.hasProperty(SwivelBearingPlateBlock.FACING)) {
-                return;
-            }
+        private void projectTargetOntoJoint(StabilizerAxis bearing) {
+            if (bearing.getLevel() == null || bearing.childFrame() == null) return;
             double jointAngle = canonicalJointAngleDegrees(bearing, targetOrientation);
-            targetOrientation.set(orientationForJointAngle(
-                    bearing,
-                    plateState.getValue(SwivelBearingPlateBlock.FACING),
-                    jointAngle
-            ));
+            targetOrientation.set(orientationForJointAngle(bearing, jointAngle));
         }
 
         private static void cancelAxialVelocity(

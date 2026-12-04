@@ -7,14 +7,17 @@ No upstream repository URL or Git revision was supplied with it.
 Source is kept separately in third_party/copypoly in the Fire Control project.
 
 MIT-covered JAR entries:
-  com/caca/copypoly/**
-  assets/copypoly/**
-  data/copypoly/**
-  copypoly.mixins.json
+  com/hooya/stabilizedturret/copypoly/**
+  assets/create_fire_control_armor/**
+  create_fire_control.copypoly.mixins.json
   com/hooya/stabilizedturret/client/armor/PolyArmorModel*.class
   data/create/tags/block/copycat_deny.json
   assets/create_fire_control/blockstates/camouflaged_polyhedral_armor.json
+  assets/create_fire_control/models/block/camouflaged_polyhedral_armor.json
   assets/create_fire_control/models/item/camouflaged_polyhedral_armor.json
+  assets/create_fire_control/shaders/core/armor_overlay.*
+  data/create_fire_control/recipe/camouflaged_polyhedral_armor.json
+  data/create_fire_control/advancement/recipes/decorations/camouflaged_polyhedral_armor.json
   data/create_fire_control/loot_table/blocks/camouflaged_polyhedral_armor.json
   The create_fire_control:camouflaged_polyhedral_armor entry in the shared pickaxe tag.
 
@@ -30,10 +33,11 @@ Integration uses host build configuration, metadata,
 the shared pickaxe tag and a Fire Control creative-tab reference.
 Original source hashes and import details are in the separate source tree.
 
-The bundled component retains mod ID copypoly. Its block, item and block entity
-use create_fire_control:camouflaged_polyhedral_armor; registry aliases preserve
-copypoly:copycat_polyhedron palettes, saved block entities, items and schematics.
-Do not install another standalone CopyPoly JAR alongside this distribution.
+The bundled component registers under create_fire_control. Its block, item and
+block entity use create_fire_control:camouflaged_polyhedral_armor. Standalone
+CopyPoly can load alongside Fire Control and supplies copypoly:copycat_polyhedron.
+When standalone CopyPoly is absent, registry aliases read that old ID as Fire
+Control armor.
 
 CopyPoly remains MIT. This statement does not apply MIT to Create: Fire
 Control's own code or assets. Fire Control's own license is

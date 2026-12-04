@@ -24,13 +24,13 @@ Aeronautics/Simulated 1.3.2，未将未测试的旧 Sable 版本继续标为支�
 | CopyPoly 编译与打包接入 | `gradle/copypoly.gradle` | 火控自身许可 |
 | 已有 Drive-By-Wire 来源代码、模型等资源 | `META-INF/notices/drivebywire.txt` 与 `drivebywire-model.txt` | 原 MIT |
 
-没有把 CopyPoly 重命名到火控包。原始源码清单、哈希和导入改动说明保留在
-独立目录。发行包同时提供 `create_fire_control` 和 `copypoly` 两个模组 ID，
-通过注册表别名读取旧 `copypoly:copycat_polyhedron` 世界、方块实体和物品数据；
-玩家只需安装火控 JAR，不能重复安装独立 CopyPoly。
+火控内置的编辑器使用 `com.hooya.stabilizedturret.copypoly` 包，注册到
+`create_fire_control`。独立 CopyPoly 可以同时加载。只有在独立 CopyPoly
+缺席时，旧 ID `copypoly:copycat_polyhedron` 才通过别名迁移为火控装甲。
+两者同时加载时，旧 ID 归独立 CopyPoly。原始源码清单与导入时的哈希保留在独立目录。
 
 NeoForge 的顶层 `license` 是整个模组文件的描述，因此写明火控原创部分保留
-所有权利、仓库内其他第三方内容为 MIT（虎式 I 音效除外）；独立条目、版权声明及许可证
+所有权利、仓库内其他第三方内容为 MIT（虎式 I 音效除外）；版权声明及许可证
 全文也明确标识 MIT。该声明不将火控原创代码授权为 MIT。
 
 ## 构建与验证
@@ -42,7 +42,7 @@ NeoForge 的顶层 `license` 是整个模组文件的描述，因此写明火控
 ```
 
 `testCopypoly` 运行上游 JUnit 测试，独立于火控现有测试；`check` 会包含它。
-`assemble` 验证生产类、完整资源、双模组元数据、MIT 声明、合并标签与测试
+`assemble` 验证生产类、完整资源、独立的火控注册、MIT 声明、合并标签与测试
 排除情况，并生成火控发行 JAR 和仅含 CopyPoly 的 MIT 源码包。
 
 离线环境可用 `-PcopypolyJUnitDir=本地JUnit目录 --offline` 指定已有 JUnit 5
@@ -81,5 +81,5 @@ NeoForge 的顶层 `license` 是整个模组文件的描述，因此写明火控
   `screenshots/`；服务器通过报告位于
   `run/copypoly-integration/copypolyGameTestServer/logs/latest.log`。
 - 导入完整性：92 个上游文件的本地 SHA-256 与导入清单一致。
-- 发行内容检查覆盖全部生产类、资源、共享标签、双模组入口、独立许可证及测试排除。
+- 发行内容检查覆盖全部生产类、资源、共享标签、当时的双模组入口、独立许可证及测试排除。
 - 未测试完整玩家整合包、光影及其他渲染优化模组组合。

@@ -1,15 +1,23 @@
 package com.hooya.stabilizedturret.content.controller;
 
 import com.hooya.stabilizedturret.StabilizedTurret;
+import com.hooya.stabilizedturret.config.FireControlSettings;
 
 import net.minecraft.core.registries.Registries;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.damagesource.DamageTypes;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.Explosion;
+import net.minecraft.world.level.ExplosionDamageCalculator;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+
+import java.util.UUID;
 
 public final class MianbaoMissileDetonation {
     public static final float STANDARD_STRENGTH = 3.0F;
@@ -17,6 +25,22 @@ public final class MianbaoMissileDetonation {
     public static final float TRIPLED_STRENGTH = 6.0F * 3.0F;
     private static final String DETONATED_TAG = "CreateFireControlDetonated";
     static final String CAUSE_TAG = "CreateFireControlDetonationCause";
+    private static final ExplosionDamageCalculator ENTITY_ONLY = new ExplosionDamageCalculator() {
+        @Override
+        public boolean shouldBlockExplode(Explosion explosion, BlockGetter level, BlockPos pos,
+                                          BlockState state, float power) {
+            return false;
+        }
+    };
+
+    static void explode(ServerLevel level, Vec3 position, float strength) {
+        if (FireControlSettings.weaponBlockDamageEnabled()) {
+            level.explode(null, position.x, position.y, position.z, strength, Level.ExplosionInteraction.BLOCK);
+        } else {
+            level.explode(null, Explosion.getDefaultDamageSource(level, null), ENTITY_ONLY,
+                    position.x, position.y, position.z, strength, false, Level.ExplosionInteraction.BLOCK);
+        }
+    }
 
     public static void detonate(Entity missile) {
         detonate(missile, MianbaoMissileCompat.getWorldPosition(missile));
@@ -31,13 +55,25 @@ public final class MianbaoMissileDetonation {
     }
 
     public static void detonate(Entity missile, Vec3 position, float strength) {
+        detonate(missile, position, strength, null);
+    }
+
+    public static void detonate(Entity missile, Vec3 position, float strength, UUID targetBody) {
         if (!beginDetonation(missile, position)) return;
-        MianbaoMissileEffects.broadcastExplosion(missile, position, strength, false);
         ServerLevel level = MianbaoMissileCompat.getRootServerLevel(missile);
-        if (level != null && MianbaoMissileCompat.areRootChunksLoaded(missile, position, strength)) {
-            level.explode(null, position.x, position.y, position.z, strength,
-                    Level.ExplosionInteraction.BLOCK);
-            applyTripledNativeDamage(level, missile, position);
+        AircraftHitEffects.beforeExplosion(level, missile, targetBody);
+        MianbaoMissileEffects.broadcastExplosion(missile, position, strength, false);
+        if (level != null && !MianbaoMissileCompat.visualOnlyImpact(level, position)) {
+            boolean mathematical = MathematicalMissileManager.contains(missile);
+            double radius = mathematical ? strength * 2.0 : strength;
+            if (MianbaoMissileCompat.areRootChunksLoaded(missile, position, radius)) {
+                explode(level, position, strength);
+                applyTripledNativeDamage(level, missile, position);
+            } else if (mathematical && FireControlSettings.weaponBlockDamageEnabled()) {
+                MianbaoDeferredDetonation.queueMissileExplosion(
+                        level, missile.getUUID(), position, strength, true);
+                applyTripledNativeDamage(level, missile, position);
+            }
         }
         missile.discard();
     }
@@ -48,10 +84,15 @@ public final class MianbaoMissileDetonation {
     }
 
     public static void detonateWithoutDrops(Entity missile, Vec3 position, float strength) {
+        detonateWithoutDrops(missile, position, strength, null);
+    }
+
+    public static void detonateWithoutDrops(Entity missile, Vec3 position, float strength, UUID targetBody) {
         if (!beginDetonation(missile, position)) return;
-        MianbaoMissileEffects.broadcastExplosion(missile, position, strength, false);
         ServerLevel level = MianbaoMissileCompat.getRootServerLevel(missile);
-        if (level != null) {
+        AircraftHitEffects.beforeExplosion(level, missile, targetBody);
+        MianbaoMissileEffects.broadcastExplosion(missile, position, strength, false);
+        if (level != null && !MianbaoMissileCompat.visualOnlyImpact(level, position)) {
             MianbaoDeferredDetonation.explodeWithoutDrops(missile, position, strength);
             applyTripledNativeDamage(level, missile, position);
         }

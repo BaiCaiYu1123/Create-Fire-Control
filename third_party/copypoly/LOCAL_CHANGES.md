@@ -1,17 +1,17 @@
 # Local CopyPoly changes
 
 All 39 imported production Java files retain MIT/copyright headers.
-37 retain the original implementation. `Copypoly.java` changes the block, item
+At import, 37 kept the original implementation. `Copypoly.java` changes the block, item
 and block entity ID to `create_fire_control:camouflaged_polyhedral_armor` and adds
 legacy aliases; `PolyClient.java` follows that model ID. Translations now name
 the block/menu Camouflaged Polyhedral Armor (伪装多面体装甲). Recipe outputs,
 loot and block tags follow the new ID. `UPSTREAM_FILES.json` records both the
-supplied source SHA-256 and the actual local SHA-256, including these changes.
+supplied source SHA-256 and the local SHA-256 at the time of import.
 
 `fire_control_adapter/java/.../PolyArmorModel.java` adapts the original material
 projection renderer for exact damage meshes. It is explicitly MIT, credits
 caca and BaiCaiYu, and is packaged in the separate CopyPoly sources archive.
-`fire_control_adapter/java/com/caca/copypoly/client/ArmorEditorView.java` is an
+`fire_control_adapter/java/com/hooya/stabilizedturret/copypoly/client/ArmorEditorView.java` is an
 explicitly MIT facade over the original free camera, Sable-aware projection and
 overlay. It also aims the camera at the edited block when opening/resetting.
 Its point markers and axis labels reuse the original editor's pixel-scaled
@@ -51,3 +51,10 @@ surface and authored guides. Group menus can also refresh after the host clears 
 recorded holes in the participating blocks.
 The host projects each copied material onto the group draft surface in world and preview modes.
 The group editor can switch between copied textures and the translucent draft, with the choice saved by the host. Captured camera gestures use relative mouse motion without panel hover.
+
+## Standalone CopyPoly coexistence
+
+The bundled component uses the Fire Control Java package and registers the armor, menu,
+packets, recipes and models under the Fire Control ID. The standalone CopyPoly JAR keeps
+its own registries and Sable integration. Legacy armor aliases are registered when
+standalone CopyPoly is absent.

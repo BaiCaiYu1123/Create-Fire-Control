@@ -1,6 +1,6 @@
 package com.hooya.stabilizedturret.content.armor;
 
-import com.caca.copypoly.Copypoly;
+import com.hooya.stabilizedturret.copypoly.Copypoly;
 import com.hooya.stabilizedturret.registry.ModArmorUpgrades;
 import com.hooya.stabilizedturret.registry.ModItems;
 import com.mojang.serialization.MapCodec;

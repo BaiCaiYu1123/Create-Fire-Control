@@ -49,7 +49,9 @@ public final class MianbaoMissileRemoteSync {
         Vec3 velocity = MianbaoMissileCompat.getWorldVelocity(missile);
         Quaternionf rotation = MianbaoBallisticMissileCompat.renderRotation(missile);
         if (rotation == null) {
-            Vec3 direction = velocity.lengthSqr() < 1.0e-8
+            Vec3 direction = MianbaoAircraftRackCompat.usesImmediateRackRelease(missile)
+                    ? null : MianbaoAircraftGuidanceHandler.flightHeading(missile);
+            if (direction == null) direction = velocity.lengthSqr() < 1.0e-8
                     ? new Vec3(0.0, 1.0, 0.0) : velocity.normalize();
             rotation = new Quaternionf().rotationTo(
                     new Vector3f(0.0F, 1.0F, 0.0F),
@@ -61,7 +63,7 @@ public final class MianbaoMissileRemoteSync {
                 position.x, position.y, position.z, velocity.x, velocity.y, velocity.z,
                 rotation.x, rotation.y, rotation.z, rotation.w,
                 MianbaoBallisticMissileCompat.isDf26(missile),
-                root.getGameTime(), AirToAirMissileFlight.packetAge(missile), LandAttackMissileFlight.packetAge(missile));
+                root.getGameTime(), AirToAirMissileFlight.packetAge(missile), LandAttackMissileFlight.packetAge(missile), MianbaoRackScale.get(missile));
         // PlayerList also contains viewers inside Sable sublevels. Their
         // plot-space coordinates must be projected before the range test.
         for (ServerPlayer player : root.getServer().getPlayerList().getPlayers()) {

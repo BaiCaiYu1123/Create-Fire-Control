@@ -18,7 +18,7 @@ public final class GroundRadarEmitters {
         for (var controller : ControllerTracker.loadedControllers()) {
             Level owner = controller.getLevel();
             if (controller.isRemoved() || !sameWorld(level, owner)
-                    || controller.isAircraftRadarActive()) continue;
+                    || controller.hasAircraftRadar()) continue;
             BindingRef radar = controller.getBinding(BindingSlot.RADAR_BEARING);
             if (isEmitting(level, radar)) radars.add(radar);
         }

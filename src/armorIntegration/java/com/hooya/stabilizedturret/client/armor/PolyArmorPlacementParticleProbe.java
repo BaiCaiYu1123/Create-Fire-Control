@@ -1,7 +1,7 @@
 package com.hooya.stabilizedturret.client.armor;
 
-import com.caca.copypoly.*;
-import com.caca.copypoly.geometry.Polyhedron;
+import com.hooya.stabilizedturret.copypoly.*;
+import com.hooya.stabilizedturret.copypoly.geometry.Polyhedron;
 import com.hooya.stabilizedturret.StabilizedTurret;
 import com.hooya.stabilizedturret.content.armor.*;
 import com.mojang.logging.LogUtils;

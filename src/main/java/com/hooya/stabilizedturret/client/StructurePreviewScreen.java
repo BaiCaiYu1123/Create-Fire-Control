@@ -6,6 +6,9 @@ import com.hooya.stabilizedturret.client.preview.StructurePreviewMaterials;
 import com.hooya.stabilizedturret.client.preview.PreviewModelResources;
 import com.hooya.stabilizedturret.content.bearing.PreviewBearingSettings;
 import com.hooya.stabilizedturret.content.bearing.YawLimits;
+import com.hooya.stabilizedturret.content.bearing.custom.CustomBearingSettings;
+import com.hooya.stabilizedturret.content.controller.StabilizerControllerBlockEntity;
+import com.hooya.stabilizedturret.content.display.ConnectedDisplayBlockEntity;
 import com.hooya.stabilizedturret.network.*;
 import dev.ryanhcode.sable.Sable;
 import dev.ryanhcode.sable.api.sublevel.SubLevelContainer;
@@ -47,6 +50,7 @@ public final class StructurePreviewScreen extends Screen {
     private int pendingSince;
     private StructurePreviewStatePayload.Device editing;
     private double depression, elevation, speed, ox, oy, oz, leftLimit, rightLimit;
+    private double px, py, pz;
     private boolean reversed, hidden;
     private int centerDirection, fixedView;
     private double yaw = -35, pitch = 25, zoom = 1, panX, panY;
@@ -59,7 +63,7 @@ public final class StructurePreviewScreen extends Screen {
     private Component status = text("loading");
     private final List<AbstractWidget> sideWidgets = new ArrayList<>();
     private final List<Label> sideLabels = new ArrayList<>();
-    private final List<EditBox> numericFields = new ArrayList<>();
+    private final List<NumericField> numericFields = new ArrayList<>();
     private Button applyButton;
     private boolean sidebarCollapsed;
     private Button drawerToggle;
@@ -71,6 +75,7 @@ public final class StructurePreviewScreen extends Screen {
     private StructurePreviewRenderer.Target contextTarget;
     private StructurePreviewRenderer.Target rightClickTarget;
     private record Label(Component text, int y) {}
+    private record NumericField(EditBox box, double min, double max) {}
 
     public StructurePreviewScreen(Screen parent, BlockPos hostPos, UUID hostBody, boolean display,
                                   Consumer<StructurePreviewStatePayload.Device> onSaved) {
@@ -82,7 +87,12 @@ public final class StructurePreviewScreen extends Screen {
     }
     public static boolean available(BlockPos pos, UUID body) {
         var level=Minecraft.getInstance().level;
-        if (level==null || body==null) return false;
+        if (level==null) return false;
+        if (body==null) {
+            var host = level.getBlockEntity(pos);
+            return Sable.HELPER.getContaining(level, pos) == null
+                    && (host instanceof StabilizerControllerBlockEntity || host instanceof ConnectedDisplayBlockEntity);
+        }
         SubLevel sub=SubLevelContainer.getContainer(level).getSubLevel(body);
         if (sub==null || sub.isRemoved()) return false;
         var containing=Sable.HELPER.getContaining(sub.getLevel(),pos);
@@ -90,7 +100,7 @@ public final class StructurePreviewScreen extends Screen {
     }
     public static void accept(StructurePreviewStatePayload p) {
         if (Minecraft.getInstance().screen instanceof StructurePreviewScreen screen
-                && screen.hostPos.equals(p.pos()) && screen.hostBody.equals(p.body()) && screen.display==p.display()) screen.receive(p);
+                && screen.hostPos.equals(p.pos()) && Objects.equals(screen.hostBody, p.body()) && screen.display==p.display()) screen.receive(p);
     }
     private void receive(StructurePreviewStatePayload p) {
         if(closed)return;
@@ -102,9 +112,15 @@ public final class StructurePreviewScreen extends Screen {
         if (first) status=text("ready");
         if (pendingKey!=null) {
             var match=p.devices().stream().filter(d->key(d).equals(pendingKey)).findFirst().orElse(null);
-            if (match==null || pendingSettings.equals(match.settings())) {
-                if (match!=null) onSaved.accept(match);
-                status=text(match==null ? "stale" : "saved"); pendingKey=null;pendingSettings=null;editing=null;editorScroll=0;
+            var received = match == null ? null : match.settings();
+            boolean custom = pendingSettings.pivotOffset() != null;
+            boolean saved = received != null && (custom ? pendingSettings.withOffsets(pendingSettings.offset(), pendingSettings.pivotOffset())
+                    .equals(received.withOffsets(received.offset(), received.pivotOffset())) : pendingSettings.equals(received));
+            boolean geometryChanged = custom && (received == null
+                    || received.geometryRevision() != pendingSettings.geometryRevision());
+            if (saved || match == null || geometryChanged) {
+                if (saved) onSaved.accept(match);
+                status=text(saved ? "saved" : "stale"); pendingKey=null;pendingSettings=null;editing=null;editorScroll=0;
             }
         }
         if (changed) { updateMatrices(1); startSampling(); }
@@ -188,14 +204,24 @@ public final class StructurePreviewScreen extends Screen {
         editing=device; selectedKey=key(device); editorScroll=0;sidebarCollapsed=false;
         var s=device.settings(); depression=s.depression(); elevation=s.elevation(); speed=s.speed();
         ox=s.offset().x; oy=s.offset().y; oz=s.offset().z;
+        if (s.pivotOffset() != null) {
+            px=s.pivotOffset().x; py=s.pivotOffset().y; pz=s.pivotOffset().z;
+        }
         reversed=s.reversed(); hidden=s.headHidden(); leftLimit=s.limits().left();rightLimit=s.limits().right();centerDirection=s.limits().centerDirection();
         rebuild();
     }
     private void buildEditor() {
         int y=contentTop()+22-editorScroll;
-        field("offset_x",y,ox,-20,20,v->ox=v); y+=27;
-        field("offset_y",y,oy,-20,20,v->oy=v); y+=27;
-        field("offset_z",y,oz,-20,20,v->oz=v); y+=27;
+        boolean custom = editing.settings().pivotOffset() != null;
+        double max = custom ? CustomBearingSettings.MAX_OFFSET : 20;
+        field("offset_x",y,ox,-max,max,v->ox=v); y+=27;
+        field("offset_y",y,oy,-max,max,v->oy=v); y+=27;
+        field("offset_z",y,oz,-max,max,v->oz=v); y+=27;
+        if (custom) {
+            field("pivot_x",y,px,-max,max,v->px=v); y+=27;
+            field("pivot_y",y,py,-max,max,v->py=v); y+=27;
+            field("pivot_z",y,pz,-max,max,v->pz=v); y+=27;
+        }
         field("speed",y,speed,0,720,v->speed=v); y+=27;
         if(editing.role().equals("YAW")) {
             field("left",y,leftLimit,0,180,v->leftLimit=v);y+=27;
@@ -209,8 +235,10 @@ public final class StructurePreviewScreen extends Screen {
         }
         sideWidgets.add(addRenderableWidget(brass(toggle("reverse",reversed),b->{reversed=!reversed;b.setMessage(toggle("reverse",reversed));})
                 .bounds(sideX()+5,y,sidebarWidth()-10,20).build()));y+=27;
-        sideWidgets.add(addRenderableWidget(brass(toggle("hide_head",hidden),b->{hidden=!hidden;b.setMessage(toggle("hide_head",hidden));})
-                .bounds(sideX()+5,y,sidebarWidth()-10,20).build()));
+        if (!custom) {
+            sideWidgets.add(addRenderableWidget(brass(toggle("hide_head",hidden),b->{hidden=!hidden;b.setMessage(toggle("hide_head",hidden));})
+                    .bounds(sideX()+5,y,sidebarWidth()-10,20).build()));
+        }
         applyButton=addRenderableWidget(brass(text("apply"),b->save())
                 .bounds(sideX()+9,footerTop()-28,(sidebarWidth()-23)/2,18).build());
         addRenderableWidget(brass(Component.translatable("gui.cancel"),b->{editing=null;editorScroll=0;rebuild();})
@@ -230,15 +258,15 @@ public final class StructurePreviewScreen extends Screen {
                 box.setTextColor(valid?0xFFFFFF:0xFF7777);if(valid)setter.accept(v);
             }catch(NumberFormatException ignored){box.setTextColor(0xFF7777);}
         });
-        tooltip(box,text("range",min,max));sideWidgets.add(addRenderableWidget(box));numericFields.add(box);
+        tooltip(box,text("range",min,max));sideWidgets.add(addRenderableWidget(box));
+        numericFields.add(new NumericField(box, min, max));
         sideLabels.add(new Label(text(key),y+6));
     }
     private void updateEditorVisibility(){for(var w:sideWidgets)w.visible=w.getY()>=contentTop()+20&&w.getY()+w.getHeight()<=contentBottom();}
     private boolean validEditor(){
-        for(EditBox box:numericFields)try{
-            double v=Double.parseDouble(box.getValue()); if(!Double.isFinite(v))return false;
-            int i=numericFields.indexOf(box);double max=i<3?20:i==3?720:editing.role().equals("YAW")?180:i==4?90:89;
-            if(v<(i<3?-20:0)||v>max)return false;
+        for(var field:numericFields)try{
+            double v=Double.parseDouble(field.box().getValue());
+            if(!Double.isFinite(v)||v<field.min()||v>field.max())return false;
         }catch(NumberFormatException ignored){return false;}
         return true;
     }
@@ -246,12 +274,24 @@ public final class StructurePreviewScreen extends Screen {
         if(editing==null||pendingKey!=null||!validEditor())return;
         pendingKey=key(editing); pendingSince=ticks; status=text("saving");
         pendingSettings=new PreviewBearingSettings(depression,elevation,speed,reversed,hidden,new Vec3(ox,oy,oz),
-                new YawLimits(leftLimit,rightLimit,centerDirection)).clamped();
+                new YawLimits(leftLimit,rightLimit,centerDirection),
+                editing.settings().pivotOffset() == null ? null : new Vec3(px,py,pz),
+                editing.settings().geometryRevision()).clamped();
         PacketDistributor.sendToServer(new StructurePreviewSettingsPayload(hostPos,hostBody,display,editing.role(),editing.pos(),editing.body(),
                 pendingSettings));
     }
     private static String key(StructurePreviewStatePayload.Device d){return d.role()+":"+d.body()+":"+d.pos().asLong();}
-    private SubLevel reference(){return minecraft==null||minecraft.level==null?null:SubLevelContainer.getContainer(minecraft.level).getSubLevel(hostBody);}
+    private SubLevel reference(){
+        if (minecraft==null || minecraft.level==null) return null;
+        var container=SubLevelContainer.getContainer(minecraft.level);
+        if (hostBody!=null) return container.getSubLevel(hostBody);
+        if (state==null) return null;
+        for (UUID id:state.bodies()) {
+            var body=container.getSubLevel(id);
+            if (body!=null && !body.isRemoved()) return body;
+        }
+        return null;
+    }
     private void updateMatrices(float partialTick){
         bodyMatrices.clear();SubLevel reference=reference();if(reference==null||state==null)return;
         var container=SubLevelContainer.getContainer(minecraft.level);
@@ -516,7 +556,9 @@ public final class StructurePreviewScreen extends Screen {
         contextButton=null;
         if(inView(x,y)){zoom=Math.clamp(zoom*Math.pow(1.15,vertical),.15,30);return true;}
         if(!sidebarCollapsed&&x>=sideX()&&editing!=null){
-            int max=Math.max(0,(editing.role().equals("YAW")?9:8)*27+contentTop()+22-contentBottom());
+            int bottom = sideWidgets.stream().mapToInt(widget -> widget.getY() + widget.getHeight())
+                    .max().orElse(contentBottom());
+            int max = Math.max(0, bottom + editorScroll - contentBottom());
             int next=Math.clamp(editorScroll-(int)Math.round(vertical*23),0,max),delta=editorScroll-next;editorScroll=next;
             for(var w:sideWidgets)w.setY(w.getY()+delta);
             for(int i=0;i<sideLabels.size();i++){var l=sideLabels.get(i);sideLabels.set(i,new Label(l.text,l.y+delta));}

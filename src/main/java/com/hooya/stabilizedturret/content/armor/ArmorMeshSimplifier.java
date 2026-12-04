@@ -24,13 +24,13 @@ final class ArmorMeshSimplifier {
         return new EditableArmorMesh(result,triangles,kinds,guides);
     }
     static EditableArmorMesh simplify(EditableArmorMesh source) {
-        source.validate();
+        boolean closed = isValid(source);
         Set<Integer> protectedVertices = new HashSet<>();
         for (var g : source.guides()) {
             protectedVertices.add(g.a());
             protectedVertices.add(g.b());
         }
-        var faces = contract(source.vertices(),source.triangles(),protectedVertices,1e-12);
+        var faces = contract(source.vertices(),source.triangles(),protectedVertices,1e-12,!closed);
         Set<Integer> used = new HashSet<>(protectedVertices);
         for (var t : faces) for (int id : t.indices()) used.add(id);
         if (used.size() == source.vertices().size()) return source;
@@ -46,11 +46,23 @@ final class ArmorMeshSimplifier {
         var simplified = new EditableArmorMesh(vertices,
             faces.stream().map(t -> new Triangle(index[t.a()],index[t.b()],index[t.c()])).toList(),
             kinds,source.guides().stream().map(e -> new Edge(index[e.a()],index[e.b()])).toList());
-        simplified.validate();
-        return simplified;
+        return closed && !isValid(simplified) ? source : simplified;
+    }
+
+    private static boolean isValid(EditableArmorMesh mesh) {
+        try {
+            mesh.validate();
+            return true;
+        } catch (IllegalArgumentException unfinished) {
+            return false;
+        }
     }
 
     private static List<Triangle> contract(List<Vec3> points,List<Triangle> faces,Set<Integer> protect,double planeTolerance) {
+        return contract(points,faces,protect,planeTolerance,false);
+    }
+
+    private static List<Triangle> contract(List<Vec3> points,List<Triangle> faces,Set<Integer> protect,double planeTolerance,boolean draft) {
         boolean progress=true;
         while(progress){progress=false;
             var incident=new ArrayList<List<Integer>>(points.size());var neighbors=new ArrayList<Set<Integer>>(points.size());
@@ -59,7 +71,8 @@ final class ArmorMeshSimplifier {
             for(int v=0;v<points.size()&&!progress;v++){
                 if(protect.contains(v)||incident.get(v).isEmpty())continue;
                 for(int target:neighbors.get(v)){
-                    int common=0;for(int n:neighbors.get(v))if(neighbors.get(target).contains(n))common++;if(common!=2)continue;
+                    int common=0;for(int n:neighbors.get(v))if(neighbors.get(target).contains(n))common++;
+                    if (draft ? !canContractDraft(points,faces,incident.get(v),v,target,common) : common!=2) continue;
                     boolean valid=true;for(int f:incident.get(v)){
                         var t=faces.get(f);Vec3 a=points.get(t.a()),b=points.get(t.b()),c=points.get(t.c()),normal=ArmorMesh.unit(b.subtract(a).cross(c.subtract(a)));
                         if(Math.abs(normal.dot(points.get(target).subtract(points.get(v))))>planeTolerance){valid=false;break;}
@@ -74,6 +87,36 @@ final class ArmorMeshSimplifier {
             }
         }
         return faces;
+    }
+    // Require a single consistently oriented fan around the vertex being removed.
+    private static boolean canContractDraft(List<Vec3> points,List<Triangle> faces,List<Integer> incident,int id,int target,int common) {
+        var fan = new HashMap<Integer,Integer>();
+        var successors = new HashSet<Integer>();
+        for (int face : incident) {
+            int[] corners = faces.get(face).indices();
+            int pivot = corners[0] == id ? 0 : corners[1] == id ? 1 : 2;
+            int from = corners[(pivot+1)%3], to = corners[(pivot+2)%3];
+            if (from == to || from == id || to == id || fan.put(from,to) != null || !successors.add(to)) return false;
+            var a = points.get(from).subtract(points.get(id));
+            var b = points.get(to).subtract(points.get(id));
+            if (a.cross(b).lengthSqr() < 1e-18) return false;
+        }
+        var starts = fan.keySet().stream().filter(n -> !successors.contains(n)).toList();
+        if (starts.size() > 1) return false;
+        int start = starts.isEmpty() ? fan.keySet().iterator().next() : starts.getFirst();
+        int count = 0, next = start;
+        do {
+            Integer destination = fan.get(next);
+            if (destination == null) break;
+            next = destination;
+            if (++count > fan.size()) return false;
+        } while (next != start);
+        if (count != fan.size()) return false;
+        if (starts.isEmpty()) return common == 2;
+        if (common != 1 || (target != start && target != next)) return false;
+        var first = points.get(start).subtract(points.get(id));
+        var last = points.get(next).subtract(points.get(id));
+        return first.dot(last) < 0 && first.cross(last).lengthSqr() <= 1e-24;
     }
     private ArmorMeshSimplifier(){}
 }

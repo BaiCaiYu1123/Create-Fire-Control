@@ -1,0 +1,9 @@
+{
+  "required": true,
+  "package": "com.hooya.stabilizedturret.mixin.bearing.custom",
+  "compatibilityLevel": "JAVA_21",
+  "minVersion": "0.8",
+  "mixins": ["CustomBearingAssemblyMixin", "RotationPropagatorAccessor"],
+  "client": ["CustomBearingPickMixin", "CustomBearingPhysicalPreviewMixin"],
+  "injectors": {"defaultRequire": 1}
+}

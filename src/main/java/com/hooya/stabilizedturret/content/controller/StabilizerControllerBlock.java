@@ -115,9 +115,9 @@ public class StabilizerControllerBlock extends BaseEntityBlock {
                         controller.getRadarHudScale(),
                         controller.getRadarHudX(),
                         controller.getRadarHudY(),
-                        controller.getAircraftRadarRange(),
-                        controller.getAircraftRadarHorizontalHalfAngle(),
-                        controller.getAircraftRadarVerticalAngle(),
+                        controller.getAircraftRadarPresets(),
+                        controller.getAircraftRadarSettingsAngles(),
+                        controller.getAircraftRadarCaptureAngles(),
                         controller.getAircraftProximityFuseRange(),
                         controller.getAircraftFuseSafetySeconds(),
                         controller.getAircraftRadarMinimumTargetSpeed(),
@@ -163,7 +163,9 @@ public class StabilizerControllerBlock extends BaseEntityBlock {
                                 .map(device -> new OpenControllerPayload.BoundDevice(
                                         device.slot().name(),
                                         device.index(),
-                                        level.getBlockState(device.ref().pos())
+                                        device.ref().isCustomBearing()
+                                                ? "block.create_fire_control.custom_bearing"
+                                                : level.getBlockState(device.ref().pos())
                                                 .getBlock().getDescriptionId(),
                                         device.ref().pos(),
                                         device.ref().subLevelId() != null,

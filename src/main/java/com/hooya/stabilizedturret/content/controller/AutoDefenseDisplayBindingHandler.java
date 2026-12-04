@@ -1,6 +1,8 @@
 package com.hooya.stabilizedturret.content.controller;
 
 import com.hooya.stabilizedturret.StabilizedTurret;
+import com.hooya.stabilizedturret.content.bearing.custom.CustomBearingEntity;
+import com.hooya.stabilizedturret.content.bearing.custom.CustomBearings;
 import com.hooya.stabilizedturret.content.display.ConnectedDisplayBlockEntity;
 import com.hooya.stabilizedturret.content.display.ConnectedDisplayBlock;
 import com.hooya.stabilizedturret.content.display.ConnectedDisplayConsoleBlockEntity;
@@ -103,11 +105,40 @@ public final class AutoDefenseDisplayBindingHandler {
     private static void sendCandidates(ServerPlayer player,ConnectedDisplayBlockEntity display) {
         BindingSessionPayload.send(player,bindingPayload(display,Sable.HELPER.projectOutOfSubLevel(player.level(),player.position())));
     }
+
+    public static boolean bindCustomBearing(ServerPlayer player, CustomBearingEntity bearing) {
+        var pending = PENDING.get(player.getUUID());
+        if (pending == null) return false;
+        Level level = player.level();
+        if (pending.expiresAt() < level.getGameTime()
+                || !(pending.source().resolve(level) instanceof ConnectedDisplayBlockEntity display)) {
+            cancel(player);
+            return true;
+        }
+        if (!bearing.fireControl().canBind()) {
+            player.displayClientMessage(Component.translatable("message.create_fire_control.binding.custom_dynamic"), true);
+            return true;
+        }
+        var ref = BindingRef.capture(bearing);
+        if (display.isBound(ref)) {
+            cancel(player);
+            return true;
+        }
+        var role = bearing.fireControl().defaultRole();
+        if (!display.bind(role, ref)) return false;
+        PENDING.put(player.getUUID(), new PendingBinding(pending.source(),
+                level.getGameTime() + BINDING_TIMEOUT_TICKS, pending.lease()));
+        sendCandidates(player, display);
+        player.displayClientMessage(Component.translatable("message.create_fire_control.binding.success", role.displayName()), true);
+        return true;
+    }
     private static BindingSessionPayload bindingPayload(ConnectedDisplayBlockEntity display,Vec3 observer) {
         Level level=display.getLevel();
         if(level==null)return new BindingSessionPayload(true,java.util.List.of());
         Set<Target> bound=new HashSet<>();
-        display.getDevices().forEach(device->bound.add(new Target(device.ref().pos(),device.ref().subLevelId())));
+        display.getDevices().forEach(device->{
+            if (!device.ref().isCustomBearing()) bound.add(new Target(device.ref().pos(),device.ref().subLevelId()));
+        });
         LinkedHashSet<BindingSessionPayload.Candidate> candidates=new LinkedHashSet<>();
         for(Target target:bound)candidates.add(new BindingSessionPayload.Candidate(target.pos(),target.subLevelId(),true));
         BindingCandidateCollector.collect(level,display.getBlockPos(),observer,(pos,body)->{
@@ -119,6 +150,7 @@ public final class AutoDefenseDisplayBindingHandler {
                     :StabilizerBindingHandler.detectBindingSlot(level,pos);
             if(supported(slot))candidates.add(new BindingSessionPayload.Candidate(pos,body,bound.contains(new Target(pos,body))));
         });
+        candidates.addAll(CustomBearings.bindingCandidates(level, observer, display::isBound));
         return new BindingSessionPayload(true,java.util.List.copyOf(candidates));
     }
     private static boolean supported(BindingSlot slot) {

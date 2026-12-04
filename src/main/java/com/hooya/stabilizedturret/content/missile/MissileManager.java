@@ -234,6 +234,16 @@ public final class MissileManager implements AutoCloseable {
 
     public VirtualMissile get(UUID id) { return missiles.get(id); }
 
+    public static VirtualMissile find(ServerLevel level, UUID id) {
+        MissileManager manager = MANAGERS.get(level);
+        return manager == null ? null : manager.get(id);
+    }
+
+    public static Collection<VirtualMissile> missiles(ServerLevel level) {
+        MissileManager manager = MANAGERS.get(level);
+        return manager == null ? List.of() : manager.missiles();
+    }
+
     public static List<RwrThreat> collectRwrMissileThreats(
             StabilizerControllerBlockEntity receiver, Set<UUID> structure, AABB bounds) {
         MissileManager manager = MANAGERS.get(receiver.getLevel());
@@ -255,6 +265,11 @@ public final class MissileManager implements AutoCloseable {
     }
     public Collection<VirtualMissile> missiles() {
         return Collections.unmodifiableCollection(missiles.values());
+    }
+
+    public static void cancel(ServerLevel level, UUID id) {
+        MissileManager manager = MANAGERS.get(level);
+        if (manager != null) manager.cancel(id);
     }
 
     public void cancel(UUID id) {

@@ -17,6 +17,7 @@ import java.util.WeakHashMap;
 
 /** Supplies only trigger/pose to native gunfire; ammunition and ballistics remain native. */
 public final class MianbaoNativeGunfire {
+    public static final String CONTROLLED_STATION_ROUND = "CreateFireControlNativeStationRound";
     private static final ThreadLocal<StationCommand> STATION_COMMAND = new ThreadLocal<>();
     private static final ThreadLocal<MountedShot> MOUNTED_SHOT = new ThreadLocal<>();
     private static final Map<Object, Long> STATION_TICKS = new WeakHashMap<>();
@@ -65,6 +66,12 @@ public final class MianbaoNativeGunfire {
         StationCommand command = STATION_COMMAND.get();
         return command == null ? nativeTrigger
                 : command.trigger || command.includeNativeTrigger && nativeTrigger;
+    }
+
+    public static void markStationRound(Entity shell) {
+        if (STATION_COMMAND.get() != null) {
+            shell.getPersistentData().putBoolean(CONTROLLED_STATION_ROUND, true);
+        }
     }
 
     /** The machine-gun key must never select or latch the separate anti-tank missile. */

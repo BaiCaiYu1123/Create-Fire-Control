@@ -25,19 +25,21 @@ final class ControllerStrengthIntegration {
         BlockPos hub=new BlockPos(4,240,6),sink=hub.east(),secondSink=hub.north();
         player.setPos(4.5,240,6.5);
         ItemStack remote=RemoteControllerApi.createController();player.setItemInHand(InteractionHand.MAIN_HAND,remote);
-        require(new Binding(Chord.of(primary),"",ItemStack.EMPTY,ItemStack.EMPTY,true).signalStrength()==16,"old API constructor defaults to 16");
+        require(new Binding(Chord.of(primary),"",ItemStack.EMPTY,ItemStack.EMPTY,true).signalStrength()==15,"old API constructor defaults to 15");
         CompoundTag legacy=ControllerSettings.data(remote);
         ControllerSettings.putBindings(legacy,List.of(new ControllerSettings.Binding(primary.channel(),"",ItemStack.EMPTY,ItemStack.EMPTY,true)),level.registryAccess());
         CompoundTag entry=legacy.getList("Bindings",Tag.TAG_COMPOUND).getCompound(0);entry.remove("SignalStrength");
-        require(ControllerSettings.bindings(legacy,level.registryAccess()).getFirst().signalStrength()==16,"old item data defaults to 16");
-        for(int malformed:new int[]{-99,999}) {
-            entry.putInt("SignalStrength",malformed);ControllerSettings.write(remote,legacy);
+        require(ControllerSettings.bindings(legacy,level.registryAccess()).getFirst().signalStrength()==15,"old item data defaults to 15");
+        entry.putInt("SignalStrength",16);
+        require(ControllerSettings.bindings(legacy,level.registryAccess()).getFirst().signalStrength()==15,"legacy strength 16 is read as 15");
+        for(int outOfRange:new int[]{-99,16,999}) {
+            entry.putInt("SignalStrength",outOfRange);ControllerSettings.write(remote,legacy);
             ControllerSessions.handle(player,new WirelessControllerActionPayload(WirelessControllerActionPayload.CONFIG,legacy));
             var editors=ControllerSessions.class.getDeclaredField("EDITORS");editors.setAccessible(true);
             CompoundTag request=legacy.copy();request.putUUID("EditToken",(UUID)((Map<?,?>)editors.get(null)).get(player.getUUID()));
             ControllerSessions.handle(player,new WirelessControllerActionPayload(WirelessControllerActionPayload.SAVE,request));
             int saved=ControllerSettings.data(remote).getList("Bindings",Tag.TAG_COMPOUND).getCompound(0).getInt("SignalStrength");
-            require(saved==(malformed<0?0:16),"authenticated server SAVE normalizes out-of-range strength");
+            require(saved==(outOfRange<0?0:15),"authenticated server SAVE normalizes out-of-range strength");
         }
         if(RemoteControllerApi.wiresAvailable()) {
             level.setBlockAndUpdate(hub,ModBlocks.WIRELESS_SIGNAL_PROCESSOR.get().defaultBlockState());
@@ -50,7 +52,7 @@ final class ControllerStrengthIntegration {
         Probe probe=new Probe(hub,new ItemStack(Items.DIAMOND));
         Create.REDSTONE_LINK_NETWORK_HANDLER.addToNetwork(level,probe);
         try {
-            for(int strength:new int[]{0,1,7,16}) {
+            for(int strength:new int[]{0,1,7,15}) {
                 Configuration config=new Configuration(Key.keyboard(258),Color.ORIGINAL,List.of(
                         new Binding(Chord.of(primary,secondary),"Numeric",new ItemStack(Items.DIAMOND),ItemStack.EMPTY,true,strength),
                         new Binding(Chord.of(wireOnly),"",ItemStack.EMPTY,ItemStack.EMPTY,true,9)));
@@ -76,7 +78,7 @@ final class ControllerStrengthIntegration {
                 if(RemoteControllerApi.wiresAvailable())require(edn.stratodonut.drivebywire.wire.WireNetworkManager.get(level).getSignalAt(secondSink,Direction.SOUTH)==0,"stop clears wired output");
             }
         } finally {Create.REDSTONE_LINK_NETWORK_HANDLER.removeFromNetwork(level,probe);}
-        System.out.println("PASS: numeric 0/1/7/16 Create receivers and wired sink values, independent wire-only strength, chord release, stop, legacy defaults and authenticated SAVE validation");
+        System.out.println("PASS: numeric 0/1/7/15 Create receivers and wired sink values, independent wire-only strength, chord release, stop, legacy defaults and authenticated SAVE validation");
     }
     private static final class Probe implements IRedstoneLinkable {
         final BlockPos pos;final Couple<RedstoneLinkNetworkHandler.Frequency> frequency;int value;

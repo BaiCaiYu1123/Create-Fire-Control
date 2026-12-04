@@ -6,6 +6,9 @@ import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.JumpInsnNode;
+import org.objectweb.asm.tree.LdcInsnNode;
+import org.objectweb.asm.tree.MethodInsnNode;
 import org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin;
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
 
@@ -14,7 +17,7 @@ import java.io.InputStream;
 import java.util.List;
 import java.util.Set;
 
-/** Selects the CBC/Sable collision bridge from the methods present in CBC. */
+/** Selects compatibility mixins from the mods and bytecode available at startup. */
 public final class StabilizedTurretMixinPlugin implements IMixinConfigPlugin {
     private static final String CBC_CALLBACK =
             "rbasamoyai.createbigcannons.compat.sable.ShellSubLevelImpactCallback";
@@ -73,6 +76,11 @@ public final class StabilizedTurretMixinPlugin implements IMixinConfigPlugin {
     private static final String SHOULDER_SURFING_AERO_MOD_ID = "shouldersurfingaero";
     private static final String CBC_AT_MOD_ID = "cbc_at";
     private static final String MIANBAO_MOD_ID = "mianbaos_modernwarfare";
+    static final String MIANBAO_CRUISE_TRAIL_DESCRIPTOR =
+            "(Lnet/minecraft/world/level/LevelAccessor;DDDLnet/minecraft/world/entity/Entity;)V";
+    static final String MIANBAO_CRUISE_SMOKE_OWNER =
+            "net/mcreator/myfirstmod/procedures/RocketmissiletrailsmokeProcedure";
+    private static final String MIANBAO_EXHAUST_API_OWNER = "net/mcreator/myfirstmod/api/MissileExhaustApi";
     private static final String MIANBAO_CRUISE_EXPLOSION_MIXIN =
             "com.hooya.stabilizedturret.mixin.MianbaoCruiseExplosionProcedureMixin";
     private static final String MIANBAO_BALLISTIC_DETONATION_MIXIN =
@@ -126,6 +134,7 @@ public final class StabilizedTurretMixinPlugin implements IMixinConfigPlugin {
     private boolean createBigCannonsLoaded;
     private boolean cbcModernWarfareLoaded;
     private boolean terminalBallisticsLoaded;
+    private boolean terminalBallisticsOutcomeSyncAvailable;
     private boolean terminalBallisticsMzHookAvailable;
     private boolean yuushyaModellingLoaded;
     private boolean qModelingLoaded;
@@ -151,6 +160,9 @@ public final class StabilizedTurretMixinPlugin implements IMixinConfigPlugin {
         createBigCannonsLoaded = isModLoaded("createbigcannons");
         cbcModernWarfareLoaded = isModLoaded("cbcmodernwarfare");
         terminalBallisticsLoaded = isModLoaded("cbc_terminal_ballistics");
+        terminalBallisticsOutcomeSyncAvailable = terminalBallisticsLoaded
+                && hasMethod(TERMINAL_BALLISTICS_IMPACT_SERVICE, "syncImpactOutcome",
+                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/Entity;Ljava/lang/String;Lnet/minecraft/world/phys/Vec3;Lnet/minecraft/world/phys/Vec3;ZLnet/minecraft/core/BlockPos;)V");
         terminalBallisticsMzHookAvailable = terminalBallisticsLoaded
                 && hasMethod(TERMINAL_BALLISTICS_IMPACT_SERVICE,
                 "triggerExplosiveBlockHit");
@@ -178,13 +190,26 @@ public final class StabilizedTurretMixinPlugin implements IMixinConfigPlugin {
 
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
+        if (mixinClassName.endsWith(".FtbUltimineArmorRepairMixin")) {
+            return isModLoaded("ftbultimine") && hasMethod(targetClassName, "dispatchRightClick",
+                    "(Ldev/ftb/mods/ftbultimine/api/shape/ShapeContext;Lnet/minecraft/world/InteractionHand;"
+                            + "Ldev/ftb/mods/ftbultimine/FTBUltiminePlayerData;)I");
+        }
+        if (mixinClassName.endsWith(".PolyArmorTerminalLegacyRicochetMixin")
+                || mixinClassName.endsWith(".client.PolyArmorTerminalRicochetMixin")) {
+            return terminalBallisticsOutcomeSyncAvailable;
+        }
+        if (mixinClassName.endsWith(".mixin.PolyArmorTerminalRicochetMixin")) {
+            return terminalBallisticsLoaded && !terminalBallisticsOutcomeSyncAvailable;
+        }
         if (mixinClassName.endsWith(".TerminalArmorInspectionOverlayMixin")
-                || mixinClassName.endsWith(".PolyArmorTerminalRicochetMixin")
                 || mixinClassName.endsWith(".EquivalentArmorTerminalInspectorMixin")
                 || mixinClassName.endsWith(".PolyArmorTerminalImpactMixin")
                 || mixinClassName.endsWith(".PolyArmorTerminalInspectionMixin")
                 || mixinClassName.endsWith(".PolyArmorTerminalIntegrityMixin"))
             return terminalBallisticsLoaded;
+        if (mixinClassName.endsWith(".EquivalentArmorNativeRicochetMixin"))
+            return targetClassName.startsWith("riftyboi.") ? cbcModernWarfareLoaded : createBigCannonsLoaded;
         if (mixinClassName.endsWith(".EquivalentArmorInspectionMixin")
                 || mixinClassName.endsWith(".EquivalentArmorProjectileMixin")
                 || mixinClassName.endsWith(".EquivalentArmorBlockStateMixin")
@@ -209,6 +234,9 @@ public final class StabilizedTurretMixinPlugin implements IMixinConfigPlugin {
         if (mixinClassName.endsWith(".MianbaoOrdinaryAaInventoryMixin")) {
             return mianbaoLoaded && hasMethod(targetClassName, "execute", "(Lnet/minecraft/world/item/ItemStack;D)Z");
         }
+        if (mixinClassName.endsWith(".MianbaoCruiseExhaustWindowMixin")) {
+            return mianbaoLoaded && hasLegacyCruiseExhaustWindow(targetClassName);
+        }
         if (mixinClassName.endsWith(".MianbaoOrdinaryAaTrailMixin")
                 || mixinClassName.endsWith(".MianbaoConfigurableEngineMixin")
                 || mixinClassName.endsWith(".MianbaoConfigurableImmediateBoostMixin")
@@ -220,7 +248,9 @@ public final class StabilizedTurretMixinPlugin implements IMixinConfigPlugin {
         }
         if (mixinClassName.endsWith(".MianbaoConfigurableAt7BoostMixin")) return mianbaoLoaded && hasMethod(targetClassName, "execute",
                 "(Lnet/minecraft/world/level/LevelAccessor;DDDLnet/minecraft/world/entity/Entity;Lnet/minecraft/world/entity/Entity;)V");
-        if (mixinClassName.endsWith(".MianbaoBombRackSignalMixin")) return mianbaoLoaded;
+        if (mixinClassName.endsWith(".MianbaoBombRackSignalMixin")
+                || mixinClassName.endsWith(".MianbaoBlockDamageCommandMixin")
+                || mixinClassName.endsWith(".MianbaoEarthPenetratorBlockDamageMixin")) return mianbaoLoaded;
         if (mixinClassName.endsWith("WirelessProcessorChannelsMixin")
                 || mixinClassName.endsWith("ControllerWireSelectionAccessor")) return isModLoaded("drivebywire");
         if ("com.hooya.stabilizedturret.mixin.MianbaoNativeStationGunfireMixin".equals(mixinClassName)
@@ -263,7 +293,9 @@ public final class StabilizedTurretMixinPlugin implements IMixinConfigPlugin {
                     && hasMethod("dev.noxora.createfpsoptimizer.OptimizationController", "allowParticle",
                     "(Lnet/minecraft/core/particles/ParticleOptions;DDD)Z");
         }
-        if (CBC_PROJECTILE_MZ_DETONATION_MIXIN.equals(mixinClassName)) return createBigCannonsLoaded;
+        if (CBC_PROJECTILE_MZ_DETONATION_MIXIN.equals(mixinClassName)
+                || mixinClassName.endsWith(".ManagedCannonLaunchMixin")
+                || mixinClassName.endsWith(".ManagedCannonTickMixin")) return createBigCannonsLoaded;
         if (TERMINAL_BALLISTICS_MZ_DETONATION_MIXIN.equals(mixinClassName)) {
             return terminalBallisticsMzHookAvailable;
         }
@@ -340,9 +372,7 @@ public final class StabilizedTurretMixinPlugin implements IMixinConfigPlugin {
     }
 
     private static int readCallbackSignatureMask() {
-        String resource = CBC_CALLBACK.replace('.', '/') + ".class";
-        ClassLoader loader = Thread.currentThread().getContextClassLoader();
-        try (InputStream stream = loader.getResourceAsStream(resource)) {
+        try (InputStream stream = openClassResource(CBC_CALLBACK)) {
             if (stream == null) {
                 return 0;
             }
@@ -382,9 +412,7 @@ public final class StabilizedTurretMixinPlugin implements IMixinConfigPlugin {
             String methodName,
             String expectedDescriptor
     ) {
-        String resource = className.replace('.', '/') + ".class";
-        ClassLoader loader = Thread.currentThread().getContextClassLoader();
-        try (InputStream stream = loader.getResourceAsStream(resource)) {
+        try (InputStream stream = openClassResource(className)) {
             if (stream == null) return false;
             boolean[] found = {false};
             new ClassReader(stream).accept(new ClassVisitor(Opcodes.ASM9) {
@@ -408,6 +436,47 @@ public final class StabilizedTurretMixinPlugin implements IMixinConfigPlugin {
         } catch (IOException | RuntimeException | LinkageError ignored) {
             return false;
         }
+    }
+
+    private static boolean hasLegacyCruiseExhaustWindow(String className) {
+        try (InputStream stream = openClassResource(className)) {
+            if (stream == null) return false;
+            ClassNode target = new ClassNode();
+            new ClassReader(stream).accept(target, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+            for (var method : target.methods) {
+                if (!"execute".equals(method.name) || !MIANBAO_CRUISE_TRAIL_DESCRIPTOR.equals(method.desc)) continue;
+
+                JumpInsnNode windowEnd = null;
+                for (var instruction : method.instructions) {
+                    if (instruction instanceof LdcInsnNode constant && Double.valueOf(75.0).equals(constant.cst)) {
+                        // Require a unique upper-bound comparison inside the injection slice.
+                        var compare = constant.getNext();
+                        if (windowEnd != null || compare == null || compare.getOpcode() != Opcodes.DCMPG
+                                || !(compare.getNext() instanceof JumpInsnNode branch)
+                                || branch.getOpcode() != Opcodes.IFGT) {
+                            return false;
+                        }
+                        windowEnd = branch;
+                    } else if (instruction instanceof MethodInsnNode call && call.getOpcode() == Opcodes.INVOKESTATIC) {
+                        if (MIANBAO_EXHAUST_API_OWNER.equals(call.owner) && "inPoweredWindow".equals(call.name)) {
+                            return false;
+                        }
+                        if (MIANBAO_CRUISE_SMOKE_OWNER.equals(call.owner) && "execute".equals(call.name)
+                                && MIANBAO_CRUISE_TRAIL_DESCRIPTOR.equals(call.desc)) {
+                            return windowEnd != null
+                                    && method.instructions.indexOf(windowEnd.label) > method.instructions.indexOf(call);
+                        }
+                    }
+                }
+            }
+            return false;
+        } catch (IOException | RuntimeException | LinkageError ignored) {
+            return false;
+        }
+    }
+
+    private static InputStream openClassResource(String className) {
+        return Thread.currentThread().getContextClassLoader().getResourceAsStream(className.replace('.', '/') + ".class");
     }
 
     @Override

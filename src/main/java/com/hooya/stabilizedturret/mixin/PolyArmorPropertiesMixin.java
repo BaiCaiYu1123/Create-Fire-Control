@@ -1,6 +1,6 @@
 package com.hooya.stabilizedturret.mixin;
 
-import com.caca.copypoly.PolyBlock;
+import com.hooya.stabilizedturret.copypoly.PolyBlock;
 import com.hooya.stabilizedturret.content.armor.PolyArmorProperties;
 import com.hooya.stabilizedturret.content.armor.EquivalentArmor;
 import net.minecraft.world.level.block.Block;

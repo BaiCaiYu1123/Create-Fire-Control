@@ -1,7 +1,7 @@
 package com.hooya.stabilizedturret.content.armor;
 
-import com.caca.copypoly.PolyBlock;
-import com.caca.copypoly.PolyBlockEntity;
+import com.hooya.stabilizedturret.copypoly.PolyBlock;
+import com.hooya.stabilizedturret.copypoly.PolyBlockEntity;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;

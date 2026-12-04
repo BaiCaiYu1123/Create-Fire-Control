@@ -51,7 +51,22 @@ public final class LandAttackMissileFlight {
     }
 
     public static boolean powered(double age) { return age >= 0 && age < POWERED_TICKS; }
-    public static boolean emitting(Entity missile) { return !managed(missile) || poweredAge(missile) >= 0 && poweredAge(missile) < MissileSettings.poweredTicks(missile); }
+    public static boolean airborneCruise(String path) {
+        return path.equals("cruisemissiletanshe") || path.equals("cruisemissilelowtanshe")
+                || path.equals("nuclearcruisemissiletanshe");
+    }
+
+    public static boolean emitting(Entity missile) {
+        if (!managed(missile)) return true;
+        int ignition = switch (MissileSettings.model(missile)) {
+            case "cruisemissiletanshe", "cruisemissilelowtanshe", "nuclearcruisemissiletanshe" -> 14;
+            case "groundmissiletanshe", "groundmissile_2tanshe", "groundmissile_3tanshe" -> 10;
+            case "groundmissile_4tanshe", "groundnuclearcruisemissiletanshe" -> 11;
+            default -> 0;
+        };
+        int age = poweredAge(missile);
+        return age >= ignition && age - ignition < MissileSettings.poweredTicks(missile);
+    }
 
     private LandAttackMissileFlight() { }
 }

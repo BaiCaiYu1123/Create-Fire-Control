@@ -1,5 +1,6 @@
 package com.hooya.stabilizedturret.content.missile.impact;
 
+import com.hooya.stabilizedturret.config.FireControlSettings;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.TicketType;
 import net.minecraft.world.level.ChunkPos;
@@ -35,6 +36,10 @@ public final class ImpactAreaManager implements AutoCloseable {
     /** Plans tickets without reading or synchronously loading the destination. */
     public void prepare(UUID id, Vec3 target, int chunkRadius) {
         if (id == null || !finite(target)) return;
+        if (!FireControlSettings.weaponBlockDamageEnabled()) {
+            release(id);
+            return;
+        }
         int radius = Math.max(1, Math.min(MAX_RADIUS_CHUNKS, chunkRadius));
         ChunkPos center = chunkAt(target);
         Area current = areas.get(id);
@@ -62,6 +67,11 @@ public final class ImpactAreaManager implements AutoCloseable {
     }
 
     public void tick() {
+        if (areas.isEmpty()) return;
+        if (!FireControlSettings.weaponBlockDamageEnabled()) {
+            close();
+            return;
+        }
         Budget budget = BUDGETS.computeIfAbsent(level, ignored -> new Budget());
         long now = level.getGameTime();
         if (budget.tick != now) {

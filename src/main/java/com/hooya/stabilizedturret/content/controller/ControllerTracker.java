@@ -393,6 +393,7 @@ public final class ControllerTracker {
         }
         StabilizerControllerBlockEntity best = null;
         BindingRef bestRack = null;
+        BindingRef firingRack = FireControlMissileCommandGuard.aircraftLauncher();
         // The projectile can be spawned at the far edge of an assembled
         // cannon's contraption or after CBC has already advanced it one tick.
         // Keep the association generous and disambiguate using the nearest
@@ -407,6 +408,7 @@ public final class ControllerTracker {
                         || controller.getSelectedAircraftWeapon() != type
                         || !controller.isAircraftWeaponGuidanceReady(type)) continue;
                 for (BindingRef rack : controller.getAircraftMissileRacks()) {
+                    if (firingRack != null && !firingRack.equals(rack)) continue;
                     if (MianbaoAircraftRackCompat.weaponAt(controllerLevel, rack) != type) continue;
                     double distance = MianbaoAircraftCompat.spawnDistanceSqr(controllerLevel, rack, missile);
                     if (distance <= bestDistance) {
@@ -436,6 +438,7 @@ public final class ControllerTracker {
         if (!MianbaoRocketPodCompat.isRocket(rocket)) return null;
         StabilizerControllerBlockEntity best = null;
         BindingRef bestPod = null;
+        BindingRef firingPod = FireControlMissileCommandGuard.aircraftLauncher();
         double bestDistance = 256.0;
         synchronized (LOADED) {
             for (StabilizerControllerBlockEntity controller : Set.copyOf(LOADED)) {
@@ -448,6 +451,7 @@ public final class ControllerTracker {
                     continue;
                 }
                 for (BindingRef pod : controller.getAircraftRocketPods()) {
+                    if (firingPod != null && !firingPod.equals(pod)) continue;
                     double distance = MianbaoRocketPodCompat.spawnDistanceSqr(
                             controllerLevel, pod, rocket);
                     if (distance <= bestDistance) {

@@ -76,6 +76,11 @@ repositories {
         url = 'https://api.modrinth.com/maven'
         content { includeGroup('maven.modrinth') }
     }
+    maven {
+        name = 'FTB'
+        url = 'https://maven.ftb.dev/releases'
+        content { includeModule('dev.ftb.mods', 'ftb-ultimine-neoforge') }
+    }
 }
 
 // Opt-in server integration checks; these classes never enter the shipped mod JAR.
@@ -267,6 +272,9 @@ runs {
         }
     }
 }
+
+// Share the extracted Simulated JAR with dev runs that need a flat classpath.
+ext.simulatedJar = file("libs/compat-latest/simulated-neoforge-${minecraft_version}-${aeronautics_version}.jar")
 
 // Apply after the standard runs exist; CopyPoly stays in its own MIT source tree.
 apply from: 'gradle/copypoly.gradle'
@@ -462,9 +470,11 @@ def touhouMaidJar = providers.gradleProperty('touhouMaidJar')
         .map { file(it) }
         .orNull
 def sableJar = 'libs/compat-latest/sable-neoforge-1.21.1-2.0.6.jar'
-def aeronauticsJar = 'libs/compat-latest/create-aeronautics-bundled-1.21.1-1.3.2.jar'
-def simulatedJar = 'libs/compat-latest/simulated-neoforge-1.21.1-1.3.2.jar'
+def aeronauticsJar = "libs/compat-latest/create-aeronautics-bundled-${minecraft_version}-${aeronautics_version}.jar"
 def sableRapierJar = 'libs/compat-latest/sable-rapier-1.21.1-2.0.6.jar'
+def flightControlApiJar = providers.gradleProperty('flightControlApiJar')
+        .orElse(providers.gradleProperty('flightControlJar'))
+        .getOrElse('../create-flight-control-main/neoforge/build/libs/create_flight_control-neoforge-0.8.5.jar')
 
 dependencies {
     if (providers.gradleProperty('annihilationIntegration').getOrElse('false').toBoolean()
@@ -493,15 +503,25 @@ dependencies {
     compileOnly files('libs/sable-companion-common-1.21.1-1.6.0-compile.jar')
     testImplementation files('libs/sable-companion-common-1.21.1-1.6.0-compile.jar')
     testImplementation files('libs/ritchiesprojectilelib-2.1.2+mc.1.21.1-neoforge.jar')
+    testImplementation platform('org.junit:junit-bom:5.14.4')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testImplementation 'org.mockito:mockito-core:5.14.2'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
     compileOnly files('libs/ponder-neoforge-1.0.82-mc1.21.1-compile.jar')
     compileOnly files('libs/registrate-MC1.21-1.3.0+67-compile.jar')
     compileOnly files('libs/flywheel-neoforge-1.21.1-1.0.6-compile.jar')
     compileOnly files('libs/interiors-1.21.1-neoforge-0.6.1.jar')
     compileOnly files('libs/sable-schematic-api-0.4.0.jar')
+    compileOnly files(flightControlApiJar)
     compileOnly files('libs/createbigcannons-5.11.7-mc1.21.1-compile.jar')
     compileOnly files('libs/ritchiesprojectilelib-2.1.2+mc.1.21.1-neoforge.jar')
     compileOnly files('libs/cbcmodernwarfare-0.0.6v+mc.1.21.1-neoforge.jar')
     compileOnly files('libs/yuushya_modelling-1.21.1-2.4.1.jar')
+    if (providers.gradleProperty('ftbUltimineJar').isPresent()) {
+        compileOnly files(providers.gradleProperty('ftbUltimineJar').get())
+    } else {
+        compileOnly('dev.ftb.mods:ftb-ultimine-neoforge:2101.1.15') { transitive = false }
+    }
     testCompileOnly files('libs/yuushya_modelling-1.21.1-2.4.1.jar')
     if (touhouMaidJar != null) {
         compileOnly files(touhouMaidJar)
@@ -554,7 +574,7 @@ dependencies {
 tasks.withType(ProcessResources).configureEach {
     def replaceProperties = [
             minecraft_version_range: minecraft_version_range,
-            neo_version: neo_version,
+            neo_version_range: neo_version_range,
             loader_version_range: loader_version_range,
             mod_id: mod_id,
             mod_name: mod_name,
@@ -569,6 +589,10 @@ tasks.withType(ProcessResources).configureEach {
 
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
+}
+
+tasks.named('test', Test) {
+    useJUnitPlatform()
 }
 
 // JCodec is pure Java and is shaded into the mod so video playback does not

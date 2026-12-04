@@ -1,0 +1,22 @@
+# Create: Flight Control Asset License
+
+SPDX-License-Identifier: LicenseRef-ARR-Assets
+
+Copyright (c) 2026 AceVolca, BaiCaiYu, Jucent and Create: Flight Control contributors
+
+All rights reserved.
+
+The art and media assets of Create: Flight Control are not licensed under GPL-3.0-only.
+
+Covered assets include:
+
+- Block and item model JSON files under `common/src/main/resources/assets/create_flight_control/models/`.
+- Blockstate JSON files under `common/src/main/resources/assets/create_flight_control/blockstates/` when used to select or describe visual model variants.
+- Textures under `common/src/main/resources/assets/create_flight_control/textures/`.
+- Icons and logos such as `icon.png`.
+- Sound files under `common/src/main/resources/assets/create_flight_control/sounds/`.
+- Particle, effect, and other visual/audio artwork shipped with the mod.
+
+You may use these assets only as part of Create: Flight Control for playing, testing, building, or distributing unmodified builds of this mod. No permission is granted to copy these assets outside such unmodified mod builds, modify them, redistribute them separately, sublicense them, sell them, extract them for reuse, or use them in another project, unless you have prior written permission from the copyright holders.
+
+This asset license does not apply to source code, build scripts, documentation, translations, recipes, data files, or other non-art project files unless a file says otherwise. Those files are licensed under GPL-3.0-only as described in `LICENSE` and `GPL-3.0.txt`.

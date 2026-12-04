@@ -1,6 +1,9 @@
 package com.hooya.stabilizedturret.network;
 
 import com.hooya.stabilizedturret.StabilizedTurret;
+import com.hooya.stabilizedturret.content.controller.AircraftRadarAngles;
+import com.hooya.stabilizedturret.content.controller.AircraftRadarCaptureAngles;
+import com.hooya.stabilizedturret.content.controller.AircraftRadarPresets;
 import com.hooya.stabilizedturret.content.controller.StabilizerControllerBlockEntity;
 import com.hooya.stabilizedturret.content.controller.ScopePreset;
 import net.minecraft.core.BlockPos;
@@ -51,9 +54,9 @@ public record ControllerSettingsPayload(
         double radarHudScale,
         double radarHudX,
         double radarHudY,
-        double aircraftRadarRange,
-        double aircraftRadarHorizontalHalfAngle,
-        double aircraftRadarVerticalAngle,
+        AircraftRadarPresets aircraftRadarPresets,
+        AircraftRadarAngles aircraftRadarAngles,
+        AircraftRadarCaptureAngles aircraftRadarCaptureAngles,
         double aircraftProximityFuseRange,
         double aircraftFuseSafetySeconds,
         double aircraftRadarMinimumTargetSpeed,
@@ -109,9 +112,9 @@ public record ControllerSettingsPayload(
                 buffer.writeDouble(payload.radarHudScale);
                 buffer.writeDouble(payload.radarHudX);
                 buffer.writeDouble(payload.radarHudY);
-                buffer.writeDouble(payload.aircraftRadarRange);
-                buffer.writeDouble(payload.aircraftRadarHorizontalHalfAngle);
-                buffer.writeDouble(payload.aircraftRadarVerticalAngle);
+                AircraftRadarPresets.STREAM_CODEC.encode(buffer, payload.aircraftRadarPresets);
+                AircraftRadarAngles.STREAM_CODEC.encode(buffer, payload.aircraftRadarAngles);
+                AircraftRadarCaptureAngles.STREAM_CODEC.encode(buffer, payload.aircraftRadarCaptureAngles);
                 buffer.writeDouble(payload.aircraftProximityFuseRange);
                 buffer.writeDouble(payload.aircraftFuseSafetySeconds);
                 buffer.writeDouble(payload.aircraftRadarMinimumTargetSpeed);
@@ -160,9 +163,9 @@ public record ControllerSettingsPayload(
                     buffer.readDouble(), // radarHudScale
                     buffer.readDouble(), // radarHudX
                     buffer.readDouble(), // radarHudY
-                    buffer.readDouble(), // aircraftRadarRange
-                    buffer.readDouble(), // aircraftRadarHorizontalHalfAngle
-                    buffer.readDouble(), // aircraftRadarVerticalAngle
+                    AircraftRadarPresets.STREAM_CODEC.decode(buffer),
+                    AircraftRadarAngles.STREAM_CODEC.decode(buffer),
+                    AircraftRadarCaptureAngles.STREAM_CODEC.decode(buffer),
                     buffer.readDouble(), // aircraftProximityFuseRange
                     buffer.readDouble(), // aircraftFuseSafetySeconds
                     buffer.readDouble(), // aircraftRadarMinimumTargetSpeed
@@ -205,9 +208,7 @@ public record ControllerSettingsPayload(
                     || !Double.isFinite(payload.radarHudScale)
                     || !Double.isFinite(payload.radarHudX)
                     || !Double.isFinite(payload.radarHudY)
-                    || !Double.isFinite(payload.aircraftRadarRange)
-                    || !Double.isFinite(payload.aircraftRadarHorizontalHalfAngle)
-                    || !Double.isFinite(payload.aircraftRadarVerticalAngle)
+                    || !payload.aircraftRadarAngles.isFinite()
                     || !Double.isFinite(payload.aircraftProximityFuseRange)
                     || !Double.isFinite(payload.aircraftFuseSafetySeconds)
                     || !Double.isFinite(payload.aircraftRadarMinimumTargetSpeed)
@@ -264,9 +265,9 @@ public record ControllerSettingsPayload(
                         payload.radarHudScale,
                         payload.radarHudX,
                         payload.radarHudY,
-                        payload.aircraftRadarRange,
-                        payload.aircraftRadarHorizontalHalfAngle,
-                        payload.aircraftRadarVerticalAngle,
+                        payload.aircraftRadarAngles,
+                        payload.aircraftRadarPresets,
+                        payload.aircraftRadarCaptureAngles,
                         payload.aircraftProximityFuseRange,
                         payload.aircraftFuseSafetySeconds,
                         payload.aircraftRadarMinimumTargetSpeed,

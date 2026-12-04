@@ -1,5 +1,7 @@
 package com.hooya.stabilizedturret.network;
 
+import com.hooya.stabilizedturret.content.controller.MianbaoRackScale;
+
 import com.hooya.stabilizedturret.StabilizedTurret;
 import com.hooya.stabilizedturret.client.VirtualBombVisuals;
 import com.hooya.stabilizedturret.content.controller.MianbaoAircraftCompat.WeaponType;
@@ -26,8 +28,12 @@ public record BombFlightPayload(ResourceLocation dimension, long serverTick, Lis
         if (bombs.size() > MAX_BOMBS || removed.size() > MAX_BOMBS) throw new IllegalArgumentException("Too many bomb flights");
     }
     public record State(UUID id, ResourceLocation entityType, Vec3 position, Vec3 velocity, int age,
-                        boolean coordinates, Vec3 target, List<Vec3> lasers, boolean water) {
-        public State { lasers = List.copyOf(lasers); if (lasers.size() > 1) throw new IllegalArgumentException("Expected selected laser only"); }
+                        boolean coordinates, Vec3 target, List<Vec3> lasers, boolean water, float scale) {
+        public State(UUID id, ResourceLocation entityType, Vec3 position, Vec3 velocity, int age,
+                     boolean coordinates, Vec3 target, List<Vec3> lasers, boolean water) {
+            this(id, entityType, position, velocity, age, coordinates, target, lasers, water, 1F);
+        }
+        public State { scale = MianbaoRackScale.clamp(scale); lasers = List.copyOf(lasers); if (lasers.size() > 1) throw new IllegalArgumentException("Expected selected laser only"); }
         public WeaponType weapon() { return MianbaoBombCompat.entityWeapon(entityType); }
     }
     private static void write(RegistryFriendlyByteBuf b, BombFlightPayload p) {
@@ -36,7 +42,7 @@ public record BombFlightPayload(ResourceLocation dimension, long serverTick, Lis
             b.writeUUID(s.id); b.writeResourceLocation(s.entityType); vec(b, s.position); vec(b, s.velocity); b.writeVarInt(s.age);
             b.writeBoolean(s.coordinates); vec(b, s.target); b.writeBoolean(!s.lasers.isEmpty());
             if (!s.lasers.isEmpty()) vec(b, s.lasers.getFirst());
-            b.writeBoolean(s.water);
+            b.writeBoolean(s.water); b.writeFloat(s.scale);
         }
         b.writeVarInt(p.removed.size()); p.removed.forEach(b::writeUUID);
     }
@@ -46,7 +52,7 @@ public record BombFlightPayload(ResourceLocation dimension, long serverTick, Lis
         for (int i = 0; i < size; i++) {
             UUID id = b.readUUID(); var type = b.readResourceLocation(); Vec3 position = vec(b), velocity = vec(b); int age = b.readVarInt();
             boolean coordinates = b.readBoolean(); Vec3 target = vec(b); List<Vec3> lasers = b.readBoolean() ? List.of(vec(b)) : List.of();
-            states.add(new State(id, type, position, velocity, age, coordinates, target, lasers, b.readBoolean()));
+            states.add(new State(id, type, position, velocity, age, coordinates, target, lasers, b.readBoolean(), b.readFloat()));
         }
         size = size(b); List<UUID> removed = new ArrayList<>(size);
         for (int i = 0; i < size; i++) removed.add(b.readUUID());

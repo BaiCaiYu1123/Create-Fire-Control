@@ -63,14 +63,20 @@ public final class MianbaoOpticalMissileHandler {
         }
         direction = direction.normalize();
         Vec3 nativeVelocity = MianbaoMissileCompat.getWorldVelocity(missile);
-        Vec3 carrierVelocity = MianbaoAircraftCompat.carrierVelocityAtMuzzle(
-                controller.getLevel(), launch.rack());
-        Vec3 launchVelocity = nativeVelocity.add(carrierVelocity);
+        Vec3 launchVelocity = nativeVelocity;
+        if (!MianbaoAircraftRackCompat.hasInheritedRackMotion(missile)) {
+            var selectedSlot = MianbaoAircraftRackCompat.currentLaunch(missile);
+            Vec3 carrierVelocity = selectedSlot == null
+                    ? MianbaoAircraftCompat.carrierVelocityAtMuzzle(controller.getLevel(), launch.rack())
+                    : MianbaoAircraftCompat.carrierVelocityAtPoint(controller.getLevel(), launch.rack(), selectedSlot.localMuzzle());
+            launchVelocity = nativeVelocity.add(carrierVelocity);
+        }
         if (isFiniteDirection(launchVelocity)) direction = launchVelocity.normalize();
         double initialSpeed = launchVelocity.length();
         missile.getPersistentData().putBoolean(ADOPTED_TAG, true);
         // Reuse the existing long-range pairing, collision and remote visual path.
         missile.getPersistentData().putBoolean(AIRCRAFT_ADOPTED_TAG, true);
+        AircraftCarrierCollision.capture(missile, MianbaoMissileCompat.getRootServerLevel(missile), launch.rack());
         FireControlMissileOwnership.markController(missile, controller);
         missile.getPersistentData().putInt(
                 "CreateFireControlSafetyTicks", MANEUVER_DELAY_TICKS);
@@ -80,6 +86,7 @@ public final class MianbaoOpticalMissileHandler {
         missile.getPersistentData().putBoolean("jamed", true);
         missile.setNoGravity(true);
         setFlight(missile, direction, initialSpeed);
+        MianbaoAircraftRackCompat.alignLaunchOrigin(missile, direction);
 
         State state = new State(controller, direction, initialSpeed);
         state.tickets.update(missile, launchVelocity);

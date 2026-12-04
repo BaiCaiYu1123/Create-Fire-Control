@@ -4,9 +4,9 @@ import net.minecraft.world.phys.Vec3;
 import java.util.*;
 
 /** Surface creases for selection rendering, without building or simplifying an editor mesh. */
-final class ArmorMeshOutline {
+public final class ArmorMeshOutline {
     private static final double EPS = 1e-8;
-    record Line(Vec3 a, Vec3 b) {}
+    public record Line(Vec3 a, Vec3 b) {}
     private record Normal(long x, long y, long z) {
         Normal(Vec3 n) { this(quantize(n.x), quantize(n.y), quantize(n.z)); }
     }
@@ -15,7 +15,7 @@ final class ArmorMeshOutline {
     private record Key(int axis, long slopeA, long slopeB, long interceptA, long interceptB) {}
     private record Event(double at, Vec3 point, Normal normal, int change) {}
 
-    static List<Line> build(ArmorMesh mesh) {
+    public static List<Line> build(ArmorMesh mesh) {
         var lines = new LinkedHashMap<Key, List<Event>>();
         for (var face : mesh.faces()) {
             var normal = new Normal(face.normal());

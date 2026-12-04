@@ -1,6 +1,7 @@
 package com.hooya.stabilizedturret.content.loader;
 
 import com.hooya.stabilizedturret.StabilizedTurret;
+import com.hooya.stabilizedturret.content.controller.ManagedCannonDamage;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
@@ -40,7 +41,7 @@ public final class MzLoaderDetonation {
     }
 
     private static boolean tryDetonate(Level level, BlockPos pos, boolean causedByExplosion) {
-        if (!(level instanceof ServerLevel) || pos == null
+        if (!(level instanceof ServerLevel) || pos == null || ManagedCannonDamage.blocksTerrain()
                 || !ModList.get().isLoaded(MIANBAO_MOD_ID)
                 || !(level.getBlockEntity(pos) instanceof CannonAutoLoader loader)
                 || !loader.beginDetonation()) {

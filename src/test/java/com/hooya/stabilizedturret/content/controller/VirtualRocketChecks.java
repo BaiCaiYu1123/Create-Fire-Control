@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
 
 public final class VirtualRocketChecks {
     public static void main(String[] args) {
@@ -137,16 +138,30 @@ public final class VirtualRocketChecks {
     }
 
     private static void checkExplosionBudget() {
-        var budget = new MianbaoDeferredDetonation.RocketWorkBudget();
+        var budget = new MianbaoDeferredDetonation.TerrainWorkBudget(() -> 1L);
         budget.reset();
-        int allowed = 0;
-        for (int shot = 0; shot < 192; shot++) for (int ray = 0; ray < 100; ray++) {
-            if (budget.ray()) allowed++;
+        int rays = 0;
+        while (budget.ray()) rays++;
+        require(rays == 256, "regular terrain work has a 256-ray tick budget");
+
+        budget.reset();
+        int scans = 0;
+        while (budget.scan()) scans++;
+        require(scans == 4_096, "regular terrain work has a 4096-scan tick budget");
+
+        budget.reset();
+        for (int block = 0; block < 256; block++) {
+            require(budget.scan(), "block attempt has scan capacity");
+            budget.recordBlock();
         }
-        require(allowed <= 384, "salvos share a global ray budget");
-        allowed = 0;
-        for (int block = 0; block < 10000; block++) if (budget.block()) allowed++;
-        require(allowed <= 256, "salvos share a global block budget");
+        require(!budget.scan(), "actual block attempts consume the 256-block tick budget");
+
+        AtomicLong clock = new AtomicLong(42L);
+        var timedBudget = new MianbaoDeferredDetonation.TerrainWorkBudget(clock::get);
+        timedBudget.reset();
+        require(timedBudget.ray(), "work starts within its time budget");
+        clock.addAndGet(2_000_000L);
+        require(!timedBudget.ray(), "work stops at the 2 ms deadline");
     }
 
     private static void checkModernRockets() {

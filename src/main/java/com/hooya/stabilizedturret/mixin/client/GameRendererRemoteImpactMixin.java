@@ -1,5 +1,6 @@
 package com.hooya.stabilizedturret.mixin.client;
 
+import com.hooya.stabilizedturret.client.AircraftHitParticles;
 import com.hooya.stabilizedturret.client.RemoteImpactRenderManager;
 import com.hooya.stabilizedturret.client.MathematicalMissileVisuals;
 import net.minecraft.client.renderer.GameRenderer;
@@ -13,8 +14,9 @@ public abstract class GameRendererRemoteImpactMixin {
     @Inject(method = "getDepthFar", at = @At("RETURN"), cancellable = true)
     private void stabilizedTurret$extendRemoteImpactFarPlane(
             CallbackInfoReturnable<Float> cir) {
-        cir.setReturnValue(Math.max(cir.getReturnValue(), Math.max(
-                RemoteImpactRenderManager.requiredFarDistance(), Math.max(MathematicalMissileVisuals.antiRadiationFarDistance(),
-                        com.hooya.stabilizedturret.client.ClientWeaponViewState.requiredTrailFarDistance()))));
+        float missileEffects = Math.max(MathematicalMissileVisuals.antiRadiationFarDistance(),
+                com.hooya.stabilizedturret.client.ClientWeaponViewState.requiredTrailFarDistance());
+        float impacts = Math.max(RemoteImpactRenderManager.requiredFarDistance(), AircraftHitParticles.requiredFarDistance());
+        cir.setReturnValue(Math.max(cir.getReturnValue(), Math.max(missileEffects, impacts)));
     }
 }

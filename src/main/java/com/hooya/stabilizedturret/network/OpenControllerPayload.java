@@ -3,6 +3,9 @@ package com.hooya.stabilizedturret.network;
 import com.hooya.stabilizedturret.content.bearing.YawLimits;
 import com.hooya.stabilizedturret.StabilizedTurret;
 import com.hooya.stabilizedturret.client.ClientPayloadHandlers;
+import com.hooya.stabilizedturret.content.controller.AircraftRadarAngles;
+import com.hooya.stabilizedturret.content.controller.AircraftRadarCaptureAngles;
+import com.hooya.stabilizedturret.content.controller.AircraftRadarPresets;
 import com.hooya.stabilizedturret.content.controller.StabilizerControllerBlockEntity;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.RegistryFriendlyByteBuf;
@@ -60,9 +63,9 @@ public record OpenControllerPayload(
         double radarHudScale,
         double radarHudX,
         double radarHudY,
-        double aircraftRadarRange,
-        double aircraftRadarHorizontalHalfAngle,
-        double aircraftRadarVerticalAngle,
+        AircraftRadarPresets aircraftRadarPresets,
+        AircraftRadarAngles aircraftRadarAngles,
+        AircraftRadarCaptureAngles aircraftRadarCaptureAngles,
         double aircraftProximityFuseRange,
         double aircraftFuseSafetySeconds,
         double aircraftRadarMinimumTargetSpeed,
@@ -157,9 +160,9 @@ public record OpenControllerPayload(
                 buffer.writeDouble(payload.radarHudScale);
                 buffer.writeDouble(payload.radarHudX);
                 buffer.writeDouble(payload.radarHudY);
-                buffer.writeDouble(payload.aircraftRadarRange);
-                buffer.writeDouble(payload.aircraftRadarHorizontalHalfAngle);
-                buffer.writeDouble(payload.aircraftRadarVerticalAngle);
+                AircraftRadarPresets.STREAM_CODEC.encode(buffer, payload.aircraftRadarPresets);
+                AircraftRadarAngles.STREAM_CODEC.encode(buffer, payload.aircraftRadarAngles);
+                AircraftRadarCaptureAngles.STREAM_CODEC.encode(buffer, payload.aircraftRadarCaptureAngles);
                 buffer.writeDouble(payload.aircraftProximityFuseRange);
                 buffer.writeDouble(payload.aircraftFuseSafetySeconds);
                 buffer.writeDouble(payload.aircraftRadarMinimumTargetSpeed);
@@ -247,9 +250,9 @@ public record OpenControllerPayload(
                     buffer.readDouble(), // radarHudScale
                     buffer.readDouble(), // radarHudX
                     buffer.readDouble(), // radarHudY
-                    buffer.readDouble(), // aircraftRadarRange
-                    buffer.readDouble(), // aircraftRadarHorizontalHalfAngle
-                    buffer.readDouble(), // aircraftRadarVerticalAngle
+                    AircraftRadarPresets.STREAM_CODEC.decode(buffer),
+                    AircraftRadarAngles.STREAM_CODEC.decode(buffer),
+                    AircraftRadarCaptureAngles.STREAM_CODEC.decode(buffer),
                     buffer.readDouble(), // aircraftProximityFuseRange
                     buffer.readDouble(), // aircraftFuseSafetySeconds
                     buffer.readDouble(), // aircraftRadarMinimumTargetSpeed

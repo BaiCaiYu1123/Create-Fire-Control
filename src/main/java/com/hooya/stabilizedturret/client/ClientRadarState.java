@@ -1,14 +1,24 @@
 package com.hooya.stabilizedturret.client;
 
+import com.hooya.stabilizedturret.content.controller.AircraftRadarAngles;
+import com.hooya.stabilizedturret.content.controller.AircraftRadarMode;
+import com.hooya.stabilizedturret.content.controller.AircraftRadarKeys;
+import com.hooya.stabilizedturret.content.controller.AircraftRadarSector;
+import com.hooya.stabilizedturret.content.controller.MianbaoAircraftGuidanceHandler.RadarMissileTrack;
 import com.hooya.stabilizedturret.network.RadarSessionPayload;
 import com.hooya.stabilizedturret.network.TargetLockTelemetry;
+import net.minecraft.Util;
+import net.minecraft.util.Mth;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
 import java.util.UUID;
 
 public final class ClientRadarState {
+    private static final double RADAR_TICK_NANOS = 50_000_000.0;
+    private static final double SCAN_MARK_DEPTH_RESPONSE_NANOS = 100_000_000.0;
     private static boolean active;
     private static double range = 3000.0;
     private static double depression = 0.0;
@@ -21,8 +31,16 @@ public final class ClientRadarState {
     private static UUID lockedTarget;
     private static UUID selectedTarget;
     private static boolean aircraftMode;
+    private static AircraftRadarMode aircraftRadarMode = AircraftRadarMode.SEARCH;
+    private static AircraftRadarKeys aircraftRadarKeys = AircraftRadarKeys.DEFAULT;
+    private static long aircraftHelmetSearchStart = AircraftRadarMode.NO_HELMET_SEARCH;
     private static Vec3 forward = new Vec3(0,0,-1), up = new Vec3(0,1,0), ownVelocity = Vec3.ZERO;
-    private static double aircraftHorizontalHalfAngle=90, aircraftVerticalAngle=16;
+    private static AircraftRadarSector aircraftSector = new AircraftRadarSector(AircraftRadarAngles.DEFAULT, 0.0, 0.0);
+    private static AircraftRadarSector scanSlewStart = aircraftSector;
+    private static long scanSlewStartedAt;
+    private static double scanMarkInverseDepth;
+    private static double scanMarkRequestedInverseDepth;
+    private static long scanMarkDepthUpdatedAt;
     private static int selectedAircraftWeapon, farAmmo, mediumAmmo, closeAmmo;
     private static int airToGroundDirectAmmo, airToGroundTopAttackAmmo, laserGuidedAmmo, rocketAmmo;
     private static int opticalGuidedAmmo, micaEmAmmo, aim120dAmmo;
@@ -30,9 +48,14 @@ public final class ClientRadarState {
     private static double rwrRange=2000, rwrScale=100;
     private static List<Threat> threats = List.of();
     private static List<Contact> contacts = List.of();
+    private static List<RadarMissileTrack> missileTracks = List.of();
 
     public static void accept(RadarSessionPayload payload) {
-        if (!payload.active() || active != payload.active() || aircraftMode != payload.aircraftMode()) ClientRadarMemory.clear();
+        boolean sessionChanged = !payload.active() || active != payload.active() || aircraftMode != payload.aircraftMode()
+                || aircraftRadarMode != payload.aircraftRadarMode();
+        if (sessionChanged) ClientRadarMemory.clear();
+        if (sessionChanged || range != payload.range()) scanMarkInverseDepth = 0.0;
+        updateAircraftSector(payload);
         active = payload.active();
         range = payload.range();
         depression = payload.depression();
@@ -45,11 +68,12 @@ public final class ClientRadarState {
         lockedTarget = payload.lockedTarget();
         selectedTarget = payload.selectedTarget();
         aircraftMode = payload.aircraftMode();
+        aircraftRadarMode = payload.aircraftRadarMode();
+        aircraftRadarKeys = payload.aircraftRadarKeys();
+        aircraftHelmetSearchStart = payload.aircraftHelmetSearchStart();
         forward = new Vec3(payload.forwardX(), payload.forwardY(), payload.forwardZ());
         up = new Vec3(payload.upX(), payload.upY(), payload.upZ());
         ownVelocity = new Vec3(payload.ownVelocityX(), payload.ownVelocityY(), payload.ownVelocityZ());
-        aircraftHorizontalHalfAngle = payload.aircraftHorizontalHalfAngle();
-        aircraftVerticalAngle = payload.aircraftVerticalAngle();
         selectedAircraftWeapon = payload.selectedAircraftWeapon();
         farAmmo = payload.farAmmo(); mediumAmmo = payload.mediumAmmo(); closeAmmo = payload.closeAmmo();
         airToGroundDirectAmmo = payload.airToGroundDirectAmmo();
@@ -62,6 +86,7 @@ public final class ClientRadarState {
         aircraftHudScale=payload.aircraftHudScale(); aircraftHudX=payload.aircraftHudX(); aircraftHudY=payload.aircraftHudY();
         rwrRange = payload.rwrRange();
         rwrScale = payload.rwrScale();
+        missileTracks = payload.missileTracks();
         threats = payload.threats().stream().map(threat -> new Threat(
                 threat.id(), threat.type(),
                 new Vec3(threat.x(), threat.y(), threat.z()), threat.incoming())).toList();
@@ -84,11 +109,63 @@ public final class ClientRadarState {
     public static UUID getLockedTarget() { return visibleTarget(lockedTarget); }
     public static UUID getSelectedTarget() { return visibleTarget(selectedTarget); }
     public static boolean isAircraftMode() { return aircraftMode; }
+    public static AircraftRadarMode getAircraftRadarMode() { return aircraftRadarMode; }
+    static AircraftRadarKeys getAircraftRadarKeys() { return aircraftRadarKeys; }
+    static long getAircraftHelmetSearchStart() { return aircraftHelmetSearchStart; }
     public static Vec3 getForward() { return forward; }
     public static Vec3 getUp() { return up; }
     public static Vec3 getOwnVelocity() { return ownVelocity; }
-    public static double getAircraftHorizontalHalfAngle() { return aircraftHorizontalHalfAngle; }
-    public static double getAircraftVerticalAngle() { return aircraftVerticalAngle; }
+    public static AircraftRadarSector getAircraftSector() { return aircraftSector; }
+
+    private static void updateAircraftSector(RadarSessionPayload payload) {
+        AircraftRadarSector next = payload.aircraftSector();
+        double move = Math.hypot(next.centerAzimuth() - aircraftSector.centerAzimuth(),
+                next.centerElevation() - aircraftSector.centerElevation());
+        boolean continuousSearch = active && payload.active() && aircraftMode && payload.aircraftMode()
+                && aircraftRadarMode == AircraftRadarMode.SEARCH && payload.aircraftRadarMode() == AircraftRadarMode.SEARCH
+                && payload.selectedTarget() == null && next.angles().equals(aircraftSector.angles());
+        if (!continuousSearch || move > AircraftRadarSector.MANUAL_SLEW_DEGREES_PER_TICK + 1.0e-6) {
+            scanSlewStart = next;
+        } else if (move > 0.0) {
+            long now = Util.getNanos();
+            scanSlewStart = displayedAircraftSector(now);
+            scanSlewStartedAt = now;
+        }
+        aircraftSector = next;
+    }
+
+    static AircraftRadarSector displayedAircraftSector() {
+        return displayedAircraftSector(Util.getNanos());
+    }
+
+    private static AircraftRadarSector displayedAircraftSector(long now) {
+        double progress = (now - scanSlewStartedAt) / RADAR_TICK_NANOS;
+        if (progress >= 1.0 || scanSlewStart.equals(aircraftSector)) return aircraftSector;
+        return new AircraftRadarSector(aircraftSector.angles(),
+                Mth.lerp(progress, scanSlewStart.centerAzimuth(), aircraftSector.centerAzimuth()),
+                Mth.lerp(progress, scanSlewStart.centerElevation(), aircraftSector.centerElevation()));
+    }
+
+    static double displayedScanMarkDistance(@Nullable Contact target, long now) {
+        double distance = target == null ? 0.0 : origin.distanceTo(target.center());
+        double requestedDepth = distance > 1.0e-4 ? 1.0 / Math.min(range, distance) : 0.0;
+        if (scanMarkInverseDepth == 0.0) {
+            scanMarkInverseDepth = requestedDepth > 0.0 ? requestedDepth : 1.0 / range;
+        } else if (requestedDepth > 0.0 && scanMarkRequestedInverseDepth > 0.0) {
+            // Interpolating reciprocal distance keeps the parallax transition responsive at long ranges.
+            double elapsed = now - scanMarkDepthUpdatedAt;
+            double blend = -Math.expm1(-elapsed / SCAN_MARK_DEPTH_RESPONSE_NANOS);
+            scanMarkInverseDepth = Mth.lerp(blend, scanMarkInverseDepth, scanMarkRequestedInverseDepth);
+        }
+        // A new contact starts from the displayed slice, which is also held after deselection.
+        scanMarkRequestedInverseDepth = requestedDepth;
+        scanMarkDepthUpdatedAt = now;
+        return 1.0 / scanMarkInverseDepth;
+    }
+
+    /** Legacy radar HUD integrations use the current scan dimensions. */
+    public static double getAircraftHorizontalHalfAngle() { return aircraftSector.angles().searchHalfWidth(); }
+    public static double getAircraftVerticalAngle() { return aircraftSector.angles().searchHalfHeight() * 2.0; }
     public static int getSelectedAircraftWeapon() { return selectedAircraftWeapon; }
     public static int getFarAmmo() { return farAmmo; }
     public static int getMediumAmmo() { return mediumAmmo; }
@@ -107,6 +184,12 @@ public final class ClientRadarState {
     public static double getRwrScale() { return rwrScale; }
     public static List<Threat> getThreats() { return ClientRadarVisibility.rwr(origin, threats); }
     public static List<Contact> getContacts() { return ClientRadarMemory.controller(origin, ClientRadarVisibility.controller(origin, contacts)); }
+    static List<RadarMissileTrack> getMissileTracks() { return missileTracks; }
+
+    static Contact getLockedContact() {
+        if (lockedTarget == null) return null;
+        return getContacts().stream().filter(contact -> lockedTarget.equals(contact.id())).findFirst().orElse(null);
+    }
 
     private static UUID visibleTarget(UUID id) {
         return id != null && getContacts().stream().anyMatch(contact -> id.equals(contact.id())) ? id : null;

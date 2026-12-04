@@ -1,7 +1,7 @@
 package com.hooya.stabilizedturret.client;
 
 import com.hooya.stabilizedturret.StabilizedTurret;
-import com.caca.copypoly.PolyItem;
+import com.hooya.stabilizedturret.copypoly.PolyItem;
 import com.hooya.stabilizedturret.content.armor.ArmorUpgrade;
 import com.hooya.stabilizedturret.content.controller.MianbaoAirDefenseCompat;
 import com.hooya.stabilizedturret.content.controller.MianbaoRocketPodCompat;
@@ -60,7 +60,7 @@ public final class FireControlTooltipHandler {
             "agm_missile_4rack",
             "laser_guided_missile_rack",
             "mica_em_rack",
-            "aim_120_rack"
+            "aim_120_rack", "aim_9x_rack"
     );
     private static final Set<String> MIANBAO_DIRECT_MISSILE_BLOCKS = Set.of(
             "cruisemissileblock",
@@ -107,9 +107,14 @@ public final class FireControlTooltipHandler {
             return;
         }
         if (event.getItemStack().is(ModItems.COMPOSITE_ARMOR_PLATE.get())) {
-            for (String method : List.of("smithing", "pressing", "mixing")) {
-                event.getToolTip().add(Component.translatable("tooltip.create_fire_control.composite_armor_plate." + method)
-                        .withStyle(ChatFormatting.GRAY));
+            var tooltip = event.getToolTip();
+            boolean shiftDown = Screen.hasShiftDown();
+            tooltip.add(Component.empty());
+            tooltip.add(shiftPrompt(shiftDown));
+            if (!shiftDown) return;
+            tooltip.add(Component.empty());
+            for (String method : List.of("smithing", "pressing", "mixing", "repair")) {
+                addWrapped(tooltip, "tooltip.create_fire_control.composite_armor_plate." + method, 0);
             }
             return;
         }
@@ -299,6 +304,7 @@ public final class FireControlTooltipHandler {
     }
 
     private static String aircraftMissileProfile(String path) {
+        if (path.equals("aim_9x") || path.equals("aim_9x_rack")) return "aircraft_aim_9x_missile";
         if (path.equals("mica_em") || path.equals("mica_em_rack")) {
             return "aircraft_mica_em_missile";
         }

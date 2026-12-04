@@ -120,11 +120,12 @@ final class ControllerApiIntegration {
             catch (IllegalStateException expected) { }
         }).join();
         requireBad(()->Chord.of(W,W));requireBad(()->Chord.of(W,SIDE,LEFT));requireBad(()->Key.mouse(99));
+        requireBad(()->new Binding(Chord.of(W),"",ItemStack.EMPTY,ItemStack.EMPTY,true,16));
         System.out.println("PASS: public controller API configuration, pairing, all FCC mappings, real wireless/wires, provider removal, logical sessions, ownership, stale tokens, engine/lectern operations and thread guards; wire="+RemoteControllerApi.wiresAvailable());
     }
     private static void wireOutput(ServerLevel level,BlockPos hub,BlockPos computer,ServerPlayer player,ControlHandle handle)throws Exception {
         RemoteControllerApi.press(player,handle,LEFT);
-        require(edn.stratodonut.drivebywire.wire.WireNetworkManager.get(level).getSourceSignals(hub).get(LEFT.channel())==16,"API drives original terminal wire signals");
+        require(edn.stratodonut.drivebywire.wire.WireNetworkManager.get(level).getSourceSignals(hub).get(LEFT.channel())==15,"API drives original terminal wire signals");
         var fcc=(StabilizerControllerBlockEntity)level.getBlockEntity(computer);
         var tick=StabilizerControllerBlockEntity.class.getDeclaredMethod("tickRemoteInputs");tick.setAccessible(true);tick.invoke(fcc);
         var values=StabilizerControllerBlockEntity.class.getDeclaredField("remoteInputPressed");values.setAccessible(true);

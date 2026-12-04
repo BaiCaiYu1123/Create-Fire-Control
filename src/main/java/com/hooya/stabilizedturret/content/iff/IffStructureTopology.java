@@ -29,7 +29,7 @@ public final class IffStructureTopology {
 
     public static Set<UUID> expand(Level level, Set<UUID> seeds) {
         if (level == null || seeds == null || seeds.isEmpty()) return Set.of();
-        Map<UUID, Set<UUID>> byMember = topology(level);
+        Map<UUID, Set<UUID>> byMember = topology(level).byMember;
         Set<UUID> result = new HashSet<>();
         for (UUID seed : seeds) {
             result.addAll(byMember.getOrDefault(seed, Set.of(seed)));
@@ -37,7 +37,11 @@ public final class IffStructureTopology {
         return Set.copyOf(result);
     }
 
-    private static Map<UUID, Set<UUID>> topology(Level level) {
+    public static Set<UUID> physicallyConnected(Level level, UUID seed) {
+        return topology(level).connectedByMember.getOrDefault(seed, Set.of(seed));
+    }
+
+    private static CachedTopology topology(Level level) {
         Level root = SubLevelContainer.getContainer(level).getLevel();
         long now = root.getGameTime();
         List<SubLevel> loaded = SubLevelContainer.getContainer(level).getAllSubLevels()
@@ -52,7 +56,7 @@ public final class IffStructureTopology {
             if (cached != null && now >= cached.gameTime
                     && now - cached.gameTime < CACHE_TICKS
                     && cached.loadedIds.equals(loadedIds)) {
-                return cached.byMember;
+                return cached;
             }
         }
 
@@ -76,6 +80,7 @@ public final class IffStructureTopology {
             }
         }
 
+        Map<UUID, Set<UUID>> connected = union.componentsByMember();
         List<BoundedSubLevel> bounded = new ArrayList<>();
         for (SubLevel subLevel : loaded) {
             var physicalBounds = subLevel.boundingBox();
@@ -100,11 +105,11 @@ public final class IffStructureTopology {
             }
         }
 
-        Map<UUID, Set<UUID>> components = union.componentsByMember();
+        CachedTopology result = new CachedTopology(now, Set.copyOf(loadedIds), connected, union.componentsByMember());
         synchronized (CACHE) {
-            CACHE.put(root, new CachedTopology(now, Set.copyOf(loadedIds), components));
+            CACHE.put(root, result);
         }
-        return components;
+        return result;
     }
 
     private static boolean overlaps(AABB first, AABB second) {
@@ -127,7 +132,8 @@ public final class IffStructureTopology {
     }
 
     private record CachedTopology(
-            long gameTime, Set<UUID> loadedIds, Map<UUID, Set<UUID>> byMember) {
+            long gameTime, Set<UUID> loadedIds,
+            Map<UUID, Set<UUID>> connectedByMember, Map<UUID, Set<UUID>> byMember) {
     }
 
     private static final class DisjointSet {

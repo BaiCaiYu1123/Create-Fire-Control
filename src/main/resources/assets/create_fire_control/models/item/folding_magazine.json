@@ -1,0 +1,14 @@
+{
+  "parent": "builtin/entity",
+  "gui_light": "front",
+  "textures": { "particle": "create_fire_control:block/folding_magazine" },
+  "display": {
+    "gui": { "rotation": [48, 28, 0], "scale": [0.72, 0.72, 0.72] },
+    "ground": { "translation": [0, 2, 0], "scale": [0.25, 0.25, 0.25] },
+    "fixed": { "rotation": [90, 0, 0], "scale": [0.32, 0.32, 0.32] },
+    "thirdperson_righthand": { "rotation": [70, 0, 0], "scale": [0.28, 0.28, 0.28] },
+    "thirdperson_lefthand": { "rotation": [70, 0, 0], "scale": [0.28, 0.28, 0.28] },
+    "firstperson_righthand": { "rotation": [50, -30, 0], "scale": [0.34, 0.34, 0.34] },
+    "firstperson_lefthand": { "rotation": [50, 30, 0], "scale": [0.34, 0.34, 0.34] }
+  }
+}

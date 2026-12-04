@@ -36,6 +36,7 @@ public record BindingSessionPayload(boolean active, boolean append, List<Candida
                                 buffer.writeUUID(candidate.subLevelId());
                             }
                             buffer.writeBoolean(candidate.bound());
+                            buffer.writeBoolean(candidate.customBearing());
                         }
                     },
                     buffer -> {
@@ -48,7 +49,7 @@ public record BindingSessionPayload(boolean active, boolean append, List<Candida
                             BlockPos pos = buffer.readBlockPos();
                             UUID subLevelId = buffer.readBoolean() ? buffer.readUUID() : null;
                             boolean bound = buffer.readBoolean();
-                            candidates.add(new Candidate(pos, subLevelId, bound));
+                            candidates.add(new Candidate(pos, subLevelId, bound, buffer.readBoolean()));
                         }
                         return new BindingSessionPayload(active, append, List.copyOf(candidates));
                     }
@@ -72,7 +73,11 @@ public record BindingSessionPayload(boolean active, boolean append, List<Candida
         return new BindingSessionPayload(false, List.of());
     }
 
-    public record Candidate(BlockPos pos, UUID subLevelId, boolean bound) {
+    public record Candidate(BlockPos pos, UUID subLevelId, boolean bound, boolean customBearing) {
+        public Candidate(BlockPos pos, UUID subLevelId, boolean bound) {
+            this(pos, subLevelId, bound, false);
+        }
+
         public Candidate {
             pos = pos.immutable();
         }

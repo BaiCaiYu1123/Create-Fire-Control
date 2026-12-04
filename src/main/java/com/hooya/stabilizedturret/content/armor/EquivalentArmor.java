@@ -1,7 +1,7 @@
 package com.hooya.stabilizedturret.content.armor;
 
-import com.caca.copypoly.PolyBlock;
-import com.caca.copypoly.PolyBlockEntity;
+import com.hooya.stabilizedturret.copypoly.PolyBlock;
+import com.hooya.stabilizedturret.copypoly.PolyBlockEntity;
 import com.hooya.stabilizedturret.config.FireControlSettings;
 import dev.ryanhcode.sable.Sable;
 import net.minecraft.core.BlockPos;
@@ -14,10 +14,12 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 import rbasamoyai.createbigcannons.block_armor_properties.BlockArmorPropertiesProvider;
 import java.util.*;
 import java.lang.ref.WeakReference;
+import java.util.function.DoubleSupplier;
 
 /** A ray-local view of registered 1 m CBC properties. Never rewrites shared material data. */
 public final class EquivalentArmor {
     private static final ThreadLocal<Trace> CURRENT=new ThreadLocal<>();
+    private static final ThreadLocal<Boolean> RICOCHET_MATERIAL=new ThreadLocal<>();
     // Edited/damaged meshes can be large. A bounded ray cache must not keep old mesh
     // generations alive after their block entity has replaced them.
     private static final class Key extends WeakReference<Object> {
@@ -39,7 +41,18 @@ public final class EquivalentArmor {
         final Level level;final BlockPos pos;final Vec3 point,direction;final boolean impact;final double incidence;Double length;
         Trace(Level level,BlockPos pos,Vec3 point,Vec3 direction,boolean impact,double incidence){this.level=level;this.pos=pos.immutable();this.point=point;this.direction=direction;this.impact=impact;this.incidence=incidence;}
     }
-    public static boolean enabled(){return FireControlSettings.equivalentArmorEnabled();}
+    public static boolean enabled(){return RICOCHET_MATERIAL.get()==null&&FireControlSettings.equivalentArmorEnabled();}
+
+    /** Read the ordinary surface properties, including the volume and level of polyhedral armor. */
+    public static double ricochetMaterial(DoubleSupplier property) {
+        if (RICOCHET_MATERIAL.get() != null) return property.getAsDouble();
+        RICOCHET_MATERIAL.set(true);
+        try {
+            return property.getAsDouble();
+        } finally {
+            RICOCHET_MATERIAL.remove();
+        }
+    }
     public static final class Scope implements AutoCloseable {
         private final Trace previous;
         private Scope(Trace trace){previous=CURRENT.get();if(trace!=null)CURRENT.set(trace);}

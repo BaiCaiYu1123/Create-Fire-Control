@@ -15,8 +15,14 @@ public record RequestStructurePreviewPayload(BlockPos pos, UUID body, boolean di
     public static final Type<RequestStructurePreviewPayload> TYPE = new Type<>(ResourceLocation.fromNamespaceAndPath(
             StabilizedTurret.MOD_ID, "request_structure_preview"));
     public static final StreamCodec<RegistryFriendlyByteBuf, RequestStructurePreviewPayload> STREAM_CODEC = StreamCodec.of(
-            (b, p) -> { b.writeBlockPos(p.pos); b.writeUUID(p.body); b.writeBoolean(p.display); },
-            b -> new RequestStructurePreviewPayload(b.readBlockPos(), b.readUUID(), b.readBoolean()));
+            (b, p) -> {
+                b.writeBlockPos(p.pos);
+                b.writeBoolean(p.body != null);
+                if (p.body != null) b.writeUUID(p.body);
+                b.writeBoolean(p.display);
+            },
+            b -> new RequestStructurePreviewPayload(b.readBlockPos(),
+                    b.readBoolean() ? b.readUUID() : null, b.readBoolean()));
     public static void handle(RequestStructurePreviewPayload p, IPayloadContext context) {
         context.enqueueWork(() -> {
             if (!(context.player() instanceof ServerPlayer player)) return;

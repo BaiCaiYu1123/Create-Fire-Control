@@ -1,5 +1,6 @@
 package com.hooya.stabilizedturret.content.iff;
 
+import com.hooya.stabilizedturret.content.controller.AircraftCarrierCollision;
 import com.hooya.stabilizedturret.content.controller.BindingRef;
 import com.hooya.stabilizedturret.content.controller.ControllerTracker;
 import com.hooya.stabilizedturret.content.controller.RwrManagedMissiles;
@@ -8,6 +9,7 @@ import com.hooya.stabilizedturret.content.display.ConnectedDisplayBlockEntity;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.Level;
 
+import java.util.Collections;
 import java.util.Set;
 import java.util.UUID;
 
@@ -46,16 +48,44 @@ public final class FireControlMissileOwnership {
                 || missile == null || !missile.getPersistentData().contains(OWNER_REF_TAG)) {
             return false;
         }
-        Set<UUID> ownerStructure = ownerStructure(radarLevel, missile);
+        Set<UUID> ownerStructure = ownerStructure(radarLevel,
+                BindingRef.load(missile.getPersistentData(), OWNER_REF_TAG),
+                missile.getPersistentData().getString(OWNER_KIND_TAG));
         return IffIdentification.sharesEnabledChannel(
                 radarLevel, radarChannels, ownerStructure);
     }
 
-    private static Set<UUID> ownerStructure(Level radarLevel, Entity missile) {
-        BindingRef owner = BindingRef.load(
-                missile.getPersistentData(), OWNER_REF_TAG);
+    public static boolean isManaged(Entity missile) {
+        var data = missile.getPersistentData();
+        return data.contains(OWNER_REF_TAG)
+                || data.getBoolean("CreateFireControlGuided")
+                || data.getBoolean("CreateFireControlAircraftGuided")
+                || data.getBoolean("CreateFireControlAaGuided")
+                || data.getBoolean("CreateFireControlDisplayGuided")
+                || data.getBoolean("CreateFireControlCruiseGuided")
+                || data.getBoolean("CreateFireControlBallisticGuided")
+                || data.getBoolean("CreateFireControlOpticalGuided")
+                || data.getBoolean("CreateFireControlOrdinaryAaGuided");
+    }
+
+    public static boolean isExcludedFromAircraftRadar(
+            StabilizerControllerBlockEntity radar, Set<UUID> own, Set<String> channels, Entity missile) {
+        Level level = radar.getLevel();
+        var data = missile.getPersistentData();
+        BindingRef owner = BindingRef.load(data, OWNER_REF_TAG);
+        String kind = data.getString(OWNER_KIND_TAG);
+        if (owner != null && CONTROLLER_KIND.equals(kind)
+                && owner.pos().equals(radar.getBlockPos()) && owner.isValidIn(level)) return true;
+        if (!own.isEmpty() && (!Collections.disjoint(own, RwrManagedMissiles.launcherStructure(missile))
+                || !Collections.disjoint(own, AircraftCarrierCollision.bodies(missile)))) return true;
+        if (owner == null || (own.isEmpty() && channels.isEmpty())) return false;
+        Set<UUID> launcher = ownerStructure(level, owner, kind);
+        return !Collections.disjoint(own, launcher)
+                || IffIdentification.sharesEnabledChannel(level, channels, launcher);
+    }
+
+    private static Set<UUID> ownerStructure(Level radarLevel, BindingRef owner, String kind) {
         if (owner == null) return Set.of();
-        String kind = missile.getPersistentData().getString(OWNER_KIND_TAG);
         if (CONTROLLER_KIND.equals(kind)) {
             for (StabilizerControllerBlockEntity controller
                     : ControllerTracker.loadedControllers()) {

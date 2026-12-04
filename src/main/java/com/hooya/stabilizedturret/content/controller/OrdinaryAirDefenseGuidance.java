@@ -115,10 +115,11 @@ public final class OrdinaryAirDefenseGuidance {
                 var contact = SableMissileFuze.firstBlockContact(root, flight.previousPosition, position);
                 // Match the existing AA fuze: zero disables proximity only,
                 // and the swept segment catches targets crossed in one tick.
-                if (contact != null || flight.proximityFuseRange > 0.0
-                        && SableMissileFuze.anyCenterOfMassWithinRange(root,
-                        flight.previousPosition, position, flight.proximityFuseRange)) {
-                    MianbaoMissileDetonation.detonate(missile, contact == null ? position : contact.position());
+                UUID targetBody = contact != null ? contact.subLevelId() : SableMissileFuze.closestCenterOfMassWithinRange(
+                        root, flight.previousPosition, position, flight.proximityFuseRange);
+                if (targetBody != null) {
+                    MianbaoMissileDetonation.detonate(missile, contact == null ? position : contact.position(),
+                            MianbaoMissileDetonation.explosionStrength(missile), targetBody);
                     flight.tickets.release();
                     MianbaoMissileRemoteSync.remove(missile);
                     iterator.remove();

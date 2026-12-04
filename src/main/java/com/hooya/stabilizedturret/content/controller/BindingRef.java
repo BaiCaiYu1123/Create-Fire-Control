@@ -1,14 +1,19 @@
 package com.hooya.stabilizedturret.content.controller;
 
+import com.hooya.stabilizedturret.content.bearing.custom.CustomBearingEntity;
+import com.hooya.stabilizedturret.content.bearing.custom.CustomBearings;
 import dev.ryanhcode.sable.Sable;
 import dev.ryanhcode.sable.api.sublevel.SubLevelContainer;
 import dev.ryanhcode.sable.sublevel.SubLevel;
 import com.hooya.stabilizedturret.content.remote.WirelessSignalProcessorBlockEntity;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import org.jetbrains.annotations.Nullable;
@@ -24,13 +29,17 @@ import java.util.UUID;
  */
 public final class BindingRef {
     public static final String WIRELESS_PROCESSOR_ID_TAG = "WirelessProcessorIdentity";
+    public static final String CUSTOM_BEARING_ID_TAG = "CustomBearingId";
+    public static final String CUSTOM_BEARING_FACE_TAG = "CustomBearingFace";
     private final BlockPos pos;
     private final @Nullable UUID subLevelId;
     private @Nullable ResourceLocation dimensionId;
     private @Nullable ResourceLocation blockId;
-    private final boolean expectsBlockEntity;
+    private boolean expectsBlockEntity;
     private @Nullable BlockEntity observedBlockEntity;
     private final @Nullable UUID wirelessProcessorId;
+    private final @Nullable UUID customBearingId;
+    private final Direction customBearingFace;
 
     private BindingRef(
             BlockPos pos,
@@ -39,7 +48,9 @@ public final class BindingRef {
             @Nullable ResourceLocation blockId,
             boolean expectsBlockEntity,
             @Nullable BlockEntity observedBlockEntity,
-            @Nullable UUID wirelessProcessorId
+            @Nullable UUID wirelessProcessorId,
+            @Nullable UUID customBearingId,
+            Direction customBearingFace
     ) {
         this.pos = pos.immutable();
         this.subLevelId = subLevelId;
@@ -48,6 +59,8 @@ public final class BindingRef {
         this.expectsBlockEntity = expectsBlockEntity;
         this.observedBlockEntity = observedBlockEntity;
         this.wirelessProcessorId = wirelessProcessorId;
+        this.customBearingId = customBearingId;
+        this.customBearingFace = customBearingFace;
     }
 
     public static BindingRef capture(Level level, BlockPos pos) {
@@ -60,8 +73,35 @@ public final class BindingRef {
                 BuiltInRegistries.BLOCK.getKey(level.getBlockState(pos).getBlock()),
                 blockEntity != null,
                 blockEntity,
-                blockEntity instanceof WirelessSignalProcessorBlockEntity processor ? processor.identity() : null
+                blockEntity instanceof WirelessSignalProcessorBlockEntity processor ? processor.identity() : null,
+                null, Direction.UP
         );
+    }
+
+    public static BindingRef capture(CustomBearingEntity bearing) {
+        return new BindingRef(bearing.cell(), bearing.parentId(), bearing.level().dimension().location(),
+                CustomBearings.BLOCK.getId(), false, null, null, bearing.getUUID(), bearing.facing());
+    }
+
+    public boolean isCustomBearing() {
+        return customBearingId != null;
+    }
+
+    public @Nullable CustomBearingEntity resolveCustomBearing(@Nullable Level level) {
+        if (customBearingId == null || level == null || !isInDimension(level)) return null;
+        var bearing = CustomBearings.at(level, pos);
+        return bearing != null && customBearingId.equals(bearing.getUUID())
+                && Objects.equals(subLevelId, bearing.parentId()) ? bearing : null;
+    }
+
+    public @Nullable UUID physicalBearingChildId(Level level) {
+        if (isCustomBearing()) {
+            var bearing = resolveCustomBearing(level);
+            var child = bearing == null ? null : bearing.physical();
+            return child == null ? null : child.getUniqueId();
+        }
+        return resolve(level) instanceof dev.simulated_team.simulated.content.blocks.swivel_bearing.SwivelBearingBlockEntity bearing
+                && bearing.isAssembled() ? bearing.getSubLevelID() : null;
     }
 
     public BlockPos pos() {
@@ -96,6 +136,7 @@ public final class BindingRef {
         if (dimensionId != null && !dimensionId.equals(level.dimension().location())) {
             return false;
         }
+        if (isCustomBearing()) return resolveCustomBearing(level) != null;
         SubLevel current = Sable.HELPER.getContaining(level, pos);
         if (subLevelId == null) {
             return current == null;
@@ -109,6 +150,13 @@ public final class BindingRef {
      * object identity catches same-block replacements at the same position.
      */
     public boolean isSameTarget(Level level) {
+        if (isCustomBearing()) {
+            if (!isInDimension(level)) return false;
+            if (CustomBearings.at(level, pos) != null) return resolveCustomBearing(level) != null;
+            // The attachment is saved in the support chunk. Its entity can load after the host block.
+            BlockPos support = pos.relative(customBearingFace.getOpposite());
+            return !(level instanceof ServerLevel server) || !server.areEntitiesLoaded(ChunkPos.asLong(support));
+        }
         if (!isValidIn(level)) {
             return false;
         }
@@ -128,7 +176,16 @@ public final class BindingRef {
             return false;
         }
         if (!expectsBlockEntity) {
-            return !level.getBlockState(pos).isAir();
+            if (!adjustableLauncherTransition || !MianbaoAircraftRackCompat.isMixedRackId(currentId)) {
+                return !level.getBlockState(pos).isAir();
+            }
+            // A few single racks have no block entity. Once assembled, pin the new inventory's identity.
+            BlockEntity upgradedRack = level.getBlockEntity(pos);
+            if (upgradedRack == null || upgradedRack.isRemoved()) return false;
+            blockId = currentId;
+            observedBlockEntity = upgradedRack;
+            expectsBlockEntity = true;
+            return true;
         }
         BlockEntity current = level.getBlockEntity(pos);
         if (current == null && MianbaoAircraftCompat.isSameRackVariant(blockId, currentId)
@@ -188,7 +245,7 @@ public final class BindingRef {
         // getBlockEntity may synchronously obtain a FULL chunk.  A persistent
         // binding is allowed to survive an unload, but resolving it must never
         // be the operation that loads that chunk.
-        return level.hasChunkAt(pos) && isSameTarget(level) ? level.getBlockEntity(pos) : null;
+        return !isCustomBearing() && level.hasChunkAt(pos) && isSameTarget(level) ? level.getBlockEntity(pos) : null;
     }
 
     public boolean isInDimension(Level level) {
@@ -197,6 +254,10 @@ public final class BindingRef {
 
     /** World-space centre used by authoritative binding-distance checks. */
     public @Nullable net.minecraft.world.phys.Vec3 worldCenter(Level level) {
+        if (isCustomBearing()) {
+            var bearing = resolveCustomBearing(level);
+            return bearing == null ? null : bearing.worldCenter(1);
+        }
         if (!isInDimension(level) || !level.hasChunkAt(pos) || !isValidIn(level)) return null;
         if (dimensionId == null) dimensionId = level.dimension().location();
         if (subLevelId == null) return net.minecraft.world.phys.Vec3.atCenterOf(pos);
@@ -211,7 +272,7 @@ public final class BindingRef {
     }
 
     public boolean matches(Level level, BlockPos otherPos) {
-        if (!pos.equals(otherPos)) {
+        if (isCustomBearing() || !pos.equals(otherPos)) {
             return false;
         }
         SubLevel other = Sable.HELPER.getContaining(level, otherPos);
@@ -247,6 +308,10 @@ public final class BindingRef {
             tag.putString("Block", blockId.toString());
         }
         tag.putBoolean("HasBlockEntity", expectsBlockEntity);
+        if (customBearingId != null) {
+            tag.putUUID(CUSTOM_BEARING_ID_TAG, customBearingId);
+            tag.putByte(CUSTOM_BEARING_FACE_TAG, (byte) customBearingFace.get3DDataValue());
+        }
         if (wirelessProcessorId != null) tag.putUUID(WIRELESS_PROCESSOR_ID_TAG, wirelessProcessorId);
         if (subLevelId != null) {
             tag.putUUID("SubLevel", subLevelId);
@@ -279,7 +344,9 @@ public final class BindingRef {
                 blockId,
                 tag.getBoolean("HasBlockEntity"),
                 null,
-                tag.hasUUID(WIRELESS_PROCESSOR_ID_TAG) ? tag.getUUID(WIRELESS_PROCESSOR_ID_TAG) : null
+                tag.hasUUID(WIRELESS_PROCESSOR_ID_TAG) ? tag.getUUID(WIRELESS_PROCESSOR_ID_TAG) : null,
+                tag.hasUUID(CUSTOM_BEARING_ID_TAG) ? tag.getUUID(CUSTOM_BEARING_ID_TAG) : null,
+                Direction.from3DDataValue(tag.getByte(CUSTOM_BEARING_FACE_TAG))
         );
     }
 
@@ -293,11 +360,12 @@ public final class BindingRef {
         }
         return pos.equals(other.pos)
                 && Objects.equals(subLevelId, other.subLevelId)
-                && Objects.equals(dimensionId, other.dimensionId);
+                && Objects.equals(dimensionId, other.dimensionId)
+                && Objects.equals(customBearingId, other.customBearingId);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(pos, subLevelId, dimensionId);
+        return Objects.hash(pos, subLevelId, dimensionId, customBearingId);
     }
 }

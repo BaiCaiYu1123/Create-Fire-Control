@@ -1,6 +1,16 @@
 package com.hooya.stabilizedturret.client;
 
+import com.hooya.stabilizedturret.client.remote.InputChordCapture;
+import com.hooya.stabilizedturret.client.remote.WirelessControllerClient;
 import com.hooya.stabilizedturret.content.bearing.YawLimits;
+import com.hooya.stabilizedturret.content.controller.AircraftRadarAngles;
+import com.hooya.stabilizedturret.content.controller.AircraftRadarCaptureAngles;
+import com.hooya.stabilizedturret.content.controller.AircraftRadarKeys;
+import com.hooya.stabilizedturret.content.remote.ControllerInput;
+import com.hooya.stabilizedturret.network.AircraftRadarControlPayload.Action;
+import com.hooya.stabilizedturret.network.SetFireControlInputPayload;
+import com.hooya.stabilizedturret.content.controller.AircraftRadarPresets;
+import com.mojang.blaze3d.platform.InputConstants;
 import com.hooya.stabilizedturret.content.controller.DriveByWireCompat;
 import com.hooya.stabilizedturret.content.controller.CannonRecoilSettings;
 import com.hooya.stabilizedturret.content.controller.FireControlWeaponInputs;
@@ -19,18 +29,21 @@ import com.hooya.stabilizedturret.network.SetCannonMountModePayload;
 import com.hooya.stabilizedturret.network.SetPodCannonLimitsPayload;
 import com.hooya.stabilizedturret.network.UnbindDevicePayload;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractSliderButton;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Tooltip;
+import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.neoforged.neoforge.network.PacketDistributor;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -45,11 +58,12 @@ public final class StabilizerControllerScreen extends Screen {
     private static final int LABEL_COLOR = 0xFF3D382F;
     private static final int EDIT_BOX_LABEL_BASELINE_OFFSET = 6;
     private static final int RADAR_FIELDS_TOP = 208;
-    private static final int AIRCRAFT_FIELDS_TOP = 232;
+    private static final int AIRCRAFT_PREVIEW_TOP = 42;
+    private static final int RADAR_PRESET_ROW_HEIGHT = 27;
     private static final int INPUT_ACTION_COUNT = StabilizerControllerBlockEntity.INPUT_ACTION_COUNT;
     private record InputGroup(String name,int[] actions) {}
     private static final InputGroup[] INPUT_GROUPS = {
-        new InputGroup("air",new int[]{6,16,7,8,9,10,11,13,FireControlWeaponInputs.WEAPON_VIEW}),
+        new InputGroup("air",new int[]{6,16,7,9,10,11,13,FireControlWeaponInputs.WEAPON_VIEW}),
         new InputGroup("ground",new int[]{0,15,2,3,StabilizerControllerBlockEntity.INPUT_ACTION_GROUND_TARGET_CYCLE,5}),
         new InputGroup("other",new int[]{12,1,14})
     };
@@ -63,7 +77,8 @@ public final class StabilizerControllerScreen extends Screen {
         HOME, FIRE_CONTROL, BEARING_GROUPS, BEARING_GROUP, BEARING_GLOBAL_SELECT, BEARING_GLOBAL,
         PITCH_SELECT, YAW_SELECT,
         PITCH, YAW, VIEW, AIM_POINT, SCOPE_PRESETS, POD_CANNON,
-        RADAR, AIRCRAFT, INPUTS, WEAPON_INPUTS, DEVICES
+        RADAR, AIRCRAFT, AIRCRAFT_RADAR, RADAR_SEARCH_PRESETS, RADAR_DISTANCE_PRESETS,
+        INPUTS, WEAPON_INPUTS, RADAR_KEYS, DEVICES
     }
 
     private final OpenControllerPayload initial;
@@ -99,9 +114,16 @@ public final class StabilizerControllerScreen extends Screen {
     private double radarHudScale;
     private double radarHudX;
     private double radarHudY;
-    private double aircraftRadarRange;
-    private double aircraftRadarHorizontalHalfAngle;
-    private double aircraftRadarVerticalAngle;
+    private final List<AircraftRadarPresets.Search> aircraftSearchPresets;
+    private final List<Double> aircraftDistancePresets;
+    private int aircraftSearchIndex;
+    private int aircraftDistanceIndex;
+    private Action capturingRadarKey;
+    private final InputChordCapture radarCapture = new InputChordCapture();
+    private double aircraftRadarMaxAzimuth;
+    private double aircraftRadarMaxElevation;
+    private double aircraftRadarDogfightAngle;
+    private double aircraftRadarHelmetAngle;
     private double aircraftProximityFuseRange;
     private double aircraftFuseSafetySeconds;
     private double aircraftRadarMinimumTargetSpeed;
@@ -164,6 +186,7 @@ public final class StabilizerControllerScreen extends Screen {
     private BlockPos selectedBearingPos;
     private int selectedBearingGroup;
     private int globalBearingMask;
+    private int selectedBearingOffsetMask;
     private final List<CustomPacketPayload> pendingBearingSettings = new ArrayList<>();
     private RemoteKeyDropdown openRemoteKeyDropdown;
     private RemoteKeyDropdown capturingRemoteKey;
@@ -207,9 +230,16 @@ public final class StabilizerControllerScreen extends Screen {
         radarHudScale = initial.radarHudScale();
         radarHudX = initial.radarHudX();
         radarHudY = initial.radarHudY();
-        aircraftRadarRange = initial.aircraftRadarRange();
-        aircraftRadarHorizontalHalfAngle = initial.aircraftRadarHorizontalHalfAngle();
-        aircraftRadarVerticalAngle = initial.aircraftRadarVerticalAngle();
+        AircraftRadarPresets presets = initial.aircraftRadarPresets();
+        aircraftSearchPresets = new ArrayList<>(presets.searches());
+        aircraftDistancePresets = new ArrayList<>(presets.distances());
+        aircraftSearchIndex = presets.searchIndex();
+        aircraftDistanceIndex = presets.distanceIndex();
+        AircraftRadarAngles angles = initial.aircraftRadarAngles();
+        aircraftRadarMaxAzimuth = angles.maxAzimuth();
+        aircraftRadarMaxElevation = angles.maxElevation();
+        aircraftRadarDogfightAngle = initial.aircraftRadarCaptureAngles().dogfight();
+        aircraftRadarHelmetAngle = initial.aircraftRadarCaptureAngles().helmet();
         aircraftProximityFuseRange = initial.aircraftProximityFuseRange();
         aircraftFuseSafetySeconds = initial.aircraftFuseSafetySeconds();
         aircraftRadarMinimumTargetSpeed = initial.aircraftRadarMinimumTargetSpeed();
@@ -273,6 +303,9 @@ public final class StabilizerControllerScreen extends Screen {
 
     private void openPage(Page requested) {
         stageBearingSettings();
+        capturingRadarKey = null;
+        capturingRemoteKey = null;
+        radarCapture.clear();
         page = requested;
         scrollOffset = 0.0;
         clearWidgets();
@@ -301,8 +334,12 @@ public final class StabilizerControllerScreen extends Screen {
             case POD_CANNON -> buildPodCannonPage();
             case RADAR -> buildRadarPage();
             case AIRCRAFT -> buildAircraftPage();
+            case AIRCRAFT_RADAR -> buildAircraftRadarPage();
+            case RADAR_SEARCH_PRESETS -> buildAircraftPresetPage(true);
+            case RADAR_DISTANCE_PRESETS -> buildAircraftPresetPage(false);
             case INPUTS -> buildInputsPage();
             case WEAPON_INPUTS -> buildWeaponInputsPage();
+            case RADAR_KEYS -> buildRadarKeysPage();
             case DEVICES -> buildDevicesPage();
         }
         for (var child : children()) {
@@ -315,7 +352,7 @@ public final class StabilizerControllerScreen extends Screen {
 
     private void buildHomePage() {
         PanelBounds panel = panelBounds();
-        if (initial.controllerSubLevelId() != null) {
+        if (initial.controllerSubLevelId() != null || devices.stream().anyMatch(StabilizerControllerScreen::customBearing)) {
             PanelBounds visible = viewportPanelBounds();
             structurePreviewButton = addRenderableWidget(styledButton(StructurePreviewScreen.text("entry"),
                     b -> minecraft.setScreen(new StructurePreviewScreen(this, initial.pos(), initial.controllerSubLevelId(), false,
@@ -748,6 +785,7 @@ public final class StabilizerControllerScreen extends Screen {
     private void selectBearing(OpenControllerPayload.BoundDevice device, String role) {
         selectedBearingRole = role;
         selectedBearingPos = device.targetPos();
+        selectedBearingOffsetMask = 0;
         if ("PITCH".equals(role) && Double.isFinite(device.depression())) {
             depression = device.depression();
             elevation = device.elevation();
@@ -762,6 +800,15 @@ public final class StabilizerControllerScreen extends Screen {
             yawBearingHeadHidden = device.headHidden();
             yawOffsetX = device.offsetX(); yawOffsetY = device.offsetY(); yawOffsetZ = device.offsetZ();
         }
+    }
+
+    private static boolean customBearing(OpenControllerPayload.BoundDevice device) {
+        return device.translationKey().equals("block.create_fire_control.custom_bearing");
+    }
+
+    private boolean editingCustomBearing() {
+        return (page == Page.YAW || page == Page.PITCH) && devices.stream().anyMatch(device -> customBearing(device)
+                && device.slot().equals(selectedBearingRole) && device.targetPos().equals(selectedBearingPos));
     }
 
     private Component bearingSelectionLabel(
@@ -817,9 +864,9 @@ public final class StabilizerControllerScreen extends Screen {
                     pitchBearingHeadHidden ? ButtonTone.GREEN : ButtonTone.NORMAL);
         }, left, top + 112, leftButtonWidth, 20).setTone(
                 pitchBearingHeadHidden ? ButtonTone.GREEN : ButtonTone.NORMAL));
-        offsetControl(left, top + 155, Component.translatable("screen.create_fire_control.offset_x"), pitchOffsetX, value -> pitchOffsetX = value);
-        offsetControl(left, top + 180, Component.translatable("screen.create_fire_control.offset_y"), pitchOffsetY, value -> pitchOffsetY = value);
-        offsetControl(left, top + 205, Component.translatable("screen.create_fire_control.offset_z"), pitchOffsetZ, value -> pitchOffsetZ = value);
+        offsetControl(left, top + 155, Component.translatable("screen.create_fire_control.offset_x"), pitchOffsetX, value -> { pitchOffsetX = value; selectedBearingOffsetMask |= 1; });
+        offsetControl(left, top + 180, Component.translatable("screen.create_fire_control.offset_y"), pitchOffsetY, value -> { pitchOffsetY = value; selectedBearingOffsetMask |= 2; });
+        offsetControl(left, top + 205, Component.translatable("screen.create_fire_control.offset_z"), pitchOffsetZ, value -> { pitchOffsetZ = value; selectedBearingOffsetMask |= 4; });
         addRenderableWidget(styledButton(Component.translatable("gui.back"), button -> backFromBearingSettings(),
                 left + 90, top + 238, 120, 20));
     }
@@ -847,9 +894,9 @@ public final class StabilizerControllerScreen extends Screen {
                     yawBearingHeadHidden ? ButtonTone.GREEN : ButtonTone.NORMAL);
         }, left, top + 174, leftButtonWidth, 20).setTone(
                 yawBearingHeadHidden ? ButtonTone.GREEN : ButtonTone.NORMAL));
-        offsetControl(left, top + 214, Component.translatable("screen.create_fire_control.offset_x"), yawOffsetX, value -> yawOffsetX = value);
-        offsetControl(left, top + 239, Component.translatable("screen.create_fire_control.offset_y"), yawOffsetY, value -> yawOffsetY = value);
-        offsetControl(left, top + 264, Component.translatable("screen.create_fire_control.offset_z"), yawOffsetZ, value -> yawOffsetZ = value);
+        offsetControl(left, top + 214, Component.translatable("screen.create_fire_control.offset_x"), yawOffsetX, value -> { yawOffsetX = value; selectedBearingOffsetMask |= 1; });
+        offsetControl(left, top + 239, Component.translatable("screen.create_fire_control.offset_y"), yawOffsetY, value -> { yawOffsetY = value; selectedBearingOffsetMask |= 2; });
+        offsetControl(left, top + 264, Component.translatable("screen.create_fire_control.offset_z"), yawOffsetZ, value -> { yawOffsetZ = value; selectedBearingOffsetMask |= 4; });
         addRenderableWidget(styledButton(Component.translatable("gui.back"), button -> backFromBearingSettings(),
                 left + 90, top + 297, 120, 20));
     }
@@ -949,9 +996,10 @@ public final class StabilizerControllerScreen extends Screen {
     private void buildAircraftPage() {
         PanelBounds panel = panelBounds();
         int boxX = contentRight(panel) - 60;
-        int top = panel.top;
-        int fieldsTop = top + AIRCRAFT_FIELDS_TOP;
+        int fieldsTop = panel.top + 94;
         int toggleX = formLeft(panel);
+        addRenderableWidget(styledButton(radarText("settings"), button -> openPage(Page.AIRCRAFT_RADAR),
+                toggleX, panel.top + 36, formWidth(panel), 20));
         addRenderableWidget(styledButton(
                 toggleText("aircraft_rocket_salvo_mode", aircraftRocketSalvoMode), button -> {
                     aircraftRocketSalvoMode = !aircraftRocketSalvoMode;
@@ -959,33 +1007,128 @@ public final class StabilizerControllerScreen extends Screen {
                             "aircraft_rocket_salvo_mode", aircraftRocketSalvoMode));
                     ((BrassButton) button).setTone(aircraftRocketSalvoMode
                             ? ButtonTone.GREEN : ButtonTone.NORMAL);
-                }, toggleX, top + 200, formWidth(panel), 20).setTone(
+                }, toggleX, fieldsTop - 32, formWidth(panel), 20).setTone(
                         aircraftRocketSalvoMode ? ButtonTone.GREEN : ButtonTone.NORMAL));
-        numericBox(boxX, fieldsTop, aircraftRadarRange,
-                value -> aircraftRadarRange = Math.max(200.0, Math.min(100000.0, value)), false);
-        numericBox(boxX, fieldsTop + 24, aircraftRadarHorizontalHalfAngle,
-                value -> aircraftRadarHorizontalHalfAngle = Math.max(5.0, Math.min(90.0, value)), false);
-        numericBox(boxX, fieldsTop + 48, aircraftRadarVerticalAngle,
-                value -> aircraftRadarVerticalAngle = Math.max(2.0, Math.min(90.0, value)), false);
-        numericBox(boxX, fieldsTop + 72, aircraftProximityFuseRange,
-                value -> aircraftProximityFuseRange = Math.max(0.0, Math.min(10.0, value)), false);
-        numericBox(boxX, fieldsTop + 96, aircraftFuseSafetySeconds,
-                value -> aircraftFuseSafetySeconds = Math.max(0.0, Math.min(10.0, value)), false);
-        numericBox(boxX, fieldsTop + 120, aircraftRadarMinimumTargetSpeed,
-                value -> aircraftRadarMinimumTargetSpeed = Math.max(0.0, Math.min(2000.0, value)), false);
-        numericBox(boxX, fieldsTop + 144, aircraftRadarHudScale,
-                value -> aircraftRadarHudScale = Math.max(40.0, Math.min(180.0, value)), false);
-        numericBox(boxX, fieldsTop + 168, aircraftRadarHudX,
-                value -> aircraftRadarHudX = Math.max(0.0, Math.min(100.0, value)), false);
-        numericBox(boxX, fieldsTop + 192, aircraftRadarHudY,
-                value -> aircraftRadarHudY = Math.max(0.0, Math.min(100.0, value)), false);
-        numericBox(boxX, fieldsTop + 216, rwrRange,
-                value -> rwrRange = Math.max(200.0, Math.min(100000.0, value)), false);
-        numericBox(boxX, fieldsTop + 240, rwrScale,
-                value -> rwrScale = Math.max(40.0, Math.min(180.0, value)), false);
+        aircraftNumberBox(boxX, fieldsTop, aircraftProximityFuseRange, 0.0, 10.0,
+                value -> aircraftProximityFuseRange = value);
+        aircraftNumberBox(boxX, fieldsTop + 24, aircraftFuseSafetySeconds, 0.0, 10.0,
+                value -> aircraftFuseSafetySeconds = value);
+        aircraftNumberBox(boxX, fieldsTop + 48, rwrRange, 200.0, 100_000.0, value -> rwrRange = value);
+        aircraftNumberBox(boxX, fieldsTop + 72, rwrScale, 40.0, 180.0, value -> rwrScale = value);
+        aircraftFooter(panel, fieldsTop + 104, Page.HOME);
+    }
 
-        addRenderableWidget(styledButton(Component.translatable("gui.back"), button -> openPage(Page.HOME),
-                width / 2 - 60, top + 516, 120, 20));
+    private void buildAircraftRadarPage() {
+        PanelBounds panel = panelBounds();
+        int boxX = contentRight(panel) - 60;
+        int fieldsTop = panel.top + aircraftRadarFieldsTop();
+        int left = formLeft(panel);
+        int buttonWidth = (formWidth(panel) - 6) / 2;
+        addRenderableWidget(styledButton(radarText("search_presets"),
+                button -> openPage(Page.RADAR_SEARCH_PRESETS), left, fieldsTop - 29, buttonWidth, 20));
+        addRenderableWidget(styledButton(radarText("distance_presets"),
+                button -> openPage(Page.RADAR_DISTANCE_PRESETS), left + buttonWidth + 6, fieldsTop - 29, buttonWidth, 20));
+        aircraftNumberBox(boxX, fieldsTop, aircraftRadarMaxAzimuth,
+                AircraftRadarAngles.MIN_AZIMUTH, AircraftRadarAngles.MAX_LIMIT,
+                value -> aircraftRadarMaxAzimuth = value);
+        aircraftNumberBox(boxX, fieldsTop + 24, aircraftRadarMaxElevation,
+                AircraftRadarAngles.MIN_ELEVATION, AircraftRadarAngles.MAX_LIMIT,
+                value -> aircraftRadarMaxElevation = value);
+        aircraftNumberBox(boxX, fieldsTop + 48, aircraftRadarDogfightAngle,
+                AircraftRadarCaptureAngles.MIN, AircraftRadarCaptureAngles.MAX,
+                value -> aircraftRadarDogfightAngle = value);
+        aircraftNumberBox(boxX, fieldsTop + 72, aircraftRadarHelmetAngle,
+                AircraftRadarCaptureAngles.MIN, AircraftRadarCaptureAngles.MAX,
+                value -> aircraftRadarHelmetAngle = value);
+        aircraftNumberBox(boxX, fieldsTop + 96, aircraftRadarMinimumTargetSpeed, 0.0, 2000.0,
+                value -> aircraftRadarMinimumTargetSpeed = value);
+        aircraftNumberBox(boxX, fieldsTop + 120, aircraftRadarHudScale, 40.0, 180.0,
+                value -> aircraftRadarHudScale = value);
+        aircraftNumberBox(boxX, fieldsTop + 144, aircraftRadarHudX, 0.0, 100.0,
+                value -> aircraftRadarHudX = value);
+        aircraftNumberBox(boxX, fieldsTop + 168, aircraftRadarHudY, 0.0, 100.0,
+                value -> aircraftRadarHudY = value);
+        aircraftFooter(panel, fieldsTop + 198, Page.AIRCRAFT);
+    }
+
+    private void aircraftFooter(PanelBounds panel, int footerY, Page back) {
+        int left = formLeft(panel);
+        int buttonWidth = (formWidth(panel) - 6) / 2;
+        addRenderableWidget(styledButton(Component.translatable("gui.back"),
+                button -> openPage(back), left, footerY, buttonWidth, 20));
+        addRenderableWidget(styledButton(Component.translatable("gui.done"),
+                button -> saveAndClose(), left + buttonWidth + 6, footerY, buttonWidth, 20).setTone(ButtonTone.GREEN));
+    }
+
+    private void buildAircraftPresetPage(boolean search) {
+        PanelBounds panel = panelBounds();
+        int right = contentRight(panel);
+        int count = search ? aircraftSearchPresets.size() : aircraftDistancePresets.size();
+        int active = search ? aircraftSearchIndex : aircraftDistanceIndex;
+        for (int index = 0; index < count; index++) {
+            int slot = index;
+            int y = panel.top + 53 + index * RADAR_PRESET_ROW_HEIGHT;
+            addRenderableWidget(styledButton(radarText("preset", index + 1), button -> {
+                if (search) aircraftSearchIndex = slot;
+                else aircraftDistanceIndex = slot;
+                rebuildPage();
+            }, formLeft(panel), y, 66, 20).setTone(index == active ? ButtonTone.GREEN : ButtonTone.NORMAL));
+            if (search) {
+                AircraftRadarPresets.Search value = aircraftSearchPresets.get(index);
+                aircraftNumberBox(right - 188, y, value.azimuth(), AircraftRadarAngles.MIN_AZIMUTH, AircraftRadarAngles.MAX_SEARCH,
+                        azimuth -> aircraftSearchPresets.set(slot, new AircraftRadarPresets.Search(azimuth, aircraftSearchPresets.get(slot).elevation())));
+                aircraftNumberBox(right - 121, y, value.elevation(), AircraftRadarAngles.MIN_ELEVATION, AircraftRadarAngles.MAX_SEARCH,
+                        elevation -> aircraftSearchPresets.set(slot, new AircraftRadarPresets.Search(aircraftSearchPresets.get(slot).azimuth(), elevation)));
+            } else {
+                aircraftNumberBox(right - 121, y, aircraftDistancePresets.get(index) / 1000.0,
+                        AircraftRadarPresets.MIN_DISTANCE / 1000.0, AircraftRadarPresets.MAX_DISTANCE / 1000.0,
+                        distance -> aircraftDistancePresets.set(slot, distance * 1000.0));
+            }
+            var delete = addRenderableWidget(styledButton(radarText("remove"), button -> {
+                setFocused(null);
+                if (search) {
+                    aircraftSearchPresets.remove(slot);
+                    aircraftSearchIndex = activeAfterRemoval(aircraftSearchIndex, slot, aircraftSearchPresets.size());
+                } else {
+                    aircraftDistancePresets.remove(slot);
+                    aircraftDistanceIndex = activeAfterRemoval(aircraftDistanceIndex, slot, aircraftDistancePresets.size());
+                }
+                scrollOffset = Math.min(scrollOffset, maximumScrollOffset());
+                rebuildPage();
+            }, right - 53, y, 53, 20).setTone(ButtonTone.RED));
+            delete.active = count > 1;
+        }
+        int footer = panel.top + 53 + count * RADAR_PRESET_ROW_HEIGHT;
+        var add = addRenderableWidget(styledButton(radarText("add"), button -> {
+            setFocused(null);
+            if (search) aircraftSearchPresets.add(aircraftSearchPresets.get(aircraftSearchIndex));
+            else aircraftDistancePresets.add(aircraftDistancePresets.get(aircraftDistanceIndex));
+            rebuildPage();
+        }, formLeft(panel), footer, formWidth(panel), 20));
+        add.active = count < AircraftRadarPresets.MAX_PRESETS;
+        aircraftFooter(panel, footer + 26, Page.AIRCRAFT_RADAR);
+    }
+
+    private static int activeAfterRemoval(int active, int removed, int count) {
+        return Math.min(count - 1, removed < active ? active - 1 : active);
+    }
+
+    private static Component radarText(String key, Object... arguments) {
+        return Component.translatable("screen.create_fire_control.aircraft_radar." + key, arguments);
+    }
+
+    private int aircraftPreviewHeight() {
+        return Math.clamp(height / 3, 64, 148);
+    }
+
+    private int aircraftRadarFieldsTop() {
+        return AIRCRAFT_PREVIEW_TOP + aircraftPreviewHeight() + 42;
+    }
+
+    private AircraftRadarAngles aircraftRadarAngles() {
+        var preset = aircraftSearchPresets.get(aircraftSearchIndex);
+        return new AircraftRadarAngles(aircraftRadarMaxAzimuth, aircraftRadarMaxElevation,
+                preset.azimuth(), preset.elevation());
     }
 
     private int inputRowHeight() { return inputTerminalTypes().size()>1?42:22; }
@@ -1009,7 +1152,7 @@ public final class StabilizerControllerScreen extends Screen {
             advancedRemoteKeys.set(action,payload.state().getCompound("AdvancedRemoteKeys").getString(Integer.toString(action)));
         }
         if(!payload.accepted())minecraft.player.displayClientMessage(Component.translatable("message.create_fire_control.remote_key_binding.invalid_key"),true);
-        if(page==Page.INPUTS || page==Page.WEAPON_INPUTS)rebuildPage();
+        if(page==Page.INPUTS || page==Page.WEAPON_INPUTS || page==Page.RADAR_KEYS)rebuildPage();
     }
     private void buildInputsPage() {
         PanelBounds panel=panelBounds();int left=panel.left+14,right=contentRight(panel),y=panel.top+34;
@@ -1022,6 +1165,11 @@ public final class StabilizerControllerScreen extends Screen {
                         button -> { aircraftWeaponInputs = aircraft; openPage(Page.WEAPON_INPUTS); },
                         left, y, right-left, 18));
                 y += 22;
+                if (aircraft) {
+                    addRenderableWidget(styledButton(radarText("keys"), button -> openPage(Page.RADAR_KEYS),
+                            left, y, right - left, 18));
+                    y += 22;
+                }
             }
             for(int action:group.actions()) {
                 buildInputRow(action, left, right, y, terminals);
@@ -1074,6 +1222,60 @@ public final class StabilizerControllerScreen extends Screen {
         addRenderableWidget(styledButton(Component.translatable("gui.back"), button -> openPage(Page.INPUTS), right-56,y+6,56,18));
     }
 
+    private void buildRadarKeysPage() {
+        PanelBounds panel = panelBounds();
+        int right = contentRight(panel);
+        int y = panel.top + 40;
+        AircraftRadarKeys keys = AircraftRadarKeys.load(inputState);
+        for (Action action : AircraftRadarKeys.ACTIONS) {
+            String key = keys.key(action);
+            Component value = action == capturingRadarKey
+                    ? radarCapture.preview(Component.translatable("screen.create_fire_control.press_key"))
+                    : key.isEmpty() ? Component.literal("-")
+                    : ControllerKeyMappingCompat.displayKey(RemoteControllerCompat.Type.WIRELESS, key);
+            addRenderableWidget(styledButton(value, button -> {
+                radarCapture.clear();
+                capturingRadarKey = action;
+                rebuildPage();
+            }, right - 100, y, 100, 20));
+            y += 25;
+        }
+        addRenderableWidget(styledButton(Component.translatable("gui.back"),
+                button -> openPage(Page.INPUTS), right - 106, y + 4, 106, 20));
+    }
+
+    private void setRadarKey(String channel) {
+        var empty = net.minecraft.world.item.ItemStack.EMPTY;
+        PacketDistributor.sendToServer(new SetFireControlInputPayload(initial.pos(),
+                AircraftRadarKeys.ACTIONS.indexOf(capturingRadarKey), SetFireControlInputPayload.AIRCRAFT_RADAR_KEY,
+                channel, empty, empty));
+        capturingRadarKey = null;
+        radarCapture.clear();
+        rebuildPage();
+    }
+
+    private void finishRadarCapture(String channel) {
+        List<String> keys = radarCapture.release(channel);
+        if (!keys.isEmpty()) setRadarKey(String.join("+", keys));
+    }
+
+    private static Component radarKeyLabel(Action action) {
+        String translation = switch (action) {
+            case CYCLE_SEARCH -> "key.create_fire_control.radar_search_preset";
+            case CYCLE_DISTANCE -> "key.create_fire_control.radar_distance_preset";
+            case CYCLE_MODE -> "key.create_fire_control.radar_mode";
+            case CYCLE_TARGET -> "screen.create_fire_control.input.action.8";
+            case LOCK -> "key.create_fire_control.radar_lock";
+            case SCAN_UP -> "key.create_fire_control.radar_scan_up";
+            case SCAN_DOWN -> "key.create_fire_control.radar_scan_down";
+            case SCAN_LEFT -> "key.create_fire_control.radar_scan_left";
+            case SCAN_RIGHT -> "key.create_fire_control.radar_scan_right";
+            case TOGGLE_POWER -> "key.create_fire_control.radar_toggle_power";
+            case AIM, SLEW_SCAN -> throw new IllegalArgumentException("Radar action is not a key binding");
+        };
+        return Component.translatable(translation);
+    }
+
     private void renderInputRow(GuiGraphics graphics, int action, int left, int frequencyX, int y) {
         graphics.drawString(font,font.plainSubstrByWidth(inputActionLabel(action).getString(),frequencyX-left-6),left,y+5,LABEL_COLOR,false);
         for(int slot=0;slot<2;slot++)graphics.renderItem(inputFrequencies[action][slot],frequencyX+slot*22+2,y+1);
@@ -1099,6 +1301,7 @@ public final class StabilizerControllerScreen extends Screen {
             graphics.fill(left,y+14,right,y+15,0xFFB39C70);
             graphics.drawString(font,category,left,y+3,0xFF76603A,false);y+=20;
             if (!group.name().equals("other")) y += 22;
+            if (group.name().equals("air")) y += 22;
             for(int action:group.actions()) {
                 renderInputRow(graphics,action,left,frequencyX,y);
                 y+=inputRowHeight();
@@ -1370,6 +1573,7 @@ public final class StabilizerControllerScreen extends Screen {
     }
 
     private OffsetSlider offsetControl(int left, int y, Component axis, double current, DoubleConsumer consumer) {
+        double limit = editingCustomBearing() ? com.hooya.stabilizedturret.content.bearing.custom.CustomBearingSettings.MAX_OFFSET : 20;
         int controlWidth = formWidth(panelBounds());
         int boxX = left + controlWidth - 60;
         int sliderWidth = Math.max(50, controlWidth - 70);
@@ -1379,10 +1583,10 @@ public final class StabilizerControllerScreen extends Screen {
             if (sliderRef[0] != null) {
                 sliderRef[0].setActualValue(value);
             }
-        }, true);
-        OffsetSlider slider = new OffsetSlider(left, y, sliderWidth, 26, axis, current, value -> {
+        }, true, limit);
+        OffsetSlider slider = new OffsetSlider(left, y, sliderWidth, 26, axis, current, limit, value -> {
             consumer.accept(value);
-            box.setValue(formatOffset(value));
+            box.setValue(formatOffset(value, limit));
         });
         sliderRef[0] = slider;
         addRenderableWidget(slider);
@@ -1469,14 +1673,13 @@ public final class StabilizerControllerScreen extends Screen {
             DoubleConsumer consumer,
             boolean signed
     ) {
+        return numericBox(x, y, value, consumer, signed, 20);
+    }
+
+    private EditBox numericBox(int x, int y, double value, DoubleConsumer consumer, boolean signed, double limit) {
         EditBox box = new EditBox(font, x, y, 60, 20, Component.empty());
-        box.setTextShadow(false);
-        box.setTextColor(0xFFF4EACF);
-        box.setTextColorUneditable(0xFF9D9585);
-        box.setValue(signed ? formatOffset(value) : String.format(Locale.ROOT, "%.2f", value));
-        box.setFilter(text -> text.isEmpty() || text.matches(signed
-                ? "-?[0-9]*\\.?[0-9]*"
-                : "[0-9]*\\.?[0-9]*"));
+        box.setValue(signed ? formatOffset(value, limit) : String.format(Locale.ROOT, "%.2f", value));
+        configureNumericBox(box, signed);
         box.setResponder(text -> {
             try {
                 consumer.accept(Double.parseDouble(text));
@@ -1485,6 +1688,30 @@ public final class StabilizerControllerScreen extends Screen {
         });
         addRenderableWidget(box);
         return box;
+    }
+
+    private void aircraftNumberBox(int x, int y, double value, double minimum, double maximum,
+                                   DoubleConsumer consumer) {
+        EditBox box = new AircraftNumberBox(font, x, y, value, minimum, maximum, consumer);
+        configureNumericBox(box, false);
+        addRenderableWidget(box);
+    }
+
+    private static Component aircraftAngleLabel(String key, double minimum, double maximum) {
+        return Component.translatable(key, formatAircraftNumber(minimum), formatAircraftNumber(maximum));
+    }
+
+    private static String formatAircraftNumber(double value) {
+        return BigDecimal.valueOf(value).stripTrailingZeros().toPlainString();
+    }
+
+    private static void configureNumericBox(EditBox box, boolean signed) {
+        box.setTextShadow(false);
+        box.setTextColor(0xFFF4EACF);
+        box.setTextColorUneditable(0xFF9D9585);
+        box.setFilter(text -> text.isEmpty() || text.matches(signed
+                ? "-?[0-9]*\\.?[0-9]*"
+                : "[0-9]*\\.?[0-9]*"));
     }
 
     private void cannonRecoilControl(int left, int y) {
@@ -1684,7 +1911,7 @@ public final class StabilizerControllerScreen extends Screen {
             minecraft.player.displayClientMessage(
                     Component.translatable(payload.result().translationKey()), true);
         }
-        if (page == Page.INPUTS || page == Page.WEAPON_INPUTS) rebuildPage();
+        if (page == Page.INPUTS || page == Page.WEAPON_INPUTS || page == Page.RADAR_KEYS) rebuildPage();
     }
 
     private boolean hasBoundHub(RemoteControllerCompat.Type type) {
@@ -1818,9 +2045,9 @@ public final class StabilizerControllerScreen extends Screen {
                 radarHudScale,
                 radarHudX,
                 radarHudY,
-                aircraftRadarRange,
-                aircraftRadarHorizontalHalfAngle,
-                aircraftRadarVerticalAngle,
+                new AircraftRadarPresets(aircraftSearchPresets, aircraftDistancePresets, aircraftSearchIndex, aircraftDistanceIndex),
+                aircraftRadarAngles(),
+                new AircraftRadarCaptureAngles(aircraftRadarDogfightAngle, aircraftRadarHelmetAngle),
                 aircraftProximityFuseRange,
                 aircraftFuseSafetySeconds,
                 aircraftRadarMinimumTargetSpeed,
@@ -1851,9 +2078,11 @@ public final class StabilizerControllerScreen extends Screen {
         double speed = pitch ? pitchSpeed : yawSpeed;
         boolean reversed = pitch ? pitchReversed : yawReversed;
         boolean hidden = pitch ? pitchBearingHeadHidden : yawBearingHeadHidden;
-        double x = roundOffset(pitch ? pitchOffsetX : yawOffsetX);
-        double y = roundOffset(pitch ? pitchOffsetY : yawOffsetY);
-        double z = roundOffset(pitch ? pitchOffsetZ : yawOffsetZ);
+        boolean custom = editingCustomBearing();
+        double limit = custom ? com.hooya.stabilizedturret.content.bearing.custom.CustomBearingSettings.MAX_OFFSET : 20;
+        double x = roundOffset(pitch ? pitchOffsetX : yawOffsetX, limit);
+        double y = roundOffset(pitch ? pitchOffsetY : yawOffsetY, limit);
+        double z = roundOffset(pitch ? pitchOffsetZ : yawOffsetZ, limit);
         if (page == Page.BEARING_GLOBAL) {
             if (globalBearingMask != 0) pendingBearingSettings.add(new ControllerGlobalBearingSettingsPayload(
                     initial.pos(), initial.controllerSubLevelId(), selectedBearingRole, globalBearingMask,
@@ -1861,7 +2090,8 @@ public final class StabilizerControllerScreen extends Screen {
             globalBearingMask = 0;
         } else if (selectedBearingPos != null) {
             pendingBearingSettings.add(new ControllerBearingSettingsPayload(initial.pos(), initial.controllerSubLevelId(),
-                    selectedBearingRole, selectedBearingPos, d, e, speed, reversed, hidden, x, y, z, yawLimits));
+                    selectedBearingRole, selectedBearingPos, d, e, speed, reversed, hidden, x, y, z, yawLimits,
+                    custom ? selectedBearingOffsetMask : 7));
             for (int index = 0; index < devices.size(); index++) {
                 OpenControllerPayload.BoundDevice device = devices.get(index);
                 if (!selectedBearingRole.equals(device.slot()) || !selectedBearingPos.equals(device.targetPos())) continue;
@@ -1873,11 +2103,15 @@ public final class StabilizerControllerScreen extends Screen {
     }
 
     private static double roundOffset(double value) {
-        return Math.max(-20.0, Math.min(20.0, Math.round(value * 1000.0) / 1000.0));
+        return roundOffset(value, 20);
     }
 
-    private static String formatOffset(double value) {
-        return String.format(Locale.ROOT, "%.3f", roundOffset(value));
+    private static double roundOffset(double value, double limit) {
+        return Math.clamp(Math.round(value * 1000.0) / 1000.0, -limit, limit);
+    }
+
+    private static String formatOffset(double value, double limit) {
+        return String.format(Locale.ROOT, "%.3f", roundOffset(value, limit));
     }
 
     private static double roundAimOffset(double value) {
@@ -1893,9 +2127,12 @@ public final class StabilizerControllerScreen extends Screen {
         graphics.fill(0, 0, width, height, 0x68000000);
         renderPanel(graphics);
         PanelBounds viewport = viewportPanelBounds();
+        if (page == Page.AIRCRAFT_RADAR) {
+            renderAircraftPreview(graphics, viewport);
+        }
         graphics.enableScissor(
                 viewport.left + 7,
-                viewport.top + 29,
+                contentTop(viewport),
                 viewport.right - (scrollSlider == null ? 7 : 17),
                 viewport.bottom - 7
         );
@@ -1903,22 +2140,6 @@ public final class StabilizerControllerScreen extends Screen {
             renderAimPointPreview(graphics);
         } else if (page == Page.RADAR) {
             renderRadarPreview(graphics);
-        } else if (page == Page.AIRCRAFT) {
-            PanelBounds panel = panelBounds();
-            int areaLeft = panel.left + 14;
-            int areaTop = panel.top + 42;
-            int areaWidth = Math.max(80, contentRight(panel) - areaLeft);
-            int areaHeight = 148;
-            graphics.fill(areaLeft, areaTop, areaLeft + areaWidth, areaTop + areaHeight, 0xFF4A504D);
-            graphics.fill(areaLeft + 1, areaTop + 1, areaLeft + areaWidth - 1, areaTop + areaHeight - 1, 0xFF76817B);
-            int previewWidth = Math.max(72, Math.min(areaWidth - 8,
-                    (int)Math.round(116.0 * aircraftRadarHudScale / 100.0)));
-            int previewHeight = Math.max(68, (int)Math.round(previewWidth * 450.0 / 474.0));
-            previewHeight = Math.min(areaHeight - 8, previewHeight);
-            int px = areaLeft + 4 + (int)Math.round(Math.max(0, areaWidth - previewWidth - 8) * aircraftRadarHudX / 100.0);
-            int py = areaTop + 4 + (int)Math.round(Math.max(0, areaHeight - previewHeight - 8) * aircraftRadarHudY / 100.0);
-            RadarHudRenderer.renderAircraftPreview(graphics, px, py, previewWidth, previewHeight,
-                    aircraftRadarRange, aircraftRadarHorizontalHalfAngle, aircraftRadarVerticalAngle);
         }
         super.render(graphics, mouseX, mouseY, partialTick);
         renderLabels(graphics);
@@ -1932,6 +2153,20 @@ public final class StabilizerControllerScreen extends Screen {
             structurePreviewButton.render(graphics, mouseX, mouseY, partialTick);
         }
         graphics.flush();
+    }
+
+    private void renderAircraftPreview(GuiGraphics graphics, PanelBounds viewport) {
+        int left = formLeft(viewport);
+        int top = viewport.top + AIRCRAFT_PREVIEW_TOP;
+        int right = viewport.right - 14;
+        int bottom = top + aircraftPreviewHeight();
+        graphics.drawString(font, Component.translatable("screen.create_fire_control.aircraft_preview"),
+                left, top - 10, LABEL_COLOR, false);
+        graphics.fill(left, top, right, bottom, 0xFF4A504D);
+        graphics.fill(left + 1, top + 1, right - 1, bottom - 1, 0xFF76817B);
+        AircraftRadarHud.renderPreview(graphics, left + 4, top + 4, right - left - 8, bottom - top - 8,
+                aircraftRadarHudScale, aircraftRadarHudX, aircraftRadarHudY,
+                aircraftDistancePresets.get(aircraftDistanceIndex), aircraftRadarAngles());
     }
 
     private void acceptStructurePreview(com.hooya.stabilizedturret.network.StructurePreviewStatePayload.Device updated) {
@@ -2005,10 +2240,14 @@ public final class StabilizerControllerScreen extends Screen {
             case BEARING_GROUPS, BEARING_GROUP, BEARING_GLOBAL_SELECT, PITCH_SELECT, YAW_SELECT -> new PanelSize(328, 300);
             case BEARING_GLOBAL -> new PanelSize(328, "PITCH".equals(selectedBearingRole) ? 360 : 376);
             case RADAR -> new PanelSize(328, 430);
-            case AIRCRAFT -> new PanelSize(328, 550);
-            case INPUTS -> new PanelSize(370, 62 + INPUT_GROUPS.length*20 + 44
+            case AIRCRAFT -> new PanelSize(328, 232);
+            case AIRCRAFT_RADAR -> new PanelSize(328, aircraftRadarFieldsTop() + 232);
+            case RADAR_SEARCH_PRESETS -> new PanelSize(328, 112 + aircraftSearchPresets.size() * RADAR_PRESET_ROW_HEIGHT);
+            case RADAR_DISTANCE_PRESETS -> new PanelSize(328, 112 + aircraftDistancePresets.size() * RADAR_PRESET_ROW_HEIGHT);
+            case INPUTS -> new PanelSize(370, 62 + INPUT_GROUPS.length*20 + 66
                     + java.util.Arrays.stream(INPUT_GROUPS).mapToInt(group -> group.actions().length).sum()*inputRowHeight());
             case WEAPON_INPUTS -> new PanelSize(370, 90 + Math.max(1,weaponInputActions().length)*inputRowHeight());
+            case RADAR_KEYS -> new PanelSize(370, 77 + AircraftRadarKeys.ACTIONS.size() * 25);
             case PITCH -> new PanelSize(328, 278);
             case YAW -> new PanelSize(328, 337);
             case VIEW -> new PanelSize(328, 236);
@@ -2042,6 +2281,10 @@ public final class StabilizerControllerScreen extends Screen {
         return panel.right - 14 - (maximumScrollOffset() > 0.0 ? 10 : 0);
     }
 
+    private int contentTop(PanelBounds viewport) {
+        return viewport.top + (page == Page.AIRCRAFT_RADAR ? AIRCRAFT_PREVIEW_TOP + aircraftPreviewHeight() + 6 : 29);
+    }
+
     private void installScrollSlider() {
         double maximum = maximumScrollOffset();
         if (maximum <= 0.0) {
@@ -2050,11 +2293,12 @@ public final class StabilizerControllerScreen extends Screen {
         }
         scrollOffset = Math.max(0.0, Math.min(maximum, scrollOffset));
         PanelBounds viewport = viewportPanelBounds();
+        int top = contentTop(viewport) + 4;
         scrollSlider = new PageScrollSlider(
                 viewport.right - 14,
-                viewport.top + 33,
+                top,
                 8,
-                Math.max(32, viewport.bottom - viewport.top - 42),
+                Math.max(32, viewport.bottom - top - 9),
                 scrollOffset / maximum
         );
         addRenderableWidget(scrollSlider);
@@ -2077,6 +2321,12 @@ public final class StabilizerControllerScreen extends Screen {
         if (delta != 0) {
             for (AbstractWidget widget : contentWidgets) {
                 widget.setY(widget.getY() + delta);
+            }
+            if (getFocused() instanceof AircraftNumberBox box) {
+                PanelBounds viewport = viewportPanelBounds();
+                if (box.getY() < contentTop(viewport) || box.getY() + box.getHeight() > viewport.bottom - 7) {
+                    setFocused(null);
+                }
             }
         }
         if (updateSlider && scrollSlider != null) {
@@ -2112,6 +2362,10 @@ public final class StabilizerControllerScreen extends Screen {
             case POD_CANNON -> Component.translatable("screen.create_fire_control.pod_cannon_settings");
             case RADAR -> Component.translatable("screen.create_fire_control.radar_settings");
             case AIRCRAFT -> Component.translatable("screen.create_fire_control.aircraft_systems_title");
+            case AIRCRAFT_RADAR -> radarText("settings");
+            case RADAR_SEARCH_PRESETS -> radarText("search_presets");
+            case RADAR_DISTANCE_PRESETS -> radarText("distance_presets");
+            case RADAR_KEYS -> radarText("keys");
             case INPUTS -> Component.translatable("screen.create_fire_control.input_bindings");
             case WEAPON_INPUTS -> Component.translatable("screen.create_fire_control.weapon_switch_options");
             case DEVICES -> Component.translatable("screen.create_fire_control.devices");
@@ -2237,23 +2491,47 @@ public final class StabilizerControllerScreen extends Screen {
             case AIRCRAFT -> {
                 PanelBounds panel = panelBounds();
                 int labelX = panel.left + 14;
-                int fieldsTop = panel.top + AIRCRAFT_FIELDS_TOP
-                        + EDIT_BOX_LABEL_BASELINE_OFFSET;
-                drawCenteredNoShadow(graphics, Component.translatable(
-                        "screen.create_fire_control.aircraft_systems_title"),
-                        width / 2, panel.top + 12, 0xFFFFFF);
-                graphics.drawString(font, Component.translatable("screen.create_fire_control.aircraft_preview"), panel.left + 14, panel.top + 33, LABEL_COLOR, false);
-                graphics.drawString(font, Component.translatable("screen.create_fire_control.aircraft_radar_range"), labelX, fieldsTop, LABEL_COLOR, false);
-                graphics.drawString(font, Component.translatable("screen.create_fire_control.aircraft_radar_horizontal"), labelX, fieldsTop + 24, LABEL_COLOR, false);
-                graphics.drawString(font, Component.translatable("screen.create_fire_control.aircraft_radar_vertical"), labelX, fieldsTop + 48, LABEL_COLOR, false);
-                graphics.drawString(font, Component.translatable("screen.create_fire_control.aircraft_fuse_range"), labelX, fieldsTop + 72, LABEL_COLOR, false);
-                graphics.drawString(font, Component.translatable("screen.create_fire_control.aircraft_fuse_safety"), labelX, fieldsTop + 96, LABEL_COLOR, false);
-                graphics.drawString(font, Component.translatable("screen.create_fire_control.aircraft_min_target_speed"), labelX, fieldsTop + 120, LABEL_COLOR, false);
-                graphics.drawString(font, Component.translatable("screen.create_fire_control.aircraft_hud_scale"), labelX, fieldsTop + 144, LABEL_COLOR, false);
-                graphics.drawString(font, Component.translatable("screen.create_fire_control.aircraft_hud_x"), labelX, fieldsTop + 168, LABEL_COLOR, false);
-                graphics.drawString(font, Component.translatable("screen.create_fire_control.aircraft_hud_y"), labelX, fieldsTop + 192, LABEL_COLOR, false);
-                graphics.drawString(font, Component.translatable("screen.create_fire_control.rwr_range"), labelX, fieldsTop + 216, LABEL_COLOR, false);
-                graphics.drawString(font, Component.translatable("screen.create_fire_control.rwr_scale"), labelX, fieldsTop + 240, LABEL_COLOR, false);
+                int fieldsTop = panel.top + 94 + EDIT_BOX_LABEL_BASELINE_OFFSET;
+                graphics.drawString(font, Component.translatable("screen.create_fire_control.aircraft_fuse_range"), labelX, fieldsTop, LABEL_COLOR, false);
+                graphics.drawString(font, Component.translatable("screen.create_fire_control.aircraft_fuse_safety"), labelX, fieldsTop + 24, LABEL_COLOR, false);
+                graphics.drawString(font, Component.translatable("screen.create_fire_control.rwr_range"), labelX, fieldsTop + 48, LABEL_COLOR, false);
+                graphics.drawString(font, Component.translatable("screen.create_fire_control.rwr_scale"), labelX, fieldsTop + 72, LABEL_COLOR, false);
+            }
+            case AIRCRAFT_RADAR -> {
+                PanelBounds panel = panelBounds();
+                int labelX = formLeft(panel);
+                int fieldsTop = panel.top + aircraftRadarFieldsTop() + EDIT_BOX_LABEL_BASELINE_OFFSET;
+                graphics.drawString(font, aircraftAngleLabel("screen.create_fire_control.aircraft_radar_max_horizontal",
+                        AircraftRadarAngles.MIN_AZIMUTH, AircraftRadarAngles.MAX_LIMIT), labelX, fieldsTop, LABEL_COLOR, false);
+                graphics.drawString(font, aircraftAngleLabel("screen.create_fire_control.aircraft_radar_max_vertical",
+                        AircraftRadarAngles.MIN_ELEVATION, AircraftRadarAngles.MAX_LIMIT), labelX, fieldsTop + 24, LABEL_COLOR, false);
+                graphics.drawString(font, aircraftAngleLabel("screen.create_fire_control.aircraft_radar.dogfight_angle",
+                        AircraftRadarCaptureAngles.MIN, AircraftRadarCaptureAngles.MAX), labelX, fieldsTop + 48, LABEL_COLOR, false);
+                graphics.drawString(font, aircraftAngleLabel("screen.create_fire_control.aircraft_radar.helmet_angle",
+                        AircraftRadarCaptureAngles.MIN, AircraftRadarCaptureAngles.MAX), labelX, fieldsTop + 72, LABEL_COLOR, false);
+                graphics.drawString(font, Component.translatable("screen.create_fire_control.aircraft_min_target_speed"), labelX, fieldsTop + 96, LABEL_COLOR, false);
+                graphics.drawString(font, Component.translatable("screen.create_fire_control.aircraft_hud_scale"), labelX, fieldsTop + 120, LABEL_COLOR, false);
+                graphics.drawString(font, Component.translatable("screen.create_fire_control.aircraft_hud_x"), labelX, fieldsTop + 144, LABEL_COLOR, false);
+                graphics.drawString(font, Component.translatable("screen.create_fire_control.aircraft_hud_y"), labelX, fieldsTop + 168, LABEL_COLOR, false);
+            }
+            case RADAR_SEARCH_PRESETS, RADAR_DISTANCE_PRESETS -> {
+                PanelBounds panel = panelBounds();
+                int right = contentRight(panel);
+                int y = panel.top + 38;
+                if (page == Page.RADAR_SEARCH_PRESETS) {
+                    graphics.drawString(font, radarText("yaw"), right - 188, y, LABEL_COLOR, false);
+                    graphics.drawString(font, radarText("pitch"), right - 121, y, LABEL_COLOR, false);
+                } else {
+                    graphics.drawString(font, radarText("distance"), right - 121, y, LABEL_COLOR, false);
+                }
+            }
+            case RADAR_KEYS -> {
+                PanelBounds panel = panelBounds();
+                int y = panel.top + 45;
+                for (Action action : AircraftRadarKeys.ACTIONS) {
+                    graphics.drawString(font, radarKeyLabel(action), formLeft(panel), y, LABEL_COLOR, false);
+                    y += 25;
+                }
             }
             case INPUTS -> renderInputLabels(graphics);
             case WEAPON_INPUTS -> renderWeaponInputLabels(graphics);
@@ -2397,6 +2675,14 @@ public final class StabilizerControllerScreen extends Screen {
 
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        if (capturingRadarKey != null) {
+            if (keyCode == 256) {
+                setRadarKey("");
+            } else if (radarCapture.press(RadarKeyHandler.channel(InputConstants.getKey(keyCode, scanCode)))) {
+                rebuildPage();
+            }
+            return true;
+        }
         if (capturingRemoteKey == null) {
             return super.keyPressed(keyCode, scanCode, modifiers);
         }
@@ -2431,12 +2717,20 @@ public final class StabilizerControllerScreen extends Screen {
         return true;
     }
     @Override public boolean keyReleased(int key,int scan,int modifiers) {
+        if (capturingRadarKey != null) {
+            finishRadarCapture(RadarKeyHandler.channel(InputConstants.getKey(key, scan)));
+            return true;
+        }
         if(capturingRemoteKey!=null&&capturingRemoteKey.type()==RemoteControllerCompat.Type.WIRELESS) {
             finishWirelessCapture(com.hooya.stabilizedturret.content.remote.ControllerInput.channel(false,key));return true;
         }
         return super.keyReleased(key,scan,modifiers);
     }
     @Override public boolean mouseReleased(double x,double y,int button) {
+        if (capturingRadarKey != null) {
+            finishRadarCapture(ControllerInput.channel(true, button));
+            return true;
+        }
         if(capturingRemoteKey!=null&&capturingRemoteKey.type()==RemoteControllerCompat.Type.WIRELESS){finishWirelessCapture(com.hooya.stabilizedturret.content.remote.ControllerInput.channel(true,button));return true;}
         return super.mouseReleased(x,y,button);
     }
@@ -2446,6 +2740,10 @@ public final class StabilizerControllerScreen extends Screen {
     }
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (capturingRadarKey != null) {
+            if (radarCapture.press(ControllerInput.channel(true, button))) rebuildPage();
+            return true;
+        }
         if (capturingRemoteKey != null) {
             RemoteKeyDropdown capture = capturingRemoteKey;
             if(capture.type()==RemoteControllerCompat.Type.WIRELESS){
@@ -2481,11 +2779,12 @@ public final class StabilizerControllerScreen extends Screen {
                 && structurePreviewButton.mouseClicked(mouseX, mouseY, button)) {
             return true;
         }
-        if (openRemoteKeyDropdown == null && !isInsideContentViewport(mouseX, mouseY)) {
-            return false;
-        }
         if (openRemoteKeyDropdown == null) {
-            return super.mouseClicked(mouseX, mouseY, button);
+            boolean handled = isInsideContentViewport(mouseX, mouseY) && super.mouseClicked(mouseX, mouseY, button);
+            if (!handled && button == 0 && getFocused() instanceof AircraftNumberBox) {
+                setFocused(null);
+            }
+            return handled;
         }
         RemoteKeyDropdown dropdown = openRemoteKeyDropdown;
         RemoteKeyDropdownLayout layout = remoteKeyDropdownLayout(dropdown);
@@ -2523,6 +2822,14 @@ public final class StabilizerControllerScreen extends Screen {
     public boolean mouseScrolled(
             double mouseX, double mouseY, double scrollX, double scrollY
     ) {
+        if (capturingRadarKey != null) {
+            String channel = ControllerInput.scrollChannel(scrollY);
+            if (radarCapture.press(channel)) {
+                rebuildPage();
+                finishRadarCapture(channel);
+            }
+            return true;
+        }
         if (capturingRemoteKey != null) {
             RemoteKeyDropdown capture = capturingRemoteKey;
             if(capture.type()==RemoteControllerCompat.Type.WIRELESS) {
@@ -2545,11 +2852,28 @@ public final class StabilizerControllerScreen extends Screen {
         return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
     }
 
+    @Override
+    public void setFocused(GuiEventListener focused) {
+        super.setFocused(focused);
+        if ((page != Page.AIRCRAFT && page != Page.AIRCRAFT_RADAR && page != Page.RADAR_SEARCH_PRESETS
+                && page != Page.RADAR_DISTANCE_PRESETS) || !(focused instanceof AbstractWidget widget) || !contentWidgets.contains(widget)) {
+            return;
+        }
+        PanelBounds viewport = viewportPanelBounds();
+        int top = contentTop(viewport);
+        int bottom = viewport.bottom - 7;
+        if (widget.getY() < top) {
+            setScrollOffset(scrollOffset + widget.getY() - top, true);
+        } else if (widget.getBottom() > bottom) {
+            setScrollOffset(scrollOffset + widget.getBottom() - bottom, true);
+        }
+    }
+
     private boolean isInsideContentViewport(double mouseX, double mouseY) {
         PanelBounds viewport = viewportPanelBounds();
         int right = viewport.right - (scrollSlider == null ? 7 : 17);
         return mouseX >= viewport.left + 7 && mouseX < right
-                && mouseY >= viewport.top + 29 && mouseY < viewport.bottom - 7;
+                && mouseY >= contentTop(viewport) && mouseY < viewport.bottom - 7;
     }
 
     @Override
@@ -2557,39 +2881,72 @@ public final class StabilizerControllerScreen extends Screen {
         return false;
     }
 
+    private static final class AircraftNumberBox extends EditBox {
+        private double acceptedValue;
+        private boolean needsNormalization;
+
+        private AircraftNumberBox(Font font, int x, int y, double value, double minimum, double maximum,
+                                  DoubleConsumer consumer) {
+            super(font, x, y, 60, 20, Component.empty());
+            acceptedValue = value;
+            setValue(formatAircraftNumber(acceptedValue));
+            setResponder(text -> {
+                needsNormalization = true;
+                try {
+                    double typedValue = Double.parseDouble(text);
+                    acceptedValue = Math.clamp(typedValue, minimum, maximum);
+                    needsNormalization = typedValue != acceptedValue;
+                    consumer.accept(acceptedValue);
+                } catch (NumberFormatException ignored) {
+                }
+            });
+        }
+
+        @Override
+        public void setFocused(boolean focused) {
+            boolean lostFocus = isFocused() && !focused;
+            super.setFocused(focused);
+            if (lostFocus && needsNormalization) {
+                setValue(formatAircraftNumber(acceptedValue));
+            }
+        }
+    }
+
     private static final class OffsetSlider extends AbstractSliderButton {
         private final Component axis;
         private final DoubleConsumer consumer;
+        private final double limit;
         private List<Double> markers = List.of();
 
-        private OffsetSlider(int x, int y, int width, int height, Component axis, double actual, DoubleConsumer consumer) {
-            super(x, y, width, height, Component.empty(), toSlider(actual));
+        private OffsetSlider(int x, int y, int width, int height, Component axis, double actual, double limit, DoubleConsumer consumer) {
+            super(x, y, width, height, Component.empty(), toSlider(actual, limit));
             this.axis = axis;
             this.consumer = consumer;
+            this.limit = limit;
             updateMessage();
         }
 
         private void setActualValue(double actual) {
-            value = toSlider(actual);
+            value = toSlider(actual, limit);
             updateMessage();
         }
 
         private void setMarkers(List<Double> values) {
             markers = values == null ? List.of() : values.stream()
                     .filter(Double::isFinite)
-                    .map(OffsetSlider::toSlider)
+                    .map(actual -> toSlider(actual, limit))
                     .toList();
         }
 
         @Override
         protected void updateMessage() {
-            setMessage(Component.empty().append(axis).append(": " + formatOffset(toActual(value))));
+            setMessage(Component.empty().append(axis).append(": " + formatOffset(toActual(value), limit)));
         }
 
         @Override
         protected void applyValue() {
-            double actual = roundOffset(toActual(value));
-            value = toSlider(actual);
+            double actual = roundOffset(toActual(value), limit);
+            value = toSlider(actual, limit);
             consumer.accept(actual);
             updateMessage();
         }
@@ -2617,12 +2974,12 @@ public final class StabilizerControllerScreen extends Screen {
                     top + 3, active ? 0xFF2F2A23 : 0xFF666666, false);
         }
 
-        private static double toSlider(double actual) {
-            return (roundOffset(actual) + 20.0) / 40.0;
+        private static double toSlider(double actual, double limit) {
+            return (roundOffset(actual, limit) + limit) / (2 * limit);
         }
 
-        private static double toActual(double slider) {
-            return slider * 40.0 - 20.0;
+        private double toActual(double slider) {
+            return slider * (2 * limit) - limit;
         }
     }
 

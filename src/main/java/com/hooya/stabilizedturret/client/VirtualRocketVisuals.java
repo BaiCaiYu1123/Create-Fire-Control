@@ -1,6 +1,7 @@
 package com.hooya.stabilizedturret.client;
 
 import com.hooya.stabilizedturret.StabilizedTurret;
+import com.hooya.stabilizedturret.config.MissileSettings;
 import com.hooya.stabilizedturret.content.controller.MianbaoRocketFlight;
 import com.hooya.stabilizedturret.content.controller.MianbaoRocketPodCompat;
 import com.hooya.stabilizedturret.network.RocketSalvoPayload;
@@ -37,6 +38,7 @@ public final class VirtualRocketVisuals {
     private static final Map<UUID, Visual> ACTIVE = new HashMap<>();
     private static final ArrayDeque<FadingTrail> FADING = new ArrayDeque<>();
     private static ClientLevel trackedLevel;
+    private static UUID stoppedObservedRocket;
     private static int nextId = -2_000_000;
 
     public static void accept(RocketSalvoPayload payload) {
@@ -65,6 +67,7 @@ public final class VirtualRocketVisuals {
                 ACTIVE.put(state.id(), visual);
             }
             visual.state = state;
+            if (state.id().equals(stoppedObservedRocket)) stoppedObservedRocket = null;
             visual.receivedAt = level.getGameTime();
             visual.delay = Mth.clamp(level.getGameTime() - payload.serverTick(), 0L, 5L);
             visual.update(level.getGameTime());
@@ -75,12 +78,25 @@ public final class VirtualRocketVisuals {
         if (trackedLevel == level) return;
         VirtualRocketParticles.clear();
         ACTIVE.clear(); FADING.clear(); trackedLevel = level;
+        stoppedObservedRocket = null;
+    }
+
+    static Boolean emitting(UUID id, long now) {
+        if (id.equals(stoppedObservedRocket)) return false;
+        Visual visual = ACTIVE.get(id);
+        return visual == null ? null : visual.emitting(now);
     }
 
     private static void remove(UUID id, long now) {
         Visual visual = ACTIVE.remove(id);
         if (visual == null) return;
+        if (ClientWeaponViewState.observes(id)) stoppedObservedRocket = id;
+        if (MianbaoMissileExhaust.ribbonEnabled(visual.proxy)) {
+            Vec3 position = visual.proxy.position();
+            MianbaoMissileExhaust.submit(visual.proxy, id, position, position, visual.proxy.getDeltaMovement(), false);
+        }
         visual.proxy.discard();
+        if (visual.trail.isEmpty()) return;
         if (FADING.size() >= RocketSalvoPayload.MAX_ROCKETS) FADING.removeFirst();
         FADING.addLast(new FadingTrail(List.copyOf(visual.trail), now));
     }
@@ -88,12 +104,8 @@ public final class VirtualRocketVisuals {
     @SubscribeEvent
     public static void tick(ClientTickEvent.Post event) {
         ClientLevel level = Minecraft.getInstance().level;
-        if (level == null) {
-            ACTIVE.clear(); FADING.clear(); trackedLevel = null;
-            VirtualRocketParticles.clear();
-            return;
-        }
         ensureLevel(level);
+        if (level == null) return;
         VirtualRocketParticles.tick(level);
         long now = level.getGameTime();
         List<UUID> expired = new ArrayList<>();
@@ -103,8 +115,7 @@ public final class VirtualRocketVisuals {
                 expired.add(entry.getKey());
             } else {
                 visual.update(now);
-                visual.trail.addLast(visual.proxy.position());
-                while (visual.trail.size() > TRAIL_POINTS) visual.trail.removeFirst();
+                visual.updateTrail(entry.getKey(), now);
             }
         }
         expired.forEach(id -> remove(id, now));
@@ -133,11 +144,12 @@ public final class VirtualRocketVisuals {
             int offset = visible.isEmpty() ? 0 : Math.floorMod(minecraft.level.getGameTime(), visible.size());
             for (int i = 0; i < visible.size(); i++) {
                 Visual visual = visible.get((i + offset) % visible.size());
+                Entity proxy = visual.proxy;
+                if (ClientWeaponViewState.observes(proxy.getUUID())) continue;
                 Vec3 world = visual.position(minecraft.level.getGameTime(), partialTick);
                 if (world.distanceToSqr(camera) > 20000.0 * 20000.0) continue;
-                Entity proxy = visual.proxy;
                 long now = minecraft.level.getGameTime();
-                if (visual.lastParticleTick != now && !ClientWeaponViewState.observes(proxy.getUUID())) {
+                if (!visual.ribbon && visual.lastParticleTick != now) {
                     visual.lastParticleTick = now;
                     VirtualRocketParticles.trail(minecraft.level, world,
                             proxy.getDeltaMovement(), camera);
@@ -146,12 +158,17 @@ public final class VirtualRocketVisuals {
                 minecraft.getEntityRenderDispatcher().render(proxy, relative.x, relative.y, relative.z,
                         proxy.getYRot(), partialTick, pose, buffers, LightTexture.FULL_BRIGHT);
             }
-            VertexConsumer lines = buffers.getBuffer(RenderType.lines());
-            for (Visual visual : visible) if (!ClientWeaponViewState.observes(visual.proxy.getUUID()))
-                drawTrail(lines, pose, camera, visual.trail, 1.0);
-            for (FadingTrail trail : FADING) drawTrail(lines, pose, camera, trail.points,
-                    1.0 - (minecraft.level.getGameTime() - trail.stoppedAt) / 40.0);
-            buffers.endBatch(RenderType.lines());
+            if (!FADING.isEmpty() || visible.stream().anyMatch(visual -> !visual.ribbon)) {
+                VertexConsumer lines = buffers.getBuffer(RenderType.lines());
+                for (Visual visual : visible) {
+                    if (!visual.ribbon && !ClientWeaponViewState.observes(visual.proxy.getUUID())) {
+                        drawTrail(lines, pose, camera, visual.trail, 1.0);
+                    }
+                }
+                for (FadingTrail trail : FADING) drawTrail(lines, pose, camera, trail.points,
+                        1.0 - (minecraft.level.getGameTime() - trail.stoppedAt) / 40.0);
+                buffers.endBatch(RenderType.lines());
+            }
         } finally {
             RenderSystem.getModelViewStack().popMatrix();
             RenderSystem.applyModelViewMatrix();
@@ -185,6 +202,7 @@ public final class VirtualRocketVisuals {
 
     private static final class Visual {
         private long lastParticleTick = Long.MIN_VALUE;
+        private boolean ribbon;
         final Entity proxy;
         final ArrayDeque<Vec3> trail = new ArrayDeque<>();
         RocketSalvoPayload.State state;
@@ -203,6 +221,25 @@ public final class VirtualRocketVisuals {
         double firstGravity() {
             return state.entityType().getPath().equals("rocket_he_tanshe") ? 0.0 : MianbaoRocketFlight.ARROW_GRAVITY;
         }
+
+        boolean emitting(long now) {
+            return state.age() + elapsed(now) < MissileSettings.poweredTicks(state.entityType().getPath());
+        }
+
+        void updateTrail(UUID id, long now) {
+            ribbon = MianbaoMissileExhaust.ribbonEnabled(proxy);
+            if (ribbon) {
+                trail.clear();
+                if (!ClientWeaponViewState.observes(id)) {
+                    MianbaoMissileExhaust.submit(proxy, id, proxy.position(), position(now, 1),
+                            proxy.getDeltaMovement(), emitting(now));
+                }
+            } else {
+                trail.addLast(proxy.position());
+                if (trail.size() > TRAIL_POINTS) trail.removeFirst();
+            }
+        }
+
         void update(long now) {
             Vec3 world = position(now, 0);
             Vec3 velocity = MianbaoRocketPodCompat.isVisualGuidedRocket(state.entityType()) ? state.velocity()

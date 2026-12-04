@@ -1,5 +1,8 @@
 package com.hooya.stabilizedturret.client;
 
+import com.hooya.stabilizedturret.content.controller.MianbaoRackScale;
+
+import com.hooya.stabilizedturret.config.FireControlSettings;
 import com.hooya.stabilizedturret.content.controller.LandAttackMissileFlight;
 
 import com.hooya.stabilizedturret.StabilizedTurret;
@@ -57,6 +60,7 @@ import java.util.UUID;
 @EventBusSubscriber(modid = StabilizedTurret.MOD_ID, value = Dist.CLIENT)
 public final class MissileLongRangeEffects {
     private static final String REMOTE_VISUAL_TAG = "CreateFireControlRemoteVisual";
+    private static final String EXHAUST_OWNER_TAG = "CreateFireControlExhaustOwner";
     private static final ResourceLocation COUNTERMEASURE_TYPE = ResourceLocation.fromNamespaceAndPath(
             "mianbaos_modernwarfare", "countermeasure");
     private static final double NATIVE_PARTICLE_DISTANCE_SQR = 32.0 * 32.0;
@@ -124,10 +128,14 @@ public final class MissileLongRangeEffects {
             if (type == null) return;
             Entity proxy = type.create(level);
             if (proxy == null) return;
+            MianbaoRackScale.apply(proxy, payload.scale());
             proxy.setId(nextProxyId--);
             proxy.setUUID(UUID.nameUUIDFromBytes(
                     ("create_fire_control:" + payload.uuid()).getBytes(StandardCharsets.UTF_8)));
             proxy.getPersistentData().putBoolean(REMOTE_VISUAL_TAG, true);
+            if (MianbaoMissileExhaust.handles(proxy)) {
+                proxy.getPersistentData().putUUID(EXHAUST_OWNER_TAG, payload.uuid());
+            }
             AirToAirMissileFlight.acceptAge(proxy, payload.airPoweredAge());
             LandAttackMissileFlight.acceptAge(proxy, payload.landPoweredAge());
             MianbaoBallisticMissileCompat.setDf26(proxy, payload.df26());
@@ -160,6 +168,7 @@ public final class MissileLongRangeEffects {
                         payload.uuid(), proxy.position());
             }
         } else {
+            MianbaoRackScale.apply(visual.entity, payload.scale());
             MianbaoBallisticMissileCompat.setDf26(
                     visual.entity, payload.df26());
             AirToAirMissileFlight.acceptAge(visual.entity, payload.airPoweredAge());
@@ -229,6 +238,15 @@ public final class MissileLongRangeEffects {
                 && REMOTE_VISUALS.containsKey(entity.getUUID());
     }
 
+    public static boolean shouldSuppressDuplicateAirMissile(Entity model) {
+        if (!MianbaoMissileExhaust.handles(model)) return false;
+        UUID id = exhaustOwner(model);
+        if (model.getPersistentData().hasUUID(EXHAUST_OWNER_TAG) && ClientWeaponViewState.observes(id)) return true;
+        Entity mathematicalModel = MathematicalMissileVisuals.find(id);
+        return mathematicalModel != null && mathematicalModel != model
+                && !ClientWeaponViewState.observes(id);
+    }
+
     public static boolean isDf26Visual(Entity entity) {
         return entity != null && (MianbaoBallisticMissileCompat.isDf26(entity)
                 || DF26_MISSILE_IDS.contains(entity.getUUID()));
@@ -291,6 +309,13 @@ public final class MissileLongRangeEffects {
         for (int index = 0; index < tickVisuals.size(); index++) {
             RemoteVisual visual = tickVisuals.get((index + trailOffset) % tickVisuals.size());
             visual.extrapolate(now);
+            Entity missile = visual.entity;
+            if (MianbaoMissileExhaust.ribbonEnabled(missile)) {
+                UUID id = exhaustOwner(missile);
+                if (!ClientWeaponViewState.observes(id) && MathematicalMissileVisuals.find(id) == null) {
+                    submitExhaust(missile, id, com.hooya.stabilizedturret.config.MissileSettings.emitting(missile));
+                }
+            }
             if (visual.detachedFromClientChunks) {
                 onMissileRendered(visual.entity);
             }
@@ -353,7 +378,8 @@ public final class MissileLongRangeEffects {
     }
 
     public static void onMissileRendered(Entity missile) {
-        if (ClientWeaponViewState.observes(missile.getUUID())) return;
+        UUID owner = exhaustOwner(missile);
+        if (ClientWeaponViewState.observes(owner)) return;
         if (missile.getPersistentData().getBoolean(MathematicalMissileVisuals.VISUAL)) return;
         // Virtual rockets supply their bounded effects directly. Re-entering
         // the native smoke path here would restore expensive Sable collisions.
@@ -362,35 +388,37 @@ public final class MissileLongRangeEffects {
             renderCountermeasureTrail(missile);
             return;
         }
-        if (!MianbaoAirDefenseCompat.isAnyFireControlMissile(missile)
-                || trailParticlesRemaining <= 0) return;
+        if (!MianbaoAirDefenseCompat.isAnyFireControlMissile(missile)) return;
         if (!com.hooya.stabilizedturret.config.MissileSettings.emitting(missile)) return;
-        if (!AirToAirMissileFlight.emitting(missile)) return;
-        if (!LandAttackMissileFlight.emitting(missile)) return;
         Minecraft minecraft = Minecraft.getInstance();
         ClientLevel level = minecraft.level;
         if (level == null || minecraft.gameRenderer.getMainCamera() == null) return;
         Vec3 position = MianbaoMissileCompat.getWorldPosition(missile);
-        if (minecraft.gameRenderer.getMainCamera().getPosition().distanceToSqr(position)
-                <= NATIVE_PARTICLE_DISTANCE_SQR
-                && !missile.getPersistentData().getBoolean(REMOTE_VISUAL_TAG)) return;
+        boolean remote = missile.getPersistentData().getBoolean(REMOTE_VISUAL_TAG);
+        boolean sharedExhaust = MianbaoMissileExhaust.handles(missile);
+        if (sharedExhaust && MathematicalMissileVisuals.find(owner) != null) return;
+        boolean airToAir = sharedExhaust && MianbaoMissileExhaust.usesStraightFlame(missile);
+        boolean ribbon = sharedExhaust && FireControlSettings.ribbonMissileSmoke();
+        if (!remote && (ribbon || airToAir) && MianbaoMissileExhaust.hasNativeSample(missile)) return;
+        if (!remote && minecraft.gameRenderer.getMainCamera().getPosition().distanceToSqr(position)
+                <= NATIVE_PARTICLE_DISTANCE_SQR) return;
+        boolean ballistic = MianbaoBallisticMissileCompat.isMissile(missile);
+        if (ballistic && !remote) {
+            var telemetry = MianbaoBallisticMissileCompat.telemetry(missile);
+            if (telemetry == null || !telemetry.ignited() || telemetry.docked()) return;
+        }
+        boolean ribbonSmoke = ribbon && (remote || !airToAir || submitExhaust(missile, owner, true));
+        boolean ribbonFlame = ribbonSmoke && MianbaoMissileExhaust.ownsFlame(missile);
+        if (ribbonFlame && !ballistic) return;
+        if (trailParticlesRemaining <= 0) return;
         long tick = level.getGameTime();
         Long previous = LAST_TRAIL_TICK.put(missile.getId(), tick);
         if (previous != null && previous == tick) return;
 
-        if (MianbaoBallisticMissileCompat.isMissile(missile)) {
-            // Native ballistic entities are also submitted while still sitting
-            // unignited on their rack. Remote trail compensation must begin only
-            // after ignition and detachment; otherwise entering tracking range
-            // creates exhaust around a completely idle missile.
-            if (!missile.getPersistentData().getBoolean(REMOTE_VISUAL_TAG)) {
-                MianbaoBallisticMissileCompat.Telemetry telemetry =
-                        MianbaoBallisticMissileCompat.telemetry(missile);
-                if (telemetry == null || !telemetry.ignited() || telemetry.docked()) return;
-            }
+        if (ballistic) {
             renderBallisticLaunchSmoke(level, missile, position,
                     MianbaoMissileCompat.getWorldVelocity(missile));
-            renderBallisticTrail(level, position,
+            if (!ribbonFlame) renderBallisticTrail(level, position,
                     MianbaoMissileCompat.getWorldVelocity(missile),
                     missile);
             return;
@@ -398,14 +426,15 @@ public final class MissileLongRangeEffects {
 
         ParticleOptions flame = particle(com.hooya.stabilizedturret.content.controller.OrdinaryAirDefenseGuidance
                 .isOrdinaryType(missile.getType()) ? "newrocketmissiletrailsmall" : "rocketmissiletrail_3").orElse(null);
-        ParticleOptions smoke = particle("newsmoke_2").orElse(null);
+        ParticleOptions smoke = ribbonSmoke ? null : particle("newsmoke_2").orElse(null);
         if (flame == null && smoke == null) return;
         Vec3 velocity = MianbaoMissileCompat.getWorldVelocity(missile);
+        Vec3 nozzle = MianbaoRackScale.trailOrigin(missile, position, velocity);
         int samples = Mth.clamp((int) Math.ceil(velocity.length()), 1, 5);
         RandomSource random = level.random;
         for (int i = 0; i < samples && trailParticlesRemaining > 0; i++) {
             double fraction = (i + 0.25) / samples;
-            Vec3 sample = position.subtract(velocity.scale(fraction));
+            Vec3 sample = nozzle.subtract(velocity.scale(fraction));
             if (flame != null && trailParticlesRemaining-- > 0) {
                 addMissileTrailParticle(level, missile,
                         flame, sample.x, sample.y, sample.z,
@@ -425,11 +454,34 @@ public final class MissileLongRangeEffects {
         }
     }
 
+    private static UUID exhaustOwner(Entity model) {
+        var data = model.getPersistentData();
+        return data.hasUUID(EXHAUST_OWNER_TAG) ? data.getUUID(EXHAUST_OWNER_TAG) : model.getUUID();
+    }
+
+    static Vec3 remoteRenderStart(Entity model) {
+        // LevelRenderer interpolates from these fields. absMoveTo sets xo/yo/zo to the destination.
+        return new Vec3(model.xOld, model.yOld, model.zOld);
+    }
+
+    private static boolean submitExhaust(Entity model, UUID id, boolean burning) {
+        if (model.getPersistentData().getBoolean(REMOTE_VISUAL_TAG) && AirToAirMissileFlight.managed(model)) {
+            Vec3 nozzleMotion = MathematicalMissileVisuals.rendererMotion(model, .5F, model.getDeltaMovement());
+            return MianbaoMissileExhaust.submit(model, id, remoteRenderStart(model), model.position(), nozzleMotion, burning);
+        }
+        return MianbaoMissileExhaust.submit(model, id, MianbaoMissileCompat.getWorldPosition(model, model.getPosition(0)),
+                MianbaoMissileCompat.getWorldPosition(model), MianbaoMissileCompat.getWorldVelocity(model), burning);
+    }
+
     private static void addMissileTrailParticle(ClientLevel level, Entity missile, ParticleOptions options,
                                                 double x, double y, double z,
                                                 double dx, double dy, double dz) {
+        float scale = MianbaoRackScale.get(missile);
         if (BeamMissileParticles.isManaged(missile)) {
-            BeamMissileParticles.spawn(level, options, x, y, z, dx, dy, dz);
+            BeamMissileParticles.spawn(level, options, x, y, z, dx, dy, dz, scale);
+        } else if (scale != 1F) {
+            Particle particle = Minecraft.getInstance().particleEngine.createParticle(options, x, y, z, dx, dy, dz);
+            if (particle != null) particle.scale(scale);
         } else {
             level.addAlwaysVisibleParticle(options, true, x, y, z, dx, dy, dz);
         }
@@ -606,7 +658,11 @@ public final class MissileLongRangeEffects {
         ROCKET_EXPLOSION_VISUALS.add(new RocketExplosionVisual(
                 position, payload.strength(), payload.particleProfile(),
                 now, level.random.nextLong()));
-        playRocketExplosionSounds(payload, level.random);
+        var chunk = new net.minecraft.world.level.ChunkPos(BlockPos.containing(position));
+        if (FireControlSettings.weaponBlockDamageEnabled()
+                || level.getChunkSource().getChunkNow(chunk.x, chunk.z) != null) {
+            playRocketExplosionSounds(payload, level.random);
+        }
     }
 
     /** Starts the exact, client-only Mianbao impact effects selected by the server. */
@@ -1241,8 +1297,7 @@ public final class MissileLongRangeEffects {
             // reconstructed source then churns through OpenAL channels and
             // makes unrelated game audio cut in and out. The server-provided
             // close-player flag is intentionally independent of camera range.
-            if (!isNuclearProfile(profile)
-                    || closePlayerEffects) {
+            if (closePlayerEffects) {
                 playAtImpact(SoundEvents.GENERIC_EXPLODE.value(),
                         SoundSource.BLOCKS, 4.0F,
                         (1.0F + (level.random.nextFloat()
@@ -1282,6 +1337,7 @@ public final class MissileLongRangeEffects {
 
         private void playMianbaoSound(ClientLevel level, String path,
                                       float volume, float pitch) {
+            if (!closePlayerEffects) return;
             BuiltInRegistries.SOUND_EVENT.getOptional(ResourceLocation.fromNamespaceAndPath(
                     "mianbaos_modernwarfare", path)).ifPresent(sound ->
                     playAtImpact(sound, SoundSource.NEUTRAL, volume, pitch, x, y, z));

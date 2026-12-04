@@ -1,6 +1,6 @@
 package com.hooya.stabilizedturret.client.armor;
 
-import com.caca.copypoly.*;
+import com.hooya.stabilizedturret.copypoly.*;
 import com.hooya.stabilizedturret.StabilizedTurret;
 import com.hooya.stabilizedturret.content.armor.PolyArmorAccess;
 import com.hooya.stabilizedturret.content.cannon.munition.StabilizedApfsdsProjectile;

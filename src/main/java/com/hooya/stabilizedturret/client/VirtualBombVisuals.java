@@ -1,5 +1,7 @@
 package com.hooya.stabilizedturret.client;
 
+import com.hooya.stabilizedturret.content.controller.MianbaoRackScale;
+
 import com.hooya.stabilizedturret.StabilizedTurret;
 import com.hooya.stabilizedturret.content.controller.MianbaoBombBallistics;
 import com.hooya.stabilizedturret.content.controller.VirtualBombFlight;
@@ -48,6 +50,7 @@ public final class VirtualBombVisuals {
             }
             if (payload.serverTick() <= visual.snapshotTick) continue;
             visual.snapshotTick = payload.serverTick();
+            MianbaoRackScale.apply(visual.proxy, state.scale());
             visual.state = state;
             visual.flight = new VirtualBombFlight(state.weapon(), state.position(), state.velocity(), state.age());
             visual.updated = level.getGameTime();

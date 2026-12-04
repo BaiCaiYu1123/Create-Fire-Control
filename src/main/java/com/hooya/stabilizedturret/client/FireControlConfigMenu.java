@@ -1,6 +1,7 @@
 package com.hooya.stabilizedturret.client;
 
 import com.hooya.stabilizedturret.StabilizedTurret;
+import com.hooya.stabilizedturret.config.AircraftHitEffectConfig;
 import com.hooya.stabilizedturret.config.FireControlSettings;
 import net.createmod.catnip.config.ui.ConfigHelper;
 import net.createmod.catnip.config.ui.ConfigScreen;
@@ -13,24 +14,23 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.locale.Language;
 import net.neoforged.fml.ModContainer;
 import net.neoforged.neoforge.client.gui.IConfigScreenFactory;
 import net.neoforged.neoforge.common.ModConfigSpec;
 
+import java.util.List;
+
+import static com.hooya.stabilizedturret.client.FireControlConfigScreen.Category;
+
 /** Uses the same stencil widgets, animated colours and cog background as Create's config menu. */
 public final class FireControlConfigMenu extends BaseConfigScreen {
-    private final String section;
     private Language renderedLanguage;
 
     public FireControlConfigMenu(Screen parent) {
-        this(parent, "root");
-    }
-
-    private FireControlConfigMenu(Screen parent, String section) {
         super(parent, StabilizedTurret.MOD_ID);
         withSpecs(ClientScopeConfig.SPEC, FireControlSettings.COMMON_SPEC, FireControlSettings.SERVER_SPEC);
-        this.section = section;
         ConfigScreen.modID = StabilizedTurret.MOD_ID;
     }
 
@@ -45,28 +45,9 @@ public final class FireControlConfigMenu extends BaseConfigScreen {
         renderedLanguage = Language.getInstance();
         ConfigScreen.modID = StabilizedTurret.MOD_ID;
         int top = height / 2 - 45;
-        if (section.equals("client")) {
-            specButton("scope", top, ClientScopeConfig.SPEC);
-            button("engine_audio", top + 30,
-                    () -> Minecraft.getInstance().setScreen(new FireControlConfigMenu(this, "engine_audio")));
-            specButton("visuals", top + 60, ClientVisualConfig.SPEC);
-        } else if (section.equals("engine_audio")) {
-            specButton("tiger_audio", top, TigerISoundConfig.SPEC);
-            specButton("ztz_audio", top + 30, Ztz99aDieselSoundConfig.SPEC);
-            hideRow(top + 60);
-        } else if (section.equals("server")) {
-            button("missiles_radar", top, () -> openSpec("missiles_radar", FireControlSettings.SERVER_SPEC, true));
-            button("armor",top+30,()->{
-                ConfigHelper.changes.clear();ConfigScreen.modID=StabilizedTurret.MOD_ID;
-                Minecraft.getInstance().setScreen(new FireControlConfigScreen(this,text("armor"),FireControlSettings.SERVER_SPEC,
-                        FireControlSettings.SERVER_SPEC.getValues().get("armor"),true,"server"));
-            });
-            hideRow(top + 60);
-        } else {
-            button("client", top, () -> Minecraft.getInstance().setScreen(new FireControlConfigMenu(this, "client")));
-            button("common", top + 30, () -> openSpec("common", FireControlSettings.COMMON_SPEC, false));
-            button("server", top + 60, () -> Minecraft.getInstance().setScreen(new FireControlConfigMenu(this, "server")));
-        }
+        button("client", top, this::openClientCategories);
+        button("common", top + 30, () -> openSpec("common", FireControlSettings.COMMON_SPEC, false));
+        button("server", top + 60, this::openServerCategories);
         // Keep Catnip's actual title widget, gradient, doubled lettering and back-arrow geometry.
         var title = widgetAt(-5, height / 2 - 110);
         var name = new TextStencilElement(font, text("mod_name")).centered(true, true)
@@ -84,8 +65,26 @@ public final class FireControlConfigMenu extends BaseConfigScreen {
                 () -> Minecraft.getInstance().setScreen(new ConfigModListScreen(this)));
     }
 
-    private void specButton(String key, int y, ModConfigSpec spec) {
-        button(key, y, () -> openSpec(key, spec, false));
+    private void openClientCategories() {
+        ConfigHelper.changes.clear();
+        Minecraft.getInstance().setScreen(new FireControlConfigScreen(this, "client", "root", List.of(
+                Category.spec("scope", ClientScopeConfig.SPEC),
+                new Category("engine_audio", parent -> Minecraft.getInstance().setScreen(
+                        new FireControlConfigScreen(parent, "client", "engine_audio", List.of(
+                                Category.spec("tiger_audio", TigerISoundConfig.SPEC),
+                                Category.spec("ztz_audio", Ztz99aDieselSoundConfig.SPEC))))),
+                Category.spec("visuals", ClientVisualConfig.SPEC),
+                Category.spec("effects", AircraftHitEffectConfig.SPEC))));
+    }
+
+    private void openServerCategories() {
+        ConfigHelper.changes.clear();
+        var spec = FireControlSettings.SERVER_SPEC;
+        Minecraft.getInstance().setScreen(new FireControlConfigScreen(this, "server", "root", List.of(
+                Category.spec("missiles_radar", spec),
+                Category.group("armor", spec, "armor"),
+                Category.group("polyhedral_armor", spec, "polyhedralArmor"),
+                Category.group("weapon_block_damage", spec, "weapons"))));
     }
 
     void openSpec(String key, ModConfigSpec spec, boolean server) {
@@ -101,11 +100,12 @@ public final class FireControlConfigMenu extends BaseConfigScreen {
         widget.active = true;
         widget.visible = true;
         widget.getToolTip().clear();
-        TextStencilElement label = new TextStencilElement(font, text(key)).centered(true, true);
+        var message = text(key);
+        TextStencilElement label = new TextStencilElement(font, message).centered(true, true);
         label.withElementRenderer(BoxWidget.gradientFactory.apply(widget));
         widget.showingElement(label);
+        widget.setMessage(message);
         widget.withCallback(() -> interact(action));
-        widget.setMessage(text(key));
     }
 
     private BoxWidget widgetAt(int x, int y) {
@@ -113,18 +113,12 @@ public final class FireControlConfigMenu extends BaseConfigScreen {
                 .filter(widget -> widget.getX() == x && widget.getY() == y).findFirst().orElseThrow();
     }
 
-    private void hideRow(int y) {
-        var widget = widgetAt(width / 2 - 100, y);
-        widget.visible = false;
-        widget.active = false;
-    }
-
     static void interact(Runnable action) {
         ConfigScreen.cogSpin.bump(3, 10);
         action.run();
     }
 
-    static net.minecraft.network.chat.MutableComponent text(String key) {
+    static MutableComponent text(String key) {
         return Component.translatable("screen.create_fire_control.config." + key);
     }
 

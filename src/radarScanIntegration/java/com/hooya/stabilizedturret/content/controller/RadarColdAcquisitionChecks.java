@@ -1,10 +1,12 @@
 package com.hooya.stabilizedturret.content.controller;
 
 import com.hooya.stabilizedturret.StabilizedTurret;
+import com.hooya.stabilizedturret.config.FireControlSettings;
 import com.hooya.stabilizedturret.registry.ModBlocks;
 import dev.ryanhcode.sable.api.sublevel.SubLevelContainer;
 import dev.ryanhcode.sable.sublevel.storage.SubLevelRemovalReason;
 import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.phys.Vec3;
 import java.util.*;
@@ -44,15 +46,23 @@ public final class RadarColdAcquisitionChecks {
         }
         RadarVisibility[] scanners = {new RadarVisibility(), new RadarVisibility(), new RadarVisibility(), new RadarVisibility()};
         int loaded = level.getChunkSource().getLoadedChunksCount(), totalReads = 0, peakPending = 0;
-        double maxMs = 0, totalMs = 0;
+        int warmupRounds = 8, timedRounds = 24;
+        double[] scanTimes = new double[timedRounds * scanners.length];
+        double[] roundTimes = new double[timedRounds];
+        boolean raycast = FireControlSettings.RADAR_RAYCAST.get();
         try {
-            for (int round = 0; round < 16; round++) {
+            FireControlSettings.RADAR_RAYCAST.set(true);
+            for (int round = 0; round < warmupRounds + timedRounds; round++) {
                 level.getServer().getWorldData().overworldData().setGameTime(level.getGameTime() + 2);
+                int measuredRound = round - warmupRounds;
                 for (int index = 0; index < scanners.length; index++) {
                     long began = System.nanoTime();
                     scanners[index].scan(level, origin.add(round * 9.75, 0, index * 16), Set.of(), targets);
                     double ms = (System.nanoTime() - began) / 1e6;
-                    maxMs = Math.max(maxMs, ms); totalMs += ms;
+                    if (measuredRound >= 0) {
+                        scanTimes[measuredRound * scanners.length + index] = ms;
+                        roundTimes[measuredRound] += ms;
+                    }
                     for (String cache : List.of("samples", "pending", "motion")) {
                         var f = RadarVisibility.class.getDeclaredField(cache); f.setAccessible(true);
                         require(((Map<?, ?>) f.get(scanners[index])).size() <= 4096, "per-scanner cache cap: " + cache);
@@ -76,12 +86,19 @@ public final class RadarColdAcquisitionChecks {
                 Thread.sleep(50);
             }
             require(level.getChunkSource().getLoadedChunksCount() == loaded, "mass cold acquisition loads zero chunks");
-            StabilizedTurret.LOGGER.info("RADAR COLD CROWD PASS: 4 radars x 20,000 targets x 16 moving scans; requests={} peakPending={} avgScanMs={} maxScanMs={} shared128Reads/16384Steps fixedCaches zeroChunkLoads",
-                    totalReads, peakPending, totalMs / 64, maxMs);
+            Arrays.sort(scanTimes);
+            Arrays.sort(roundTimes);
+            StabilizedTurret.LOGGER.info("RADAR COLD CROWD PASS: 4 radars x 20,000 targets; measuredScans={} p50Ms={} p95Ms={} maxMs={} fourRadarRoundP95Ms={} requests={} peakPending={} shared128Reads/16384Steps fixedCaches zeroChunkLoads",
+                    scanTimes.length, percentile(scanTimes, .50), percentile(scanTimes, .95), scanTimes[scanTimes.length - 1],
+                    percentile(roundTimes, .95), totalReads, peakPending);
         } finally {
             ((Map<?, ?>) worlds.get(null)).remove(level);
+            FireControlSettings.RADAR_RAYCAST.set(raycast);
             level.getServer().getWorldData().overworldData().setGameTime(before);
         }
+    }
+    private static double percentile(double[] sorted, double ratio) {
+        return sorted[(int) Math.ceil(sorted.length * ratio) - 1];
     }
     private static void check(ServerLevel level, java.lang.reflect.Field worlds, int scenario,
                               boolean aircraft, boolean sourceMoving, boolean targetMoving,
@@ -93,10 +110,12 @@ public final class RadarColdAcquisitionChecks {
         if (range > 10_000) writeSavedGround(level, start, targetStart);
         var body = RadarVisibilityIntegrationChecks.body(level, targetStart);
         var radar = new Computer(start, aircraft); radar.setLevel(level);
-        for (String name : List.of("aircraftRadarRange", "radarRange", "radarDepression", "aircraftRadarVerticalAngle")) {
-            var f = StabilizerControllerBlockEntity.class.getDeclaredField(name); f.setAccessible(true);
-            f.setDouble(radar, name.endsWith("Range") ? 20_000 : 90);
-        }
+        CompoundTag radarSettings = new CompoundTag();
+        radarSettings.putDouble("AircraftRadarRange", 20_000);
+        radarSettings.putDouble("AircraftRadarSearchElevation", 90);
+        radarSettings.putDouble("RadarRange", 20_000);
+        radarSettings.putDouble("RadarDepression", 90);
+        radar.loadWithComponents(radarSettings, level.registryAccess());
         var scan = StabilizerControllerBlockEntity.class.getDeclaredMethod("updateRadarScan"); scan.setAccessible(true);
         int loaded = level.getChunkSource().getLoadedChunksCount(), acquired = -1, totalReads = 0, peakPending = 0;
         double worstMs = 0;

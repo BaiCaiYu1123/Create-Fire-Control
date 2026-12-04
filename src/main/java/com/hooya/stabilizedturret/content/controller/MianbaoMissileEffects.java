@@ -125,7 +125,8 @@ public final class MianbaoMissileEffects {
             return;
         }
         MianbaoDetonationVisualPayload payload = new MianbaoDetonationVisualPayload(
-                profile, position.x, position.y, position.z, seed, true, false);
+                profile, position.x, position.y, position.z, seed, true,
+                !MianbaoMissileCompat.visualOnlyImpact(root, position));
         Set<ServerPlayer> sent = new HashSet<>();
         for (ServerLevel candidate : root.getServer().getAllLevels()) {
             for (ServerPlayer player : candidate.players()) {
@@ -215,8 +216,8 @@ public final class MianbaoMissileEffects {
         boolean receivesNativeForcedParticles = player.serverLevel() == root
                 && distanceSqr <= NATIVE_FORCED_PARTICLE_DISTANCE_SQR;
         if (!remoteOnly || !receivesNativeForcedParticles) {
-            boolean closePlayerEffects = !isNuclearProfile(payload.profile())
-                    || distanceSqr <= NUCLEAR_CLOSE_EFFECT_DISTANCE_SQR;
+            boolean closePlayerEffects = payload.closePlayerEffects()
+                    && (!isNuclearProfile(payload.profile()) || distanceSqr <= NUCLEAR_CLOSE_EFFECT_DISTANCE_SQR);
             PacketDistributor.sendToPlayer(player,
                     new MianbaoDetonationVisualPayload(
                             payload.profile(), payload.x(), payload.y(), payload.z(),

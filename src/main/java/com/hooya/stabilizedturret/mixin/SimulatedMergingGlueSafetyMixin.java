@@ -1,6 +1,7 @@
 package com.hooya.stabilizedturret.mixin;
 
 import com.hooya.stabilizedturret.content.bearing.BearingStabilizer;
+import com.hooya.stabilizedturret.content.bearing.custom.CustomBearings;
 import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import dev.ryanhcode.sable.Sable;
 import dev.ryanhcode.sable.sublevel.ServerSubLevel;
@@ -10,11 +11,9 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 
 /**
- * Prevents Simulated's merging glue from deleting a fire-control bearing's
- * bound child body. Simulated normally disassembles the lighter body into the
- * heavier one; deleting the child invalidates the bearing and controller UUID.
- * Modifies comparison values after redirects so Let it Walk!'s walker
- * protection can supply the original mass values.
+ * Keeps the child plot of a fire-control bearing or a custom bearing during
+ * Simulated merging glue. Let it Walk! can supply the mass values before
+ * these comparisons are adjusted.
  */
 @Mixin(value = MergingGlueBlockEntity.class, remap = false)
 public abstract class SimulatedMergingGlueSafetyMixin {
@@ -30,16 +29,10 @@ public abstract class SimulatedMergingGlueSafetyMixin {
             )
     )
     private double createFireControl$preferBoundPartner(double mass) {
-        boolean currentBound = createFireControl$isBoundContaining(
-                (MergingGlueBlockEntity) (Object) this);
-        MergingGlueBlockEntity partner =
-                ((MergingGlueBlockEntity) (Object) this).getPartnerGlue();
-        boolean partnerBound = createFireControl$isBoundContaining(partner);
-
-        // If both sides are independently bound, preserve the controller
-        // side deterministically. One physical body must still be merged into
-        // the other, but this avoids making both operands artificially equal.
-        return partnerBound && !currentBound
+        MergingGlueBlockEntity current = (MergingGlueBlockEntity) (Object) this;
+        MergingGlueBlockEntity partner = current.getPartnerGlue();
+        // When both sides have attachments, keep the controller side deterministically.
+        return createFireControl$shouldPreserve(partner, current) && !createFireControl$shouldPreserve(current, partner)
                 ? Math.max(mass, CREATE_FIRE_CONTROL$PREFERRED_MASS)
                 : mass;
     }
@@ -54,17 +47,17 @@ public abstract class SimulatedMergingGlueSafetyMixin {
             )
     )
     private double createFireControl$preferBoundController(double mass) {
-        return createFireControl$isBoundContaining((MergingGlueBlockEntity) (Object) this)
+        MergingGlueBlockEntity current = (MergingGlueBlockEntity) (Object) this;
+        return createFireControl$shouldPreserve(current, current.getPartnerGlue())
                 ? Math.max(mass, CREATE_FIRE_CONTROL$PREFERRED_MASS)
                 : mass;
     }
 
-    private static boolean createFireControl$isBoundContaining(
-            MergingGlueBlockEntity glue
-    ) {
+    private static boolean createFireControl$shouldPreserve(MergingGlueBlockEntity glue, MergingGlueBlockEntity partner) {
         if (glue == null) return false;
-        SubLevel containing = Sable.HELPER.getContaining(glue);
-        return containing instanceof ServerSubLevel body
-                && BearingStabilizer.isBoundChild(body);
+        if (!(Sable.HELPER.getContaining(glue) instanceof ServerSubLevel body)) return false;
+        if (BearingStabilizer.isBoundChild(body)) return true;
+        SubLevel otherBody = partner == null ? null : Sable.HELPER.getContaining(partner);
+        return CustomBearings.hasPhysicalAssembly(body, otherBody);
     }
 }

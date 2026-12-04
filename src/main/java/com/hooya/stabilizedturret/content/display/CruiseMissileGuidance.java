@@ -3,6 +3,7 @@ package com.hooya.stabilizedturret.content.display;
 import com.hooya.stabilizedturret.config.MissileSettings;
 
 import com.hooya.stabilizedturret.StabilizedTurret;
+import com.hooya.stabilizedturret.config.FireControlSettings;
 import com.hooya.stabilizedturret.content.iff.FireControlMissileOwnership;
 import com.hooya.stabilizedturret.content.controller.BindingRef;
 import com.hooya.stabilizedturret.content.controller.LandAttackMissileFlight;
@@ -120,6 +121,9 @@ public final class CruiseMissileGuidance {
         for (Map.Entry<Entity, State> entry : GUIDED.entrySet()) {
             Entity missile = entry.getKey();
             State state = entry.getValue();
+            if (!FireControlSettings.weaponBlockDamageEnabled() && state.impactChunks.isArmed()) {
+                state.impactChunks.release();
+            }
             if (state.type != MianbaoCruiseMissileCompat.Type.GROUND_CLUSTER
                     || missile.isRemoved() || !missile.isAlive()) continue;
             if (MianbaoMissileCompat.getWorldPosition(missile)
@@ -159,7 +163,7 @@ public final class CruiseMissileGuidance {
         Vec3 initialVelocity = MianbaoMissileCompat.getWorldVelocity(missile);
         ServerLevel root = MianbaoMissileCompat.getRootServerLevel(missile);
         Vec3 resolvedInitialTarget = armed.initialTarget;
-        if (root != null && armed.targetKey == null) {
+        if (root != null && armed.targetKey == null && armed.fixedPoint != null) {
             Vec3 surfaceTarget = State.resolveGroundAim(root, armed.fixedPoint);
             if (isFinite(surfaceTarget)) resolvedInitialTarget = surfaceTarget;
         }
@@ -645,7 +649,8 @@ public final class CruiseMissileGuidance {
         }
 
         @Nullable Vec3 resolveTarget(ServerLevel root) {
-            if (targetKey == null) return resolveGroundAim(root, fixedPoint);
+            if (targetKey == null) return fixedPoint == null
+                    ? lastKnownTarget : resolveGroundAim(root, fixedPoint);
             ConnectedDisplayBlockEntity.Contact contact = display.getContact(targetKey);
             if (contact != null) return contact.center();
             if (!targetKey.living()) return lastKnownTarget;
@@ -785,7 +790,7 @@ public final class CruiseMissileGuidance {
         private boolean destructionComplete;
 
         void arm(ServerLevel nextLevel, UUID nextOwner, @Nullable Vec3 impact) {
-            if (impact == null) return;
+            if (impact == null || !FireControlSettings.weaponBlockDamageEnabled()) return;
             boolean newOwner = level != nextLevel || !nextOwner.equals(owner);
             if (newOwner) release();
             level = nextLevel;
@@ -848,7 +853,8 @@ public final class CruiseMissileGuidance {
         }
 
         void deferRelease(long now) {
-            if (level == null || owner == null || chunks.isEmpty()) {
+            if (!FireControlSettings.weaponBlockDamageEnabled()
+                    || level == null || owner == null || chunks.isEmpty()) {
                 release();
                 return;
             }
@@ -1050,6 +1056,10 @@ public final class CruiseMissileGuidance {
         long now = clockLevel.getGameTime();
         int finalSyncBudget = IMPACT_FINAL_CHUNKS_PER_TICK;
         for (ImpactChunkReservation reservation : Set.copyOf(RETAINED_IMPACTS)) {
+            if (!FireControlSettings.weaponBlockDamageEnabled()) {
+                reservation.release();
+                continue;
+            }
             reservation.issueTickets();
             reservation.streamChunks();
             int used = reservation.flushFinalChunkSync(finalSyncBudget);

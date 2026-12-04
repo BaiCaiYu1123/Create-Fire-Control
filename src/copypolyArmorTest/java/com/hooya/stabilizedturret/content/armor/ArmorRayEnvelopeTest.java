@@ -1,6 +1,6 @@
 package com.hooya.stabilizedturret.content.armor;
 
-import com.caca.copypoly.geometry.Polyhedron;
+import com.hooya.stabilizedturret.copypoly.geometry.Polyhedron;
 import net.minecraft.world.phys.*;
 import org.junit.jupiter.api.Test;
 import java.util.*;

@@ -1,6 +1,9 @@
 package com.hooya.stabilizedturret;
 
+import com.hooya.stabilizedturret.content.armor.ArmorRepair;
 import com.hooya.stabilizedturret.content.bearing.BearingStabilizer;
+import com.hooya.stabilizedturret.content.bearing.custom.CustomBearings;
+import com.hooya.stabilizedturret.copypoly.Copypoly;
 import com.hooya.stabilizedturret.network.ModNetworking;
 import com.hooya.stabilizedturret.registry.ModBlockEntities;
 import com.hooya.stabilizedturret.registry.ModArmorUpgrades;
@@ -31,6 +34,7 @@ public final class StabilizedTurret {
     public static final Logger LOGGER = LogUtils.getLogger();
 
     public StabilizedTurret(IEventBus modBus, ModContainer modContainer) {
+        CustomBearings.register(modBus);
         RegistryMigration.addLegacyAliases(ModBlocks.REGISTER);
         RegistryMigration.addLegacyAliases(ModItems.REGISTER);
         RegistryMigration.addLegacyAliases(ModBlockEntities.REGISTER);
@@ -40,8 +44,10 @@ public final class StabilizedTurret {
         ModArmorUpgrades.register(modBus);
         ModBlockEntities.REGISTER.register(modBus);
         ModSounds.REGISTER.register(modBus);
+        NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, ArmorRepair::onRightClick);
+        Copypoly.register(modBus);
         com.hooya.stabilizedturret.registry.PolyArmorMenus.REGISTER.register(modBus);
-        com.caca.copypoly.PolyMenu.bindMultiEditor(com.hooya.stabilizedturret.registry.PolyArmorMenus::openGroup);
+        com.hooya.stabilizedturret.copypoly.PolyMenu.bindMultiEditor(com.hooya.stabilizedturret.registry.PolyArmorMenus::openGroup);
         if (FMLEnvironment.dist == Dist.CLIENT) {
             com.hooya.stabilizedturret.client.FireControlConfigMenu.register(modContainer);
             com.hooya.stabilizedturret.client.BearingHeadClientModels.register(modBus);
@@ -69,6 +75,9 @@ public final class StabilizedTurret {
         modContainer.registerConfig(ModConfig.Type.CLIENT,
                 com.hooya.stabilizedturret.client.ClientVisualConfig.SPEC,
                 com.hooya.stabilizedturret.client.ClientVisualConfig.FILE);
+        modContainer.registerConfig(ModConfig.Type.CLIENT,
+                com.hooya.stabilizedturret.config.AircraftHitEffectConfig.SPEC,
+                com.hooya.stabilizedturret.config.AircraftHitEffectConfig.FILE);
         modContainer.registerConfig(ModConfig.Type.CLIENT,
                 com.hooya.stabilizedturret.client.TigerISoundConfig.SPEC,
                 "create_fire_control-tiger-i-sound.toml");

@@ -553,7 +553,11 @@ public final class ConnectedDisplayRenderer
                 ConnectedDisplayLayout.WEAPON_TAB_Y2,
                 data.getSelectedWeapon() == ConnectedDisplayBlockEntity.WeaponCategory.BALLISTIC
                         ? 0xFFB9FFC5 : 0xFFD5DCDF, matrix, buffers);
-        if (data.getSelectedWeapon() == ConnectedDisplayBlockEntity.WeaponCategory.BALLISTIC) {
+        Component terrainMessage = data.getSelectedWeapon() == ConnectedDisplayBlockEntity.WeaponCategory.CRUISE
+                ? data.getCruiseTerrainStatus().message() : null;
+        if (terrainMessage != null) {
+            drawText(terrainMessage, 1060, 183, 0xFFFFBD59, matrix, buffers);
+        } else if (data.getSelectedWeapon() == ConnectedDisplayBlockEntity.WeaponCategory.BALLISTIC) {
             boolean ready = data.hasBallisticMissileAvailable();
             Component ballisticType = ready
                     ? Component.translatable(

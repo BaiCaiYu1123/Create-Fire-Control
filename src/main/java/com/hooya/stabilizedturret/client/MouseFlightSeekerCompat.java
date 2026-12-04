@@ -143,6 +143,12 @@ public final class MouseFlightSeekerCompat {
         return hasAircraft ? result.withAircraft(aircraftOrigin, aircraftForward) : result;
     }
     public static boolean hasTarget(RenderGuiEvent.Post event) { return sourceEvent == event && hasTarget; }
+    static RadarHudRenderer.ProjectedOffset radarSightOffset(RenderGuiEvent.Post event) {
+        if (!hasTarget(event)) return null;
+        double scale = event.getGuiGraphics().guiHeight() / InfraredGeometry.HEIGHT;
+        return new RadarHudRenderer.ProjectedOffset((targetX - InfraredGeometry.WIDTH / 2) * scale,
+                (targetY - InfraredGeometry.HEIGHT / 2) * scale);
+    }
     public static boolean hasFlightAim(RenderGuiEvent.Post event) { return sourceEvent == event && (hasTarget || hasProjection); }
     public static AntiRadiationTargeting.Frame frame(RenderGuiEvent.Post event, AntiRadiationTargeting.Frame camera) {
         return sourceEvent == event && hasTarget ? camera.withAim(targetX, targetY) : camera;

@@ -1,7 +1,7 @@
 package com.hooya.stabilizedturret.content.armor;
 
-import com.caca.copypoly.*;
-import com.caca.copypoly.geometry.Polyhedron;
+import com.hooya.stabilizedturret.copypoly.*;
+import com.hooya.stabilizedturret.copypoly.geometry.Polyhedron;
 import com.hooya.stabilizedturret.config.FireControlSettings;
 import com.hooya.stabilizedturret.mixin.PolyArmorProjectileAccessor;
 import com.hooya.stabilizedturret.registry.ModCbcContent;
@@ -78,7 +78,7 @@ public final class EquivalentArmorGameTests {
         }
     }
 
-    @GameTest(template="empty",templateNamespace="copypoly",batch="equivalent_sable",timeoutTicks=200)
+    @GameTest(template="empty",templateNamespace="create_fire_control",batch="equivalent_sable",timeoutTicks=200)
     public static void rotatedStructureUsesLocalThicknessAndKeepsTheStopAtItsEntrance(GameTestHelper h){
         var level=h.getLevel();var original=h.absolutePos(new BlockPos(2,3,2));
         level.setBlockAndUpdate(original,Copypoly.POLY.get().defaultBlockState());
@@ -113,7 +113,7 @@ public final class EquivalentArmorGameTests {
             }finally{shot.discard();FireControlSettings.EQUIVALENT_ARMOR.set(old);body.markRemoved();SubLevelContainer.getContainer(level).processSubLevelRemovals();}
         });
     }
-    @GameTest(template="empty",templateNamespace="copypoly",batch="equivalent_properties")
+    @GameTest(template="empty",templateNamespace="create_fire_control",batch="equivalent_properties")
     public static void defaultOffAndAllBlockInspectorValuesUseTheOneMeterReference(GameTestHelper h){
         h.assertTrue(!FireControlSettings.EQUIVALENT_ARMOR.getDefault(),"Global armor feature must default off");
         boolean old=FireControlSettings.equivalentArmorEnabled();var level=h.getLevel();var pos=new BlockPos(1104,260,256);
@@ -137,7 +137,7 @@ public final class EquivalentArmorGameTests {
         }finally{FireControlSettings.EQUIVALENT_ARMOR.set(old);}
     }
 
-    @GameTest(template="empty",templateNamespace="copypoly",batch="equivalent_angles")
+    @GameTest(template="empty",templateNamespace="create_fire_control",batch="equivalent_angles")
     public static void shotResistanceUsesGeometricLengthWithoutDuplicatingCbcAngleCorrection(GameTestHelper h){
         boolean old=FireControlSettings.equivalentArmorEnabled();var level=h.getLevel();var pos=new BlockPos(1120,260,256);
         var shot=ModCbcContent.APFSDS_MEDIUM_CANNON_PROJECTILE.get().create(level);
@@ -154,7 +154,7 @@ public final class EquivalentArmorGameTests {
         }finally{shot.discard();FireControlSettings.EQUIVALENT_ARMOR.set(old);}
     }
 
-    @GameTest(template="empty",templateNamespace="copypoly",batch="equivalent_stop")
+    @GameTest(template="empty",templateNamespace="create_fire_control",batch="equivalent_stop")
     public static void stoppedShotStaysAtTheThinArmorEntranceAcrossFollowingTicks(GameTestHelper h){
         boolean old=FireControlSettings.equivalentArmorEnabled();var level=h.getLevel();
         try{
@@ -179,7 +179,7 @@ public final class EquivalentArmorGameTests {
         }finally{FireControlSettings.EQUIVALENT_ARMOR.set(old);}
     }
 
-    @GameTest(template="empty",templateNamespace="copypoly",batch="equivalent_terminal_inspect")
+    @GameTest(template="empty",templateNamespace="create_fire_control",batch="equivalent_terminal_inspect")
     public static void advancedInspectorUsesViewThicknessButKeepsFullMaterialTraits(GameTestHelper h){
         if(!ModList.get().isLoaded("cbc_terminal_ballistics")){h.succeed();return;}
         boolean old=FireControlSettings.equivalentArmorEnabled();var level=h.getLevel();var pos=new BlockPos(1136,260,256);

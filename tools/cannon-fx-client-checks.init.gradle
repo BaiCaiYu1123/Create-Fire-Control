@@ -5,7 +5,7 @@ gradle.projectsEvaluated {
         compileClasspath+=p.sourceSets.main.output+p.sourceSets.main.compileClasspath
         runtimeClasspath+=p.sourceSets.main.output+p.sourceSets.main.runtimeClasspath
     }
-    p.dependencies.add('localRuntime',p.files('libs/compat-latest/simulated-neoforge-1.21.1-1.3.2.jar','libs/compat-latest/sable-rapier-1.21.1-2.0.6.jar',p.providers.gradleProperty('fpsOptimizerJar').get()))
+    p.dependencies.add('localRuntime',p.files(rootProject.simulatedJar,'libs/compat-latest/sable-rapier-1.21.1-2.0.6.jar',p.providers.gradleProperty('fpsOptimizerJar').get()))
     p.runs.client {
         modSource fixture
         argument '--width';argument '960';argument '--height';argument '540'

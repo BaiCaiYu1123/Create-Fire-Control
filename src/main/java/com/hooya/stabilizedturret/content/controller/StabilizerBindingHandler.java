@@ -1,6 +1,11 @@
 package com.hooya.stabilizedturret.content.controller;
 
 import com.hooya.stabilizedturret.StabilizedTurret;
+import com.hooya.stabilizedturret.content.bearing.custom.CustomBearingEntity;
+import com.hooya.stabilizedturret.content.bearing.custom.CustomBearings;
+import com.hooya.stabilizedturret.content.magazine.FoldingMagazineBlockEntity;
+import com.hooya.stabilizedturret.content.magazine.FoldingMagazineLaunches;
+import com.hooya.stabilizedturret.content.magazine.FoldingMagazineSpaceBlock;
 import dev.ryanhcode.sable.Sable;
 import dev.simulated_team.simulated.content.blocks.swivel_bearing.SwivelBearingBlock;
 import dev.simulated_team.simulated.content.blocks.swivel_bearing.SwivelBearingBlockEntity;
@@ -15,6 +20,7 @@ import com.simibubi.create.content.contraptions.actors.seat.SeatBlock;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.item.BlockItem;
@@ -31,7 +37,11 @@ import net.neoforged.neoforge.event.tick.PlayerTickEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -42,6 +52,7 @@ import java.util.UUID;
 @EventBusSubscriber(modid = StabilizedTurret.MOD_ID)
 public final class StabilizerBindingHandler {
     private static final long BINDING_TIMEOUT_TICKS = 20L * 60L * 10L;
+    private static final String MAGAZINE_MESSAGE = "message.create_fire_control.folding_magazine.";
     private static final Map<UUID, PendingBinding> PENDING = new HashMap<>();
     private static final ThreadLocal<Vec3> BINDING_OBSERVER=new ThreadLocal<>();
 
@@ -59,10 +70,15 @@ public final class StabilizerBindingHandler {
             return;
         }
         if(player.tickCount%40==0) {
-            Object source=pending.source().resolve(player.level());
-            if(source instanceof StabilizerControllerBlockEntity || source instanceof CannonAutoLoader)
-                sendCandidates(player,bindingPayloadFor(player,source));
-            else cancelBinding(player,false);
+            if (pending.kind() == BindingKind.AIRCRAFT_RACK) {
+                if (validRack(player.serverLevel(), pending.source())) sendRackCandidates(player, pending.source());
+                else cancelBinding(player, false);
+            } else {
+                Object source=pending.source().resolve(player.level());
+                if(source instanceof StabilizerControllerBlockEntity || source instanceof CannonAutoLoader)
+                    sendCandidates(player,bindingPayloadFor(player,source));
+                else cancelBinding(player,false);
+            }
         }
     }
 
@@ -104,7 +120,7 @@ public final class StabilizerBindingHandler {
             // interactions require bearing protection.
             if (wrench && (level.getBlockEntity(clickedPos) instanceof StabilizerControllerBlockEntity
                     || level.getBlockEntity(clickedPos) instanceof CannonAutoLoader
-                    || ClientBindingState.isActive())) {
+                    || ClientBindingState.isActive() || selectsRack(event))) {
                 consume(event);
                 return;
             }
@@ -190,6 +206,11 @@ public final class StabilizerBindingHandler {
                 cancelBinding(player, false);
                 player.displayClientMessage(Component.translatable(
                         "message.create_fire_control.binding.cancelled"), true);
+                return;
+            }
+            if (pending.kind() == BindingKind.AIRCRAFT_RACK) {
+                if (selectsRack(event)) selectRack(player, event, pending);
+                else bindMagazine(player, event, pending);
                 return;
             }
             if (pending.kind() == BindingKind.CANNON_LOADER) {
@@ -285,6 +306,88 @@ public final class StabilizerBindingHandler {
         }
     }
 
+    @SubscribeEvent(priority = EventPriority.HIGH)
+    public static void startRackBinding(PlayerInteractEvent.RightClickBlock event) {
+        // Existing fire-control, display and engine sessions handle their own targets first.
+        if (event.getEntity() instanceof ServerPlayer player && AllItems.WRENCH.isIn(event.getItemStack())
+                && selectsRack(event)) selectRack(player, event, null);
+    }
+
+    private static boolean selectsRack(PlayerInteractEvent.RightClickBlock event) {
+        return !event.getEntity().isShiftKeyDown()
+                && FoldingMagazineLaunches.supportsRack(event.getLevel().getBlockState(event.getPos()));
+    }
+
+    private static boolean validRack(ServerLevel level, BindingRef rack) {
+        return level.hasChunkAt(rack.pos()) && rack.isSameTarget(level)
+                && FoldingMagazineLaunches.supportsRack(level.getBlockState(rack.pos()));
+    }
+
+    private static void selectRack(ServerPlayer player, PlayerInteractEvent.RightClickBlock event, PendingBinding pending) {
+        consume(event);
+        ServerLevel level = player.serverLevel();
+        if (!canEditMagazineLink(player, event.getPos())) return;
+        BindingRef rack = BindingRef.capture(level, event.getPos());
+        if (pending != null && rack.equals(pending.source())) {
+            cancelBinding(player, true);
+            return;
+        }
+        if (pending != null) pending.lease().close();
+        PENDING.put(player.getUUID(), new PendingBinding(BindingKind.AIRCRAFT_RACK, rack,
+                level.getGameTime() + BINDING_TIMEOUT_TICKS, new BindingSourceLease(level, rack)));
+        sendRackCandidates(player, rack);
+        magazineMessage(player, "select_magazine");
+    }
+
+    private static void bindMagazine(ServerPlayer player, PlayerInteractEvent.RightClickBlock event, PendingBinding pending) {
+        ServerLevel level = player.serverLevel();
+        BindingRef rack = pending.source();
+        if (!validRack(level, rack) || !level.mayInteract(player, rack.pos())) {
+            cancelBinding(player, true);
+            return;
+        }
+        BlockPos clicked = event.getPos();
+        if (!canEditMagazineLink(player, clicked)) return;
+        BlockPos anchor = FoldingMagazineSpaceBlock.anchor(level, clicked, player, event.getHitVec().getLocation());
+        if (anchor == null || !level.mayInteract(player, anchor)
+                || !(level.getBlockEntity(anchor) instanceof FoldingMagazineBlockEntity)) {
+            magazineMessage(player, "select_magazine");
+            return;
+        }
+        boolean bound = FoldingMagazineLaunches.toggleBinding(level, BindingRef.capture(level, anchor), rack);
+        PENDING.put(player.getUUID(), new PendingBinding(pending.kind(), rack,
+                level.getGameTime() + BINDING_TIMEOUT_TICKS, pending.lease()));
+        sendRackCandidates(player, rack);
+        magazineMessage(player, bound ? "bound" : "unbound");
+    }
+
+    private static boolean canEditMagazineLink(ServerPlayer player, BlockPos clicked) {
+        return player.mayBuild() && player.canInteractWithBlock(clicked, 1) && player.serverLevel().mayInteract(player, clicked);
+    }
+
+    private static void sendRackCandidates(ServerPlayer player, BindingRef rack) {
+        ServerLevel level = player.serverLevel();
+        Set<BoundTarget> bound = new HashSet<>();
+        for (BindingRef door : FoldingMagazineLaunches.boundDoors(level, rack)) {
+            bound.add(new BoundTarget(door.pos(), door.subLevelId()));
+        }
+        Set<BindingSessionPayload.Candidate> candidates = new LinkedHashSet<>();
+        for (BoundTarget door : bound) {
+            candidates.add(new BindingSessionPayload.Candidate(door.pos(), door.subLevelId(), true));
+        }
+        Vec3 observer = Sable.HELPER.projectOutOfSubLevel(level, player.position());
+        BindingCandidateCollector.collect(level, rack.pos(), observer, (pos, body) -> {
+            if (level.getBlockEntity(pos) instanceof FoldingMagazineBlockEntity) {
+                candidates.add(new BindingSessionPayload.Candidate(pos, body, bound.contains(new BoundTarget(pos, body))));
+            }
+        });
+        sendCandidates(player, new BindingSessionPayload(true, List.copyOf(candidates)));
+    }
+
+    private static void magazineMessage(ServerPlayer player, String key) {
+        player.displayClientMessage(Component.translatable(MAGAZINE_MESSAGE + key), true);
+    }
+
     private static SwivelBearingBlockEntity protectedBearing(Level level, BlockPos pos) {
         return ControllerTracker.findBoundAssembledBearing(level, pos);
     }
@@ -374,6 +477,30 @@ public final class StabilizerBindingHandler {
         try {return source instanceof StabilizerControllerBlockEntity controller?bindingPayload(controller):bindingPayload((CannonAutoLoader)source);}
         finally {BINDING_OBSERVER.remove();}
     }
+
+    public static boolean bindCustomBearing(ServerPlayer player, CustomBearingEntity bearing) {
+        var pending = PENDING.get(player.getUUID());
+        if (pending == null || pending.kind() != BindingKind.FIRE_CONTROL) return false;
+        Level level = player.level();
+        if (pending.expiresAt() < level.getGameTime()
+                || !(pending.source().resolve(level) instanceof StabilizerControllerBlockEntity controller)) {
+            cancelBinding(player, true);
+            return true;
+        }
+        if (!bearing.fireControl().canBind()) {
+            player.displayClientMessage(Component.translatable("message.create_fire_control.binding.custom_dynamic"), true);
+            return true;
+        }
+        var ref = BindingRef.capture(bearing);
+        var role = bearing.fireControl().defaultRole();
+        controller.bind(role, ref);
+        if (!controller.hasBearingBinding(ref)) return false;
+        PENDING.put(player.getUUID(), new PendingBinding(pending.kind(), pending.source(),
+                level.getGameTime() + BINDING_TIMEOUT_TICKS, pending.lease()));
+        sendCandidates(player, bindingPayloadFor(player, controller));
+        player.displayClientMessage(Component.translatable("message.create_fire_control.binding.success", role.displayName()), true);
+        return true;
+    }
     private static void sendCandidates(ServerPlayer player,BindingSessionPayload payload){BindingSessionPayload.send(player,payload);}
     @SubscribeEvent public static void stop(net.neoforged.neoforge.event.server.ServerStoppingEvent event) {
         PENDING.values().forEach(pending->pending.lease().close());PENDING.clear();
@@ -391,9 +518,13 @@ public final class StabilizerBindingHandler {
         java.util.Set<BoundTarget> boundTargets = new java.util.HashSet<>();
         for (StabilizerControllerBlockEntity.BoundDevice device : controller.getBoundDevices()) {
             BindingRef ref = device.ref();
-            boundTargets.add(new BoundTarget(ref.pos(), ref.subLevelId()));
+            if (!ref.isCustomBearing()) boundTargets.add(new BoundTarget(ref.pos(), ref.subLevelId()));
         }
-        return findBindingCandidates(level, controller.getBlockPos(), boundTargets, false);
+        var candidates = new java.util.ArrayList<>(findBindingCandidates(level, controller.getBlockPos(), boundTargets, false));
+        Vec3 observer = BINDING_OBSERVER.get();
+        if (observer == null) observer = Sable.HELPER.projectOutOfSubLevel(level, controller.getBlockPos().getCenter());
+        candidates.addAll(CustomBearings.bindingCandidates(level, observer, controller::hasBearingBinding));
+        return java.util.List.copyOf(candidates);
     }
 
     private static java.util.List<BindingSessionPayload.Candidate> findBindingCandidates(
@@ -446,7 +577,8 @@ public final class StabilizerBindingHandler {
 
     private enum BindingKind {
         FIRE_CONTROL,
-        CANNON_LOADER
+        CANNON_LOADER,
+        AIRCRAFT_RACK
     }
 
     private record PendingBinding(BindingKind kind, BindingRef source, long expiresAt,BindingSourceLease lease) {

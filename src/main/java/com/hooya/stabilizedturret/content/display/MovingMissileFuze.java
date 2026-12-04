@@ -1,13 +1,14 @@
 package com.hooya.stabilizedturret.content.display;
 
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.Nullable;
 
 /** Simultaneous motion over one completed server tick, in root-world coordinates. */
-final class MovingMissileFuze {
-    record Contact(double fraction, Vec3 interceptor, Vec3 target) {}
+public final class MovingMissileFuze {
+    public record Contact(double fraction, Vec3 interceptor, Vec3 target) {}
 
-    static @Nullable Contact firstContact(Vec3 interceptorFrom, Vec3 interceptorTo,
+    public static @Nullable Contact firstContact(Vec3 interceptorFrom, Vec3 interceptorTo,
                                           Vec3 targetFrom, Vec3 targetTo, double range) {
         if (!Double.isFinite(range) || range <= 0 || !finite(interceptorFrom)
                 || !finite(interceptorTo) || !finite(targetFrom) || !finite(targetTo)) return null;
@@ -26,6 +27,19 @@ final class MovingMissileFuze {
         }
         return new Contact(fraction,
                 interceptorFrom.lerp(interceptorTo, fraction), targetFrom.lerp(targetTo, fraction));
+    }
+
+    public static @Nullable Contact firstBoxContact(Vec3 interceptorFrom, AABB interceptor,
+                                                    Vec3 targetFrom, AABB target) {
+        Vec3 interceptorTo = interceptor.getCenter();
+        Vec3 targetTo = target.getCenter();
+        Vec3 relativeFrom = interceptorFrom.add(targetTo.subtract(targetFrom));
+        AABB expanded = target.inflate(interceptor.getXsize() / 2, interceptor.getYsize() / 2, interceptor.getZsize() / 2);
+        if (expanded.contains(relativeFrom)) return new Contact(0, interceptorFrom, targetFrom);
+        return expanded.clip(relativeFrom, interceptorTo).map(hit -> {
+            double fraction = relativeFrom.distanceTo(hit) / relativeFrom.distanceTo(interceptorTo);
+            return new Contact(fraction, interceptorFrom.lerp(interceptorTo, fraction), targetFrom.lerp(targetTo, fraction));
+        }).orElse(null);
     }
 
     private static boolean finite(Vec3 point) {

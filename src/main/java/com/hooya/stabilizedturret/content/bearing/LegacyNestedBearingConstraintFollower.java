@@ -2,7 +2,7 @@ package com.hooya.stabilizedturret.content.bearing;
 
 import com.hooya.stabilizedturret.compat.synaxis.SynaxisWeldCompat;
 import com.hooya.stabilizedturret.compat.simulated.SimulatedMergingGlueCompat;
-import com.hooya.stabilizedturret.content.controller.ControllerTracker;
+import com.hooya.stabilizedturret.content.bearing.custom.CustomBearings;
 import dev.ryanhcode.sable.api.block.BlockEntitySubLevelActor;
 import dev.ryanhcode.sable.api.physics.PhysicsPipeline;
 import dev.ryanhcode.sable.api.sublevel.SubLevelContainer;
@@ -49,12 +49,8 @@ public final class LegacyNestedBearingConstraintFollower {
         Map<UUID, CapturedRoot> captured = new HashMap<>();
         Set<UUID> suspended = new HashSet<>();
         SubLevelContainer container = SubLevelContainer.getContainer(physicsSystem.getLevel());
-        for (SwivelBearingBlockEntity bearing
-                : ControllerTracker.getBoundAssembledBearings(physicsSystem.getLevel())) {
-            if (!BearingStabilizer.usesLegacyImplementation(bearing)
-                    || !LegacyBearingStabilizer.isActive(bearing)) continue;
-            UUID childId = bearing.getSubLevelID();
-            SubLevel attached = childId == null ? null : container.getSubLevel(childId);
+        for (UUID childId : LegacyBearingStabilizer.activeChildren(physicsSystem)) {
+            SubLevel attached = container.getSubLevel(childId);
             if (attached instanceof ServerSubLevel child && !child.isRemoved()) {
                 if (SimulatedMergingGlueCompat.isActivelyMerging(child)) {
                     suspended.add(childId);
@@ -194,13 +190,20 @@ public final class LegacyNestedBearingConstraintFollower {
         }
 
         SubLevelContainer container = SubLevelContainer.getContainer(parent.getLevel());
+        List<UUID> childIds = new ArrayList<>();
         for (BlockEntitySubLevelActor actor : actors) {
-            if (!(actor instanceof SwivelBearingBlockEntity bearing)
-                    || !bearing.isAssembled()
-                    || BearingStabilizer.isBound(bearing)) {
-                continue;
+            if (actor instanceof SwivelBearingBlockEntity bearing && bearing.isAssembled()
+                    && !BearingStabilizer.isBound(bearing)) {
+                childIds.add(bearing.getSubLevelID());
             }
-            UUID childId = bearing.getSubLevelID();
+        }
+        for (var bearing : CustomBearings.loaded(parent.getLevel())) {
+            if (parent.getUniqueId().equals(bearing.parentId()) && bearing.physical() != null
+                    && !BearingStabilizer.isBound(bearing.fireControl())) {
+                childIds.add(bearing.physical().getUniqueId());
+            }
+        }
+        for (UUID childId : childIds) {
             if (childId == null || boundChildren.contains(childId) || !visited.add(childId)) {
                 continue;
             }

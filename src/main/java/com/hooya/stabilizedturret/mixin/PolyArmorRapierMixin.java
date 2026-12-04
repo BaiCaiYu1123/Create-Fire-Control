@@ -1,8 +1,8 @@
 package com.hooya.stabilizedturret.mixin;
 
-import com.caca.copypoly.*;
-import com.caca.copypoly.compat.PolyRapierColliders;
-import com.caca.copypoly.geometry.Polyhedron;
+import com.hooya.stabilizedturret.copypoly.*;
+import com.hooya.stabilizedturret.copypoly.compat.PolyRapierColliders;
+import com.hooya.stabilizedturret.copypoly.geometry.Polyhedron;
 import com.hooya.stabilizedturret.content.armor.*;
 import com.llamalad7.mixinextras.injector.wrapoperation.*;
 import com.llamalad7.mixinextras.sugar.Local;
@@ -26,7 +26,7 @@ public abstract class PolyArmorRapierMixin {
             if(previous!=mesh&&positions.get(pos) instanceof PolyArmorRapierEntryAccessor entry)entry.fireControl$clearGeometry(null);
         }
     }
-    @WrapOperation(method="get",at=@At(value="INVOKE",target="Lcom/caca/copypoly/geometry/Polyhedron;collisionBoxes()Ljava/util/List;"))
+    @WrapOperation(method="get",at=@At(value="INVOKE",target="Lcom/hooya/stabilizedturret/copypoly/geometry/Polyhedron;collisionBoxes()Ljava/util/List;"))
     private List<Polyhedron.Box> fireControl$nativeBores(Polyhedron base,Operation<List<Polyhedron.Box>> original,@Local(argsOnly=true) BlockGetter world,@Local(argsOnly=true) BlockPos pos){
         if(world.getBlockEntity(pos) instanceof PolyArmorAccess armor&&armor.fireControl$armorDamage().damaged())
             return armor.fireControl$armorDamage().boxes(base).stream().map(b->new Polyhedron.Box(b.minX*16,b.minY*16,b.minZ*16,b.maxX*16,b.maxY*16,b.maxZ*16)).toList();

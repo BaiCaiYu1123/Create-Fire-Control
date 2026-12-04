@@ -24,7 +24,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.lang.reflect.Field;
 
-/** Actual native firing, first-tick wall impact, damage and 192-flight no-load salvo. */
+/** Native firing, wall impact, 192 simultaneous virtual flights and controller repeat fire. */
 @EventBusSubscriber(modid = StabilizedTurret.MOD_ID)
 public final class VirtualRocketIntegration {
     private static ServerLevel level;
@@ -32,6 +32,9 @@ public final class VirtualRocketIntegration {
     private static int tick, phase;
     private static boolean finished;
     private static final BlockPos WALL = new BlockPos(12, 200, 8);
+    private static StabilizerControllerBlockEntity repeatController;
+    private static WirelessPulseReceiver repeatReceiver;
+    private static BindingRef repeatFirstPod, repeatSecondPod, repeatThirdPod;
 
     @SubscribeEvent
     public static void start(ServerStartedEvent event) {
@@ -91,15 +94,95 @@ public final class VirtualRocketIntegration {
                 require(MianbaoRocketPodProjectileHandler.activeRocketCount() == 192, "full salvo missing");
                 require(level.getChunkSource().getChunkNow(128, 0) == null, "remote flight chunk unexpectedly preloaded");
                 phase = 1; tick = 0;
-            } else {
+            } else if (phase == 1) {
                 require(noNativeRockets(), "salvo added ticking projectile entities");
                 require(level.getChunkSource().getChunkNow(128, 0) == null, "salvo loaded remote flight terrain");
                 if (tick < 310) return;
                 require(MianbaoRocketPodProjectileHandler.activeRocketCount() == 0, "virtual flights did not expire");
                 StabilizedTurret.LOGGER.info("VIRTUAL ROCKET CHECK: PASS 192 simultaneous flights, zero native rocket entities, remote chunks remain unloaded, clean expiry");
-                finish(null);
+                startRepeatFireCheck();
+                phase = 2; tick = 0;
+            } else {
+                checkRepeatFireTick();
             }
         } catch (Throwable error) { finish(error); }
+    }
+
+    private static void startRepeatFireCheck() throws ReflectiveOperationException {
+        BlockPos controllerPos = new BlockPos(2, 240, 2);
+        level.setBlock(controllerPos, ModBlocks.STABILIZER_CONTROLLER.get().defaultBlockState(), 3);
+        repeatController = (StabilizerControllerBlockEntity) level.getBlockEntity(controllerPos);
+        repeatFirstPod = placeRepeatPod(new BlockPos(4, 240, 4), 5);
+        repeatSecondPod = placeRepeatPod(new BlockPos(4, 240, 7), 1);
+        repeatThirdPod = placeRepeatPod(new BlockPos(4, 240, 10), 3);
+        repeatController.bind(BindingSlot.AIRCRAFT_ROCKET_POD, repeatFirstPod);
+        ControllerTracker.add(repeatController);
+        repeatController.setFrequency(6, true, new ItemStack(Items.STICK));
+
+        Field selected = StabilizerControllerBlockEntity.class.getDeclaredField("selectedAircraftWeapon");
+        selected.setAccessible(true);
+        selected.set(repeatController, MianbaoAircraftCompat.WeaponType.ROCKET_POD);
+        Field repeatMode = StabilizerControllerBlockEntity.class.getDeclaredField("aircraftRocketSalvoMode");
+        repeatMode.setAccessible(true);
+        repeatMode.setBoolean(repeatController, true);
+        Field receiver = StabilizerControllerBlockEntity.class.getDeclaredField("aircraftMissileFireReceiver");
+        receiver.setAccessible(true);
+        repeatReceiver = (WirelessPulseReceiver) receiver.get(repeatController);
+
+        repeatReceiver.setReceivedStrength(15);
+        requireRepeatAmmo(4, 1, 3);
+        tickRepeatController();
+        requireRepeatAmmo(4, 1, 3);
+        require(MianbaoRocketPodProjectileHandler.activeRocketCount() == 1,
+                "rising edge and held fire must create only one flight in the same tick");
+    }
+
+    private static BindingRef placeRepeatPod(BlockPos pos, int ammo) {
+        var pod = BuiltInRegistries.BLOCK.get(ResourceLocation.parse(
+                "mianbaos_modernwarfare:rocketpod_" + ammo)).defaultBlockState();
+        var facing = pod.hasProperty(BlockStateProperties.FACING)
+                ? BlockStateProperties.FACING : BlockStateProperties.HORIZONTAL_FACING;
+        level.setBlock(pos, pod.setValue(facing, Direction.EAST), 3);
+        return BindingRef.capture(level, pos);
+    }
+
+    private static void checkRepeatFireTick() {
+        tickRepeatController();
+        switch (tick) {
+            case 1 -> {
+                requireRepeatAmmo(3, 1, 3);
+                repeatController.bind(BindingSlot.AIRCRAFT_ROCKET_POD, repeatSecondPod);
+                repeatController.bind(BindingSlot.AIRCRAFT_ROCKET_POD, repeatThirdPod);
+            }
+            case 2 -> requireRepeatAmmo(2, 1, 3);
+            case 3 -> requireRepeatAmmo(2, 0, 3);
+            case 4 -> requireRepeatAmmo(2, 0, 2);
+            case 5 -> requireRepeatAmmo(1, 0, 2);
+            case 6 -> {
+                requireRepeatAmmo(1, 0, 1);
+                repeatReceiver.setReceivedStrength(0);
+            }
+            case 7 -> {
+                requireRepeatAmmo(1, 0, 1);
+                StabilizedTurret.LOGGER.info("VIRTUAL ROCKET CHECK: PASS one shot per tick, pod rotation, empty-pod skip and release");
+                finish(null);
+            }
+            default -> throw new AssertionError("Unexpected repeat-fire tick " + tick);
+        }
+    }
+
+    private static void tickRepeatController() {
+        StabilizerControllerBlockEntity.tick(level, repeatController.getBlockPos(),
+                repeatController.getBlockState(), repeatController);
+    }
+
+    private static void requireRepeatAmmo(int first, int second, int third) {
+        int firstAmmo = MianbaoRocketPodCompat.ammoCount(level, repeatFirstPod);
+        int secondAmmo = MianbaoRocketPodCompat.ammoCount(level, repeatSecondPod);
+        int thirdAmmo = MianbaoRocketPodCompat.ammoCount(level, repeatThirdPod);
+        require(firstAmmo == first && secondAmmo == second && thirdAmmo == third,
+                "unexpected repeat-fire ammunition at tick " + tick + ": "
+                        + firstAmmo + ", " + secondAmmo + ", " + thirdAmmo);
     }
 
     private static boolean noNativeRockets() {
@@ -170,12 +253,16 @@ public final class VirtualRocketIntegration {
         Object work = constructor.newInstance(level, java.util.UUID.randomUUID(),
                 new net.minecraft.world.phys.Vec3(8.5, 200, 8.5),
                 MianbaoDeferredDetonation.PROFILE_ROCKET, level.getGameTime());
-        var issue = workType.getDeclaredMethod("issueNextTicket");
-        issue.setAccessible(true);
-        require(Boolean.FALSE.equals(issue.invoke(work)), "resident impact issued a redundant chunk ticket");
-        var tickets = workType.getDeclaredField("ticketedChunks");
-        tickets.setAccessible(true);
-        require(((java.util.Set<?>) tickets.get(work)).isEmpty(), "resident crater retained tickets");
+        Field chunksField = workType.getDeclaredField("chunks");
+        chunksField.setAccessible(true);
+        Object chunks = chunksField.get(work);
+        var prepare = chunks.getClass().getDeclaredMethod("prepare", int.class);
+        prepare.setAccessible(true);
+        require(Integer.valueOf(2).equals(prepare.invoke(chunks, 2)),
+                "resident impact issued a redundant chunk ticket");
+        Field held = chunks.getClass().getDeclaredField("held");
+        held.setAccessible(true);
+        require(((java.util.Set<?>) held.get(chunks)).isEmpty(), "resident crater retained tickets");
         StabilizedTurret.LOGGER.info("VIRTUAL ROCKET CHECK: PASS resident impact needs zero extra chunk tickets");
     }
     private static void require(boolean value, String text) { if (!value) throw new AssertionError(text); }

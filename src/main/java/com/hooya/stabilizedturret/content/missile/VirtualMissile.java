@@ -1,5 +1,7 @@
 package com.hooya.stabilizedturret.content.missile;
 
+import com.hooya.stabilizedturret.config.FireControlSettings;
+import com.hooya.stabilizedturret.content.controller.AircraftHitEffects;
 import com.hooya.stabilizedturret.content.controller.MianbaoMissileCompat;
 import com.hooya.stabilizedturret.content.display.ConnectedDisplayBlockEntity;
 import com.hooya.stabilizedturret.content.missile.impact.CollisionDetector;
@@ -78,10 +80,11 @@ public final class VirtualMissile {
         double distance = position.distanceTo(predictedTarget);
         double prepareDistance = speed * 20.0
                 * MissilePhysicsConfig.IMPACT_PREPARE_SECONDS.get();
+        boolean blockDamage = FireControlSettings.weaponBlockDamageEnabled();
         if (distance <= Math.max(MissilePhysicsConfig.TERMINAL_START_DISTANCE.get(),
                 prepareDistance)) {
             phase = Phase.TERMINAL;
-            impacts.prepare(id, predictedTarget, requiredImpactChunkRadius());
+            if (blockDamage) impacts.prepare(id, predictedTarget, requiredImpactChunkRadius());
         } else if (age <= 8) {
             phase = Phase.LAUNCH;
         } else if (age <= 100) {
@@ -99,23 +102,28 @@ public final class VirtualMissile {
         Vec3 next = position.add(velocity);
 
         if (phase == Phase.TERMINAL) {
-            if (impacts.ready(id) && impacts.contains(id, next)) {
-                Vec3 sweepStart = impacts.segmentStart(id, position, next);
+            boolean prepared = blockDamage && impacts.ready(id) && impacts.contains(id, next);
+            boolean canSweepLoaded = !blockDamage && CollisionDetector.canSweepLoaded(level, position, next);
+            if (prepared || canSweepLoaded) {
+                Vec3 sweepStart = prepared ? impacts.segmentStart(id, position, next) : position;
                 double proximityRange = display.getMissileProximityRange();
-                Vec3 hit = CollisionDetector.sweep(level, sweepStart, next, lastTarget,
+                var hit = CollisionDetector.sweep(level, sweepStart, next, lastTarget,
                         proximityRange, targetKey != null && proximityRange > 0.0);
                 if (hit != null) {
-                    position = hit;
+                    position = hit.position();
                     phase = Phase.IMPACT;
+                    AircraftHitEffects.beforeExplosion(level, hit.body());
                     return MissileManager.detonate(level, id, position);
                 }
-            } else if (impacts.contains(id, position) && !impacts.ready(id)) {
+            } else if (blockDamage && impacts.contains(id, position) && !impacts.ready(id)) {
                 velocity = Vec3.ZERO;
                 return false;
             }
         }
         position = next;
-        if (phase == Phase.TERMINAL && position.distanceToSqr(lastTarget) <= 1.0) {
+        if (phase == Phase.TERMINAL && (position.distanceToSqr(lastTarget) <= 1.0
+                || !blockDamage && CollisionDetector.crossesTarget(previousPosition, position, lastTarget))) {
+            if (!blockDamage) position = lastTarget;
             phase = Phase.IMPACT;
             return MissileManager.detonate(level, id, position);
         }
@@ -243,5 +251,6 @@ public final class VirtualMissile {
     public Vec3 target() { return lastTarget; }
     public Phase phase() { return phase; }
     public int age() { return age; }
+    public Set<UUID> launchStructureIds() { return display.getOwnStructureIdsForIff(); }
     ConnectedDisplayBlockEntity display() { return display; }
 }

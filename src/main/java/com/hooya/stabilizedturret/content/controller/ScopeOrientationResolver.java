@@ -14,6 +14,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Quaterniond;
+import org.joml.Vector3d;
 
 import java.util.UUID;
 
@@ -22,8 +23,20 @@ public final class ScopeOrientationResolver {
 
     public static ScopeOrientationPayload measure(Level level, BindingRef yaw, Vec3 barrel,
                                                    UUID barrelBody, YawLimits limits) {
-        if (!ScopeOrientationMath.valid(barrel) || yaw == null
-                || !(yaw.resolve(level) instanceof SwivelBearingBlockEntity bearing)
+        if (!ScopeOrientationMath.valid(barrel) || yaw == null) return ScopeOrientationPayload.inactive();
+        var custom = yaw.resolveCustomBearing(level);
+        if (custom != null) {
+            var turret = custom.physical();
+            if (turret == null) return ScopeOrientationPayload.inactive();
+            var localRay = turret.logicalPose().orientation().transformInverse(new Vector3d(barrel.x, barrel.y, barrel.z));
+            var localHull = limits.enabled() ? limits.localCenter() : custom.settings().restRotation().transform(localRay);
+            var local = new Vec3(localHull.x, localHull.y, localHull.z);
+            if (!ScopeOrientationMath.valid(local)) return ScopeOrientationPayload.inactive();
+            var container = SubLevelContainer.getContainer(level);
+            var cannon = barrelBody == null ? null : container.getSubLevel(barrelBody);
+            return new ScopeOrientationPayload(localHeading(custom.parent(), local), worldHeading(cannon, barrel.normalize()));
+        }
+        if (!(yaw.resolve(level) instanceof SwivelBearingBlockEntity bearing)
                 || !bearing.isAssembled() || bearing.getPlatePos() == null)
             return ScopeOrientationPayload.inactive();
         var container = SubLevelContainer.getContainer(level);

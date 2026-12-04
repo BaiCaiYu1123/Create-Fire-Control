@@ -1,6 +1,14 @@
 package com.hooya.stabilizedturret.network;
 
 import com.hooya.stabilizedturret.content.bearing.YawLimits;
+import com.hooya.stabilizedturret.content.controller.AircraftRadarAngles;
+import com.hooya.stabilizedturret.content.controller.AircraftRadarCaptureAngles;
+import com.hooya.stabilizedturret.content.controller.AircraftRadarKeys;
+import com.hooya.stabilizedturret.content.controller.AircraftRadarMode;
+import com.hooya.stabilizedturret.content.controller.AircraftRadarPresets;
+import com.hooya.stabilizedturret.content.controller.AircraftRadarSector;
+import com.hooya.stabilizedturret.content.controller.MianbaoAircraftGuidanceHandler.RadarMissileTrack;
+import com.hooya.stabilizedturret.network.AircraftRadarControlPayload.Action;
 import io.netty.buffer.Unpooled;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
@@ -14,6 +22,7 @@ import net.minecraft.ChatFormatting;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.util.FormattedCharSequence;
+import net.minecraft.world.phys.Vec3;
 import net.neoforged.fml.loading.LoadingModList;
 
 import java.io.IOException;
@@ -63,7 +72,9 @@ public final class OpenControllerPayloadRoundTrip {
                 true, false, 63.25, true, false, true, false,
                 17.0, 18.0,
                 19.0, 20.0, 21.0, 22.0, 23.0, 24.0, 25.0,
-                26.0, 27.0, 28.0, 29.0, 30.0, 31.0, 32.0, 33.0, 34.0,
+                AircraftRadarPresets.DEFAULT, new AircraftRadarAngles(130.0, 125.5, 64.25, 70.0),
+                new AircraftRadarCaptureAngles(5.5, 3.25),
+                29.0, 30.0, 31.0, 32.0, 33.0, 34.0,
                 35.0, 36.0,
                 true,
                 Component.translatable("item.minecraft.diamond").withStyle(ChatFormatting.AQUA), Component.literal("自定义频道 / Custom channel").withStyle(ChatFormatting.GOLD),
@@ -146,7 +157,10 @@ public final class OpenControllerPayloadRoundTrip {
                 true, true, 87.5, false, false, true,
                 17.0, 18.0, 19.0, 20.0,
                 21.0, 22.0, 23.0,
-                24.0, 25.0, 26.0, 27.0,
+                new AircraftRadarPresets(List.of(new AircraftRadarPresets.Search(35, 55.75)),
+                        List.of(2000.25, 148000.0), 0, 1),
+                new AircraftRadarAngles(124.25, 134.5, 35.0, 55.75),
+                new AircraftRadarCaptureAngles(7.25, 4.5), 27.0,
                 28.0, 29.0, 30.0, 31.0, 32.0,
                 33.0, 34.0,
                 true,
@@ -162,6 +176,8 @@ public final class OpenControllerPayloadRoundTrip {
         }
 
         testRadarSessionRoundTrip();
+        testLegacyRadarKeyBindings();
+        testAircraftRadarSlew();
 
         UUID displaySubLevel = UUID.fromString(
                 "00000000-0000-0000-0000-000000000010");
@@ -437,6 +453,15 @@ public final class OpenControllerPayloadRoundTrip {
                         50.0, 51.0, 52.0, true,
                         new TargetLockTelemetry(new net.minecraft.world.phys.Vec3(44.0, 45.0, 46.0),
                                 1400.0, -40.0, 600.0)));
+        List<RadarMissileTrack> missileTracks = List.of(
+                new RadarMissileTrack(UUID.fromString("00000000-0000-0000-0000-000000000037"),
+                        contacts.getFirst().id(), new Vec3(1200.25, 120, 150), new Vec3(17, 2, 0.25), false),
+                new RadarMissileTrack(UUID.fromString("00000000-0000-0000-0000-000000000038"),
+                        contacts.getFirst().id(), new Vec3(500.75, 120, 150), new Vec3(0.25, -2, 17), true));
+        AircraftRadarKeys keys = new AircraftRadarKeys(Map.of(
+                Action.CYCLE_SEARCH, "key_88", Action.CYCLE_DISTANCE, "key_340+scroll_down", Action.CYCLE_MODE, "key_90",
+                Action.SCAN_UP, "key_340+key_265", Action.SCAN_DOWN, "key_264", Action.SCAN_LEFT, "key_263",
+                Action.SCAN_RIGHT, "key_262", Action.TOGGLE_POWER, "key_341+key_80"));
         RadarSessionPayload original = new RadarSessionPayload(
                 true,
                 1.0, 2.0, 3.0, 4.0, 5.0, 6.0,
@@ -448,19 +473,71 @@ public final class OpenControllerPayloadRoundTrip {
                 11.0, 12.0, 13.0,
                 14.0, 15.0, 16.0,
                 17.0, 18.0, 19.0,
-                20.0, 21.0,
+                new AircraftRadarSector(new AircraftRadarAngles(110.0, 130.0, 70.5, 79.0), 12.25, -17.5),
+                AircraftRadarMode.HELMET, keys, 24_120L,
                 2,
                 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
                 29.0, 30.0, 31.0,
                 2_000.0, 100.0,
-                threats, contacts);
+                threats, contacts, missileTracks);
 
-        RegistryFriendlyByteBuf buffer =
-                new RegistryFriendlyByteBuf(Unpooled.buffer(), RegistryAccess.EMPTY);
-        RadarSessionPayload.STREAM_CODEC.encode(buffer, original);
-        RadarSessionPayload decoded = RadarSessionPayload.STREAM_CODEC.decode(buffer);
-        if (!original.equals(decoded) || buffer.readableBytes() != 0) {
-            throw new AssertionError("RadarSessionPayload round trip changed RWR data");
+        RadarSessionPayload poweredOff = RadarSessionPayload.inactive(true, keys);
+        if (poweredOff.active() || !poweredOff.aircraftMode()
+                || !poweredOff.aircraftRadarKeys().inputs(Action.TOGGLE_POWER).equals(List.of("key_341", "key_80"))) {
+            throw new AssertionError("Powered-off aircraft radar lost its power key or remained visible");
+        }
+        for (RadarSessionPayload payload : List.of(original, poweredOff, RadarSessionPayload.inactive())) {
+            RegistryFriendlyByteBuf buffer =
+                    new RegistryFriendlyByteBuf(Unpooled.buffer(), RegistryAccess.EMPTY);
+            RadarSessionPayload.STREAM_CODEC.encode(buffer, payload);
+            RadarSessionPayload decoded = RadarSessionPayload.STREAM_CODEC.decode(buffer);
+            if (!payload.equals(decoded) || buffer.readableBytes() != 0) {
+                throw new AssertionError("RadarSessionPayload round trip changed radar, missile track or RWR data");
+            }
+        }
+    }
+
+    private static void testLegacyRadarKeyBindings() {
+        CompoundTag controller = new CompoundTag();
+        CompoundTag savedKeys = new CompoundTag();
+        savedKeys.putString("Search", "key_88");
+        savedKeys.putString("Mode", "mouse_2");
+        controller.put("AircraftRadarKeys", savedKeys);
+        AircraftRadarKeys keys = AircraftRadarKeys.load(controller);
+        if (!keys.equals(new AircraftRadarKeys(Map.of(
+                Action.CYCLE_SEARCH, "key_88", Action.CYCLE_MODE, "mouse_2", Action.LOCK, "key_82")))) {
+            throw new AssertionError("Legacy radar keys or defaults changed");
+        }
+        savedKeys.putString("Lock", "");
+        savedKeys.putString("ScanLeft", "key_263");
+        savedKeys.putString("TogglePower", "key_341+mouse_4");
+        keys = AircraftRadarKeys.load(controller);
+        if (!keys.key(Action.LOCK).isEmpty() || !keys.key(Action.SCAN_LEFT).equals("key_263")
+                || !keys.inputs(Action.TOGGLE_POWER).equals(List.of("key_341", "mouse_4"))) {
+            throw new AssertionError("Saved radar keys lost a configured binding or explicit unbinding");
+        }
+    }
+
+    private static void testAircraftRadarSlew() {
+        var initial = new AircraftRadarSector(new AircraftRadarAngles(180, 80, 40, 30), 0, 0);
+        var sector = initial;
+        for (int tick = 0; tick < 20; tick++) sector = sector.slew(1, 0);
+        if (sector.centerAzimuth() != 60 || sector.centerElevation() != 0) {
+            throw new AssertionError("A second of held input should slew the radar by 60 degrees");
+        }
+        for (int tick = 0; tick < 40; tick++) sector = sector.slew(1, -1);
+        if (sector.centerAzimuth() != 70 || sector.centerElevation() != -25) {
+            throw new AssertionError("A diagonal slew must keep the full scan area inside the mechanical limits");
+        }
+        var diagonal = initial.slew(1, 1);
+        if (Math.abs(Math.hypot(diagonal.centerAzimuth(), diagonal.centerElevation()) - 3.0) > 1e-9) {
+            throw new AssertionError("Diagonal slewing should use the same speed as a single axis");
+        }
+        var motion = new AircraftRadarControlPayload(Action.SLEW_SCAN, new Vec3(-1, 1, 0), null);
+        var buffer = new RegistryFriendlyByteBuf(Unpooled.buffer(), RegistryAccess.EMPTY);
+        AircraftRadarControlPayload.STREAM_CODEC.encode(buffer, motion);
+        if (!motion.equals(AircraftRadarControlPayload.STREAM_CODEC.decode(buffer)) || buffer.readableBytes() != 0) {
+            throw new AssertionError("Aircraft radar slew input did not survive packet encoding");
         }
     }
 

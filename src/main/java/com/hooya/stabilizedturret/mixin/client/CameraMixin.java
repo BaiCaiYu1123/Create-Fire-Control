@@ -2,6 +2,7 @@ package com.hooya.stabilizedturret.mixin.client;
 
 import com.hooya.stabilizedturret.client.ClientAimState;
 import com.hooya.stabilizedturret.client.ClientTelevisionGuidanceState;
+import com.hooya.stabilizedturret.copypoly.client.PolyWorldEditor;
 import net.minecraft.client.Camera;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.util.Mth;
@@ -47,6 +48,7 @@ public abstract class CameraMixin {
             float partialTick,
             CallbackInfo ci
     ) {
+        if (cameraEntity != null && cameraEntity == PolyWorldEditor.editorCamera()) return;
         boolean fireControlRebuiltBase = false;
         if (ClientTelevisionGuidanceState.hasDirection()) {
             // The server remains authoritative for the projectile, while the

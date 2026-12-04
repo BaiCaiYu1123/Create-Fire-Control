@@ -40,7 +40,7 @@ final class ArmorAutocannonImpact {
                     contained,projectile.getType(),outcome==BOUNCE,true,location.x,location.y,location.z,(float)effect.x,(float)effect.y,(float)effect.z));
         }
         state.onProjectileHit(level,state,hit,projectile);
-        if(outcome==PENETRATE&&!level.isClientSide&&!(state.getBlock() instanceof com.caca.copypoly.PolyBlock))level.setBlock(pos,net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(),11);
+        if(outcome==PENETRATE&&!level.isClientSide&&!PolyArmorImpacts.activeAt(level,pos))level.setBlock(pos,net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(),11);
         var impact=new AbstractCannonProjectile.ImpactResult(outcome,shattered);
         boolean detonated=access.fireControl$onImpact(hit,impact,context);
         return new AbstractCannonProjectile.ImpactResult(outcome,shattered||detonated||outcome==STOP);

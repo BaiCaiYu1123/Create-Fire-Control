@@ -33,7 +33,7 @@ final class TargetLockFrame {
     private static final ResourceLocation CAP_GREEN = texture("cap_green");
     private static final ResourceLocation CAP_BLACK = texture("cap_black");
 
-    enum Style { OPTICAL, AIRCRAFT_RADAR, GROUND_RADAR, AIR_TO_GROUND }
+    enum Style { OPTICAL, AIRCRAFT_RADAR, AIRCRAFT_RADAR_TRACK, GROUND_RADAR, AIR_TO_GROUND }
 
     static int halfSide(int guiHeight) {
         return Math.max(2, Math.round(guiHeight * REFERENCE_SIDE / REFERENCE_HEIGHT * 0.5F));
@@ -60,12 +60,10 @@ final class TargetLockFrame {
             Style style, int color, Vec3 target, TargetLockTelemetry telemetry
     ) {
         if ((color >>> 24) < 4) return;
-        // The extracted silhouettes and glyphs preserve the supplied image's
-        // actual round caps and font outlines. Draw at
-        // native reference pixels; Minecraft's font and GUI scale are bypassed.
+        // Draw frames and telemetry at the reference screen proportions.
         float scale = guiHeight / REFERENCE_HEIGHT;
         float alpha = (color >>> 24) / 255.0F;
-        boolean black = style == Style.AIRCRAFT_RADAR;
+        boolean black = style == Style.AIRCRAFT_RADAR || style == Style.AIRCRAFT_RADAR_TRACK;
         int ink = (color & 0xFF000000) | (black ? 0 : 0x0000FF00);
         graphics.flush();
         RenderSystem.enableBlend();
@@ -80,12 +78,12 @@ final class TargetLockFrame {
             graphics.fill(32, -32, 36, 32, ink);
             graphics.fill(-2, -18, 2, 18, ink);
             graphics.fill(-18, -2, 18, 2, ink);
+        } else if (style == Style.OPTICAL) {
+            opticalOutline(graphics, alpha);
+        } else if (style == Style.AIRCRAFT_RADAR_TRACK) {
+            aircraftTrackOutline(graphics, alpha);
         } else {
-            boolean optical = style == Style.OPTICAL;
-            int size = optical ? 77 : 76; // includes two AA pixels on each edge
-            if (optical) opticalOutline(graphics, alpha);
-            else sprite(graphics, black ? AIRCRAFT : GROUND,
-                    -size * 0.5F, -size * 0.5F, size, size, alpha);
+            sprite(graphics, black ? AIRCRAFT : GROUND, -38, -38, 76, 76, alpha);
         }
 
         text(graphics, kilometres(telemetry.distance()) + " km", 43, DISTANCE_Y, false, black, alpha);
@@ -196,6 +194,31 @@ final class TargetLockFrame {
         for (FrameRegion region : OPTICAL_OUTLINE)
             graphics.blit(OPTICAL, region.x(), region.y(), region.width(), region.height(),
                     (float) region.x(), (float) region.y(), region.width(), region.height(), 77, 77);
+        RenderSystem.setShaderColor(1, 1, 1, 1);
+        graphics.pose().popPose();
+    }
+
+    private static void aircraftTrackOutline(GuiGraphics graphics, float alpha) {
+        int size = 76;
+        int corner = 30;
+        int gapEnd = size - corner;
+        int gapWidth = gapEnd - corner;
+        int edgeDepth = 8;
+        int farEdge = size - edgeDepth;
+        float sample = corner - 1;
+        graphics.pose().pushPose();
+        graphics.pose().translate(-size * 0.5F, -size * 0.5F, 0);
+        RenderSystem.setShaderColor(1, 1, 1, alpha);
+        for (int x = 0; x < size; x += gapEnd) {
+            for (int y = 0; y < size; y += gapEnd) {
+                graphics.blit(AIRCRAFT, x, y, corner, corner, (float) x, (float) y, corner, corner, size, size);
+            }
+        }
+        // Extend each straight edge of the TWS frame across its opening.
+        graphics.blit(AIRCRAFT, corner, 0, gapWidth, edgeDepth, sample, 0, 1, edgeDepth, size, size);
+        graphics.blit(AIRCRAFT, corner, farEdge, gapWidth, edgeDepth, sample, farEdge, 1, edgeDepth, size, size);
+        graphics.blit(AIRCRAFT, 0, corner, edgeDepth, gapWidth, 0, sample, edgeDepth, 1, size, size);
+        graphics.blit(AIRCRAFT, farEdge, corner, edgeDepth, gapWidth, farEdge, sample, edgeDepth, 1, size, size);
         RenderSystem.setShaderColor(1, 1, 1, 1);
         graphics.pose().popPose();
     }

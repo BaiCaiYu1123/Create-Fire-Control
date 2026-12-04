@@ -5,6 +5,7 @@ import dev.ryanhcode.sable.companion.math.BoundingBox3d;
 import dev.ryanhcode.sable.sublevel.ServerSubLevel;
 import dev.ryanhcode.sable.sublevel.SubLevel;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.phys.BlockHitResult;
@@ -21,6 +22,20 @@ import java.util.Set;
 /** Exact Sable block-contact and physical-centre fuze queries. */
 public final class SableMissileFuze {
     public record Contact(Vec3 position, UUID subLevelId) {
+    }
+
+    /** A mathematical sweep reports its exact body separately from the world-space impact. */
+    public static final class StructureHit extends BlockHitResult {
+        private final UUID subLevelId;
+
+        public StructureHit(Contact contact, Direction direction) {
+            super(contact.position(), direction, BlockPos.containing(contact.position()), false);
+            subLevelId = contact.subLevelId();
+        }
+
+        public UUID subLevelId() {
+            return subLevelId;
+        }
     }
 
     public static Contact firstBlockContact(ServerLevel level, Vec3 from, Vec3 to) {
@@ -49,14 +64,23 @@ public final class SableMissileFuze {
     public static boolean anyCenterOfMassWithinRange(
             ServerLevel level, Vec3 from, Vec3 to, double range
     ) {
-        if (level == null || range <= 0.0) return false;
+        return closestCenterOfMassWithinRange(level, from, to, range) != null;
+    }
+
+    static UUID closestCenterOfMassWithinRange(ServerLevel level, Vec3 from, Vec3 to, double range) {
+        if (level == null || range <= 0.0) return null;
+        UUID closest = null;
+        double bestDistance = range * range;
         for (SubLevel subLevel : SubLevelContainer.getContainer(level).getAllSubLevels()) {
             Vec3 center = physicalCenterOfMass(subLevel);
-            if (center != null && distanceToSegmentSqr(center, from, to) <= range * range) {
-                return true;
+            if (center == null) continue;
+            double distance = distanceToSegmentSqr(center, from, to);
+            if (distance <= bestDistance && (closest == null || distance < bestDistance)) {
+                bestDistance = distance;
+                closest = subLevel.getUniqueId();
             }
         }
-        return false;
+        return closest;
     }
 
     public static boolean anyCenterOfMassWithinRange(
@@ -66,17 +90,35 @@ public final class SableMissileFuze {
             Vec3 to,
             double range
     ) {
+        return anyCenterOfMassWithinRange(level, subLevelIds, from, to, range, Set.of());
+    }
+
+    static boolean anyCenterOfMassWithinRange(
+            ServerLevel level, Collection<UUID> subLevelIds, Vec3 from, Vec3 to, double range, Set<UUID> ignored
+    ) {
+        return closestCenterOfMassWithinRange(level, subLevelIds, from, to, range, ignored) != null;
+    }
+
+    static UUID closestCenterOfMassWithinRange(
+            ServerLevel level, Collection<UUID> subLevelIds, Vec3 from, Vec3 to, double range, Set<UUID> ignored
+    ) {
         if (level == null || subLevelIds == null || subLevelIds.isEmpty() || range <= 0.0) {
-            return false;
+            return null;
         }
         var container = SubLevelContainer.getContainer(level);
+        UUID closest = null;
+        double bestDistance = range * range;
         for (UUID id : subLevelIds) {
+            if (ignored.contains(id)) continue;
             Vec3 center = physicalCenterOfMass(container.getSubLevel(id));
-            if (center != null && distanceToSegmentSqr(center, from, to) <= range * range) {
-                return true;
+            if (center == null) continue;
+            double distance = distanceToSegmentSqr(center, from, to);
+            if (distance <= bestDistance && (closest == null || distance < bestDistance)) {
+                bestDistance = distance;
+                closest = id;
             }
         }
-        return false;
+        return closest;
     }
 
     public static Vec3 physicalCenterOfMass(SubLevel subLevel) {

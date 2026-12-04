@@ -1,7 +1,7 @@
 package com.hooya.stabilizedturret.content.armor;
 
-import com.caca.copypoly.*;
-import com.caca.copypoly.geometry.Polyhedron;
+import com.hooya.stabilizedturret.copypoly.*;
+import com.hooya.stabilizedturret.copypoly.geometry.Polyhedron;
 import com.hooya.stabilizedturret.config.FireControlSettings;
 import net.minecraft.core.*;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -22,7 +22,7 @@ import java.util.*;
 
 @PrefixGameTestTemplate(false)
 public final class AutocannonHoleGameTests {
-    @GameTest(template="empty",templateNamespace="copypoly",batch="armor_real_autocannon",timeoutTicks=200)
+    @GameTest(template="empty",templateNamespace="create_fire_control",batch="armor_real_autocannon",timeoutTicks=200)
     public static void realCbcBreechAndCartridgeFireUnmodifiedMassRoundsThatMakeHoles(GameTestHelper h) throws Exception {
         boolean old=FireControlSettings.equivalentArmorEnabled();var level=h.getLevel();int index=0;
         var rounds=new ArrayList<>(List.of("createbigcannons:ap_autocannon_round","createbigcannons:flak_autocannon_round","createbigcannons:machine_gun_round"));

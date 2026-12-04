@@ -59,6 +59,14 @@ public final class WeaponViewClientChecks {
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public static void tick(ClientTickEvent.Post event) {
         if (!Boolean.getBoolean("create_fire_control.weaponViewClientChecks") || finished) return;
+        if (Boolean.getBoolean("create_fire_control.weaponViewShaderChecks")) {
+            WeaponViewShaderChecks.tick();
+            return;
+        }
+        if (Boolean.getBoolean("create_fire_control.weaponViewRenderChecks")) {
+            WeaponViewRenderChecks.tick();
+            return;
+        }
         Minecraft mc = Minecraft.getInstance();
         try {
             if (++age > 1200) throw new AssertionError("Client check timed out");

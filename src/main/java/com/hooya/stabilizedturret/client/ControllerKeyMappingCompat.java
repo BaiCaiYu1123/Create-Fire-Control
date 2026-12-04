@@ -152,8 +152,7 @@ public final class ControllerKeyMappingCompat {
     private static boolean physicalDown(Minecraft minecraft, KeyMapping mapping) {
         InputConstants.Key key = mapping.getKey();
         long window = minecraft.getWindow().getWindow();
-        if (com.hooya.stabilizedturret.client.remote.WirelessControllerClient.blocks(
-                key.getType() == InputConstants.Type.MOUSE, key.getValue())) return false;
+        if (com.hooya.stabilizedturret.client.remote.WirelessControllerClient.blocks(key)) return false;
         if (key.getType() == InputConstants.Type.MOUSE)
             return key.getValue() >= 0 && GLFW.glfwGetMouseButton(window, key.getValue()) == GLFW.GLFW_PRESS;
         if (key.getType() == InputConstants.Type.KEYSYM)

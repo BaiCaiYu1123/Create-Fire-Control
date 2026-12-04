@@ -1,5 +1,6 @@
 package com.hooya.stabilizedturret.compat.schematic;
 
+import com.hooya.stabilizedturret.content.controller.BindingRef;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
@@ -24,13 +25,22 @@ final class BearingSettingsBlueprintCodec {
 
     static void save(CompoundTag owner, String settingsKey, String portableKey,
                      Function<BlockPos, @Nullable PortableRef> mapper) {
+        saveBindings(owner, settingsKey, portableKey, ref -> mapper.apply(ref.pos()));
+    }
+
+    static void saveBindings(CompoundTag owner, Function<BindingRef, @Nullable PortableRef> mapper) {
+        saveBindings(owner, SETTINGS, PORTABLE_SETTINGS, mapper);
+    }
+
+    static void saveBindings(CompoundTag owner, String settingsKey, String portableKey,
+                             Function<BindingRef, @Nullable PortableRef> mapper) {
         ListTag portableSettings = new ListTag();
         ListTag settings = owner.getList(settingsKey, Tag.TAG_COMPOUND);
         for (int index = 0; index < settings.size(); index++) {
             CompoundTag entry = settings.getCompound(index);
             if (!entry.contains("Ref", Tag.TAG_COMPOUND)) continue;
             CompoundTag savedRef = entry.getCompound("Ref");
-            PortableRef mapped = mapper.apply(BlockPos.of(savedRef.getLong("Pos")));
+            PortableRef mapped = mapper.apply(BindingRef.loadTag(savedRef));
             if (mapped == null) continue;
 
             CompoundTag portableRef = new CompoundTag();
@@ -41,6 +51,10 @@ final class BearingSettingsBlueprintCodec {
             }
             portableRef.putBoolean(
                     "HasBlockEntity", savedRef.getBoolean("HasBlockEntity"));
+            if (savedRef.hasUUID(BindingRef.CUSTOM_BEARING_ID_TAG)) {
+                portableRef.putUUID(BindingRef.CUSTOM_BEARING_ID_TAG, savedRef.getUUID(BindingRef.CUSTOM_BEARING_ID_TAG));
+                portableRef.putByte(BindingRef.CUSTOM_BEARING_FACE_TAG, savedRef.getByte(BindingRef.CUSTOM_BEARING_FACE_TAG));
+            }
 
             CompoundTag portableEntry = entry.copy();
             portableEntry.put("Ref", portableRef);
@@ -73,7 +87,9 @@ final class BearingSettingsBlueprintCodec {
             CompoundTag portableRef = entry.getCompound("Ref");
             PortableRef source = new PortableRef(
                     portableRef.getInt("SubLevelId"),
-                    BlockPos.of(portableRef.getLong("LocalPos")));
+                    BlockPos.of(portableRef.getLong("LocalPos")),
+                    portableRef.hasUUID(BindingRef.CUSTOM_BEARING_ID_TAG)
+                            ? portableRef.getUUID(BindingRef.CUSTOM_BEARING_ID_TAG) : null);
             PlacedRef mapped = mapper.apply(source);
             if (mapped == null) continue;
 
@@ -87,6 +103,11 @@ final class BearingSettingsBlueprintCodec {
             if (mapped.subLevelId() != null) {
                 mappedRef.putUUID("SubLevel", mapped.subLevelId());
             }
+            if (mapped.bearingId() != null) {
+                mappedRef.putUUID(BindingRef.CUSTOM_BEARING_ID_TAG, mapped.bearingId());
+                mappedRef.putByte(BindingRef.CUSTOM_BEARING_FACE_TAG, portableRef.getByte(BindingRef.CUSTOM_BEARING_FACE_TAG));
+                mappedRef.putString("Dimension", mapped.dimension());
+            }
 
             CompoundTag mappedEntry = entry.copy();
             mappedEntry.put("Ref", mappedRef);
@@ -98,10 +119,12 @@ final class BearingSettingsBlueprintCodec {
         owner.remove(portableKey);
     }
 
-    record PortableRef(int subLevelId, BlockPos localPos) {
+    record PortableRef(int subLevelId, BlockPos localPos, @Nullable UUID bearingId) {
+        PortableRef(int subLevelId, BlockPos localPos) { this(subLevelId, localPos, null); }
     }
 
-    record PlacedRef(BlockPos pos, @Nullable UUID subLevelId) {
+    record PlacedRef(BlockPos pos, @Nullable UUID subLevelId, @Nullable UUID bearingId, @Nullable String dimension) {
+        PlacedRef(BlockPos pos, @Nullable UUID subLevelId) { this(pos, subLevelId, null, null); }
     }
 
     private BearingSettingsBlueprintCodec() {

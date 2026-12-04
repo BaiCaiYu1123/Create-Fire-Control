@@ -3,6 +3,7 @@ package com.hooya.stabilizedturret.content.controller;
 import com.hooya.stabilizedturret.config.MissileSettings;
 
 import com.hooya.stabilizedturret.StabilizedTurret;
+import com.hooya.stabilizedturret.content.display.MovingMissileFuze;
 import com.hooya.stabilizedturret.content.iff.FireControlMissileOwnership;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
@@ -14,12 +15,17 @@ import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.Vec3;
+import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.entity.EntityJoinLevelEvent;
+import net.neoforged.neoforge.event.entity.ProjectileImpactEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
+import org.joml.Quaterniond;
+import org.joml.Vector3d;
 
 import java.util.IdentityHashMap;
 import java.util.HashSet;
@@ -55,6 +61,7 @@ public final class MianbaoAircraftGuidanceHandler {
     private static final String FUSE_TAG = "CreateFireControlAircraftFuse";
     private static final String SAFETY_TAG = "CreateFireControlAircraftSafetySeconds";
     private static final String INITIAL_SPEED_TAG = "CreateFireControlAircraftInitialSpeed";
+    private static final String FLIGHT_HEADING_TAG = "CreateFireControlAircraftHeading";
     private static final String ANTI_RADIATION_TARGET_TAG = "CreateFireControlAntiRadiationTarget";
 
     @SubscribeEvent
@@ -73,6 +80,7 @@ public final class MianbaoAircraftGuidanceHandler {
             boolean exact = data.getBoolean(CONTROLLER_SUBLEVEL_KNOWN_TAG);
             UUID subLevelId = data.hasUUID(CONTROLLER_SUBLEVEL_TAG)
                     ? data.getUUID(CONTROLLER_SUBLEVEL_TAG) : null;
+            AircraftCarrierCollision.restore(missile, subLevelId);
             StabilizerControllerBlockEntity controller =
                     ControllerTracker.findLoadedForMissile(
                             missile, BlockPos.of(data.getLong(CONTROLLER_POS_TAG)),
@@ -142,14 +150,16 @@ public final class MianbaoAircraftGuidanceHandler {
         // carrier velocity is inherited only once and is never re-added.
         Vec3 launchVelocity = MianbaoAircraftCompat.isAirToAir(type)
                 ? inheritedVelocity.add(launchDirection.scale(AIR_TO_AIR_LAUNCH_MOTOR_SPEED))
-                // The native AGM procedure has already applied the motor
-                // velocity. Add the carrier motion without replacing it.
-                : nativeVelocity.add(inheritedVelocity);
+                : MianbaoAircraftRackCompat.hasInheritedRackMotion(missile)
+                        ? nativeVelocity : nativeVelocity.add(inheritedVelocity);
         if (launchVelocity.lengthSqr() < 1.0e-8) {
             launchVelocity = launchDirection.scale(
                     MianbaoAircraftCompat.maximumSpeedBlocksPerTick(type));
         }
         MianbaoMissileCompat.setWorldVelocity(missile, launchVelocity);
+        boolean mathematical = GuidedMissileMode.mathematical(missile);
+        // The math proxy draws the saved flight heading. Native entity models draw along their motion.
+        MianbaoAircraftRackCompat.alignLaunchOrigin(missile, mathematical ? launchDirection : launchVelocity);
         StabilizedTurret.LOGGER.debug(
                 "Adopted aircraft missile {} from rack {} in Sable sublevel {}: "
                         + "native velocity={}, carrier muzzle velocity={}, final velocity={}",
@@ -160,6 +170,7 @@ public final class MianbaoAircraftGuidanceHandler {
         missile.getPersistentData().putLong(CONTROLLER_POS_TAG,
                 controller.getBlockPos().asLong());
         saveControllerOwner(missile, controller);
+        AircraftCarrierCollision.capture(missile, MianbaoMissileCompat.getRootServerLevel(missile), launch.rack());
         FireControlMissileOwnership.markController(missile, controller);
         AirborneWeaponViewHandler.launched(controller, missile);
         missile.getPersistentData().putBoolean("\u9501\u5b9a\u6a21\u5f0f", false);
@@ -195,7 +206,7 @@ public final class MianbaoAircraftGuidanceHandler {
         );
         StabilizedTurret.LOGGER.info(
                 "Adopted guided aircraft missile type={} entity={} route={} rack={} axis={} launchVelocity={} acquisitionTick={} safetyTicks={} fuseLaunchTick={}",
-                type, missile.getUUID(), GuidedMissileMode.mathematical(missile) ? "math" : "entity",
+                type, missile.getUUID(), mathematical ? "math" : "entity",
                 launch.rack().pos(), launchDirection, launchVelocity, MianbaoAircraftCompat.maneuverDelayTicks(type) + 1,
                 missile.getPersistentData().getInt("CreateFireControlSafetyTicks"),
                 missile.getPersistentData().getLong(MissileFuseSafety.LAUNCH_TICK_TAG));
@@ -213,6 +224,7 @@ public final class MianbaoAircraftGuidanceHandler {
         missile.getPersistentData().putDouble(FUSE_TAG, state.fuse);
         missile.getPersistentData().putDouble(SAFETY_TAG, safetySeconds);
         missile.getPersistentData().putDouble(INITIAL_SPEED_TAG, state.initialSpeed);
+        state.saveHeading();
         state.refreshTarget();
         state.updateTickets(missile);
         synchronized (GUIDED) {
@@ -246,10 +258,37 @@ public final class MianbaoAircraftGuidanceHandler {
         return controller.getAircraftRadarForward();
     }
 
+    static Vec3 flightHeading(Entity missile) {
+        synchronized (GUIDED) {
+            State state = GUIDED.get(missile);
+            return state == null ? null : state.flightDirection;
+        }
+    }
+
     public static boolean hasAnyGuidedMissile() {
         synchronized (GUIDED) {
             return !GUIDED.isEmpty();
         }
+    }
+
+    public record RadarMissileTrack(UUID id, UUID target, Vec3 position, Vec3 velocity, boolean seekerLocked) {}
+
+    /** Read-only flight telemetry for the launching controller's radar HUD. */
+    public static List<RadarMissileTrack> radarMissileTracks(StabilizerControllerBlockEntity controller,
+                                                           Vec3 origin, double range, int limit) {
+        List<RadarMissileTrack> tracks = new ArrayList<>();
+        synchronized (GUIDED) {
+            for (State state : GUIDED.values()) {
+                if (state.controller != controller || state.seeker == null || state.countermeasureDecoyed
+                        || !state.missile.isAlive()) continue;
+                Vec3 position = MianbaoMissileCompat.getWorldPosition(state.missile);
+                if (!(position.distanceToSqr(origin) <= range * range)) continue;
+                tracks.add(new RadarMissileTrack(state.missile.getUUID(), state.radarTarget, position,
+                        MianbaoMissileCompat.getWorldVelocity(state.missile), state.seeker.locked()));
+                if (tracks.size() == limit) break;
+            }
+        }
+        return List.copyOf(tracks);
     }
 
     public static List<RwrThreat> collectRwrMissileThreats(
@@ -345,7 +384,41 @@ public final class MianbaoAircraftGuidanceHandler {
         // Correct it before the first powered native movement, including shots
         // which will be handed to mathematical flight after the visual transition.
         synchronized (GUIDED) {
-            for (State state : GUIDED.values()) state.alignIgnitionHeading();
+            for (State state : GUIDED.values()) {
+                state.alignIgnitionHeading();
+                state.captureMissileFuzeStart();
+            }
+        }
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOW)
+    public static void onMissileFuzes(ServerTickEvent.Post event) {
+        // Both entity and mathematical projectiles have completed their movement.
+        // Mathematical visual synchronization runs at LOWEST.
+        synchronized (GUIDED) {
+            Iterator<State> iterator = GUIDED.values().iterator();
+            while (iterator.hasNext()) {
+                State state = iterator.next();
+                if (state.checkMissileFuze()) iterator.remove();
+            }
+        }
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGH)
+    public static void onProjectileImpact(ProjectileImpactEvent event) {
+        if (!(event.getRayTraceResult() instanceof EntityHitResult hit)) return;
+        Entity interceptor = event.getProjectile();
+        Entity target = hit.getEntity();
+        synchronized (GUIDED) {
+            State state = GUIDED.get(interceptor);
+            if (state == null || !target.getUUID().equals(state.radarTarget)
+                    || !RadarMissileTarget.isRadarMissile(target)) return;
+            event.setCanceled(true);
+            if (!state.canInterceptMissile()) return;
+            ServerLevel root = MianbaoMissileCompat.getRootServerLevel(interceptor);
+            if (root != null) state.interceptMissile(root, new RadarMissileTarget(target, null),
+                    MianbaoMissileCompat.getWorldPosition(interceptor, hit.getLocation()), "missile-direct");
+            // The native impact can fire inside tick() while it is iterating GUIDED.
         }
     }
 
@@ -365,7 +438,7 @@ public final class MianbaoAircraftGuidanceHandler {
                 }
 
                 state.alignIgnitionHeading();
-                MianbaoMissileCompat.advanceIfNativeTickMissed(missile, !MianbaoAircraftCompat.isAirToAir(state.type));
+                MianbaoMissileCompat.advanceIfNativeTickMissed(missile, false);
                 if (missile.isRemoved()) continue;
                 state.updateTickets(missile);
                 state.age++;
@@ -382,43 +455,39 @@ public final class MianbaoAircraftGuidanceHandler {
                 if (MissileFuseSafety.armed(missile, state.safetyTicks, state.age)) {
                     ServerLevel root = MianbaoMissileCompat.getRootServerLevel(missile);
                     SableMissileFuze.Contact contact = SableMissileFuze.firstBlockContact(
-                            root, state.previousPosition, position);
+                            root, state.previousPosition, position, state.carrierBodies);
                     if (contact != null) {
-                        explode(missile, state.type, contact.position(), "block-contact");
+                        explode(missile, state.type, contact.position(), "block-contact", contact.subLevelId());
                         state.releaseTickets();
                         iterator.remove();
                         continue;
                     }
-                    if (!state.countermeasureDecoyed
-                            && MianbaoAircraftCompat.isAirToAir(state.type)
-                            && state.fuse > 0.0
-                            && SableMissileFuze.anyCenterOfMassWithinRange(
-                            root,
-                            state.targetSubLevelIds,
-                            state.previousPosition,
-                            position,
-                            state.fuse
-                    )) {
-                        explode(missile, state.type, position, "proximity");
-                        state.releaseTickets();
-                        iterator.remove();
-                        continue;
+                    if (!state.countermeasureDecoyed && MianbaoAircraftCompat.isAirToAir(state.type)
+                            && state.fuse > 0.0) {
+                        UUID reached = SableMissileFuze.closestCenterOfMassWithinRange(root, state.targetSubLevelIds,
+                                state.previousPosition, position, state.fuse, state.carrierBodies);
+                        if (reached != null) {
+                            explode(missile, state.type, position, "proximity", reached);
+                            state.releaseTickets();
+                            iterator.remove();
+                            continue;
+                        }
                     }
                 }
                 state.previousPosition = position;
 
-                Vec3 worldVelocity = state.worldVelocity;
+                Vec3 poweredVelocity = applyThrust(state);
+                Vec3 worldVelocity = poweredVelocity;
                 boolean maneuvering = state.age > MianbaoAircraftCompat.maneuverDelayTicks(state.type);
-                if (maneuvering && worldVelocity.lengthSqr() > 1.0e-8) {
+                if (maneuvering && poweredVelocity.lengthSqr() > 1.0e-8) {
                     if (state.countermeasureDecoyed) worldVelocity = state.guideCountermeasure(position, worldVelocity);
                     else if (state.targetCenter != null)
                         worldVelocity = guide(state, position, worldVelocity, missile.level().getGameTime());
+                    worldVelocity = AcceleratingMissileIntercept.rotateTowards(poweredVelocity, worldVelocity,
+                            MianbaoAircraftCompat.interceptMaxTurnRadians(state.type, poweredVelocity.length()))
+                            .scale(poweredVelocity.length());
+                    state.followSteering(poweredVelocity, worldVelocity);
                 }
-                worldVelocity = approachMaximumSpeed(state, worldVelocity);
-                // Apply to every branch: PN, top attack, laser and decoys must
-                // share the same budget as radar interception, at commanded speed.
-                worldVelocity = MissileSteeringLimits.limitVelocity(state.worldVelocity, worldVelocity,
-                        maneuvering ? MianbaoAircraftCompat.interceptMaxTurnRadians(state.type, worldVelocity.length()) : 0);
                 if (state.age == MianbaoAircraftCompat.maneuverDelayTicks(state.type) + 1) {
                     double turn = Math.acos(Mth.clamp(state.worldVelocity.normalize()
                             .dot(worldVelocity.normalize()), -1.0, 1.0));
@@ -427,13 +496,10 @@ public final class MianbaoAircraftGuidanceHandler {
                             state.type, missile.getUUID(), state.age, worldVelocity.length(), Math.toDegrees(turn),
                             Math.toDegrees(MianbaoAircraftCompat.interceptMaxTurnRadians(state.type, worldVelocity.length())));
                 }
-                if (worldVelocity.lengthSqr() > 1.0e-8) {
-                    state.flightDirection = worldVelocity.normalize();
-                }
                 state.worldVelocity = worldVelocity;
                 missile.setNoGravity(true);
                 MianbaoMissileCompat.setWorldVelocity(missile, worldVelocity);
-                if (MianbaoAircraftCompat.isAirToAir(state.type)) MianbaoMissileRemoteSync.broadcast(missile);
+                MianbaoMissileRemoteSync.broadcast(missile);
             }
         }
     }
@@ -506,13 +572,14 @@ public final class MianbaoAircraftGuidanceHandler {
                 desiredVector.length() / speed, maxTurnRadians).scale(speed);
     }
 
-    private static Vec3 approachMaximumSpeed(State state, Vec3 velocity) {
-        double scheduledSpeed = MianbaoAircraftCompat.speedProfile(
-                state.missile, state.initialSpeed).speedAt(state.age);
-        double speed = velocity.length();
-        return speed < 1.0e-8
-                ? state.flightDirection.scale(scheduledSpeed)
-                : velocity.scale(scheduledSpeed / speed);
+    private static Vec3 applyThrust(State state) {
+        var profile = MianbaoAircraftCompat.speedProfile(state.missile, state.initialSpeed);
+        double speed = profile.speedAt(state.age);
+        double previousSpeed = profile.speedAt(state.age - 1);
+        double increase = speed - previousSpeed;
+        // Acceleration acts along the body. It must not amplify the inherited sideways velocity.
+        return increase >= 0.0 ? state.worldVelocity.add(state.flightDirection.scale(increase))
+                : state.worldVelocity.scale(speed / previousSpeed);
     }
 
     private static void finishLifetime(Entity missile, MianbaoAircraftCompat.WeaponType type, Vec3 position) {
@@ -520,15 +587,15 @@ public final class MianbaoAircraftGuidanceHandler {
             // A lifetime shorter than fuze insurance removes an inert missile;
             // it must not bypass insurance via the timeout explosion path.
             missile.discard();
-        } else explode(missile, type, position, "lifetime");
+        } else explode(missile, type, position, "lifetime", null);
     }
 
     private static void explode(
-            Entity missile, MianbaoAircraftCompat.WeaponType type, Vec3 position, String cause
+            Entity missile, MianbaoAircraftCompat.WeaponType type, Vec3 position, String cause, UUID targetBody
     ) {
         missile.getPersistentData().putString(MianbaoMissileDetonation.CAUSE_TAG, cause);
         MianbaoMissileDetonation.detonate(missile, position,
-                MianbaoMissileDetonation.aircraftStrength(type));
+                MianbaoMissileDetonation.aircraftStrength(type), targetBody);
     }
 
     private static void saveControllerOwner(
@@ -581,6 +648,11 @@ public final class MianbaoAircraftGuidanceHandler {
         Vec3 velocity = MianbaoMissileCompat.getWorldVelocity(missile);
         Vec3 direction = velocity.lengthSqr() < 1.0e-8
                 ? controller == null ? new Vec3(0, 0, 1) : controller.getAircraftRadarForward() : velocity.normalize();
+        if (data.contains(FLIGHT_HEADING_TAG, Tag.TAG_COMPOUND)) {
+            var heading = data.getCompound(FLIGHT_HEADING_TAG);
+            Vec3 savedDirection = new Vec3(heading.getDouble("X"), heading.getDouble("Y"), heading.getDouble("Z"));
+            if (Double.isFinite(savedDirection.lengthSqr()) && savedDirection.lengthSqr() > 1.0e-8) direction = savedDirection;
+        }
         State state = new State(missile, controller, radarTarget, groundTarget, groundMembers,
                 laserTarget, type, direction, velocity, data.getDouble(FUSE_TAG),
                 data.getDouble(SAFETY_TAG), MianbaoMissileCompat.getWorldPosition(missile));
@@ -678,6 +750,7 @@ public final class MianbaoAircraftGuidanceHandler {
         double initialSpeed;
         final double fuse;
         final int safetyTicks;
+        final Set<UUID> carrierBodies;
         double topAttackCruiseAltitude;
         int age;
         Vec3 flightDirection;
@@ -689,6 +762,7 @@ public final class MianbaoAircraftGuidanceHandler {
         Set<UUID> targetSubLevelIds = Set.of();
         Set<UUID> decoyedTargetIds = Set.of();
         Vec3 previousPosition;
+        MissileFuzeStart missileFuzeStart;
         boolean countermeasureDecoyed;
         final Set<UUID> countermeasureAttempts = new HashSet<>();
         Entity countermeasureTarget;
@@ -721,6 +795,7 @@ public final class MianbaoAircraftGuidanceHandler {
             this.flightDirection = launchDirection.lengthSqr() < 1.0e-8
                     ? new Vec3(0.0, 0.0, 1.0)
                     : launchDirection.normalize();
+            this.carrierBodies = AircraftCarrierCollision.bodies(missile);
             this.worldVelocity = launchVelocity;
             this.previousPosition = initialPosition;
             this.initialSpeed = launchVelocity.length();
@@ -731,6 +806,53 @@ public final class MianbaoAircraftGuidanceHandler {
             );
             this.targetCenter = laserTarget;
             this.topAttackCruiseAltitude = initialPosition.y + 35.0;
+        }
+
+        private record MissileFuzeStart(Vec3 interceptor, Vec3 target) {}
+
+        boolean canInterceptMissile() {
+            return missile.isAlive() && radarTarget != null && !radarTarget.equals(missile.getUUID())
+                    && !countermeasureDecoyed && MissileFuseSafety.armed(missile, safetyTicks, age);
+        }
+
+        void captureMissileFuzeStart() {
+            missileFuzeStart = null;
+            if (radarTarget == null || countermeasureDecoyed || !missile.isAlive() || !targetSubLevelIds.isEmpty()) return;
+            ServerLevel root = MianbaoMissileCompat.getRootServerLevel(missile);
+            RadarMissileTarget target = root == null ? null : RadarMissileTarget.find(root, radarTarget);
+            if (target != null && target.entity() != missile) {
+                missileFuzeStart = new MissileFuzeStart(
+                        RadarMissileTarget.worldBounds(missile).getCenter(), target.bounds().getCenter());
+            }
+        }
+
+        boolean checkMissileFuze() {
+            if (!canInterceptMissile() || !targetSubLevelIds.isEmpty()) return false;
+            ServerLevel root = MianbaoMissileCompat.getRootServerLevel(missile);
+            RadarMissileTarget target = root == null ? null : RadarMissileTarget.find(root, radarTarget);
+            if (target == null) return false;
+            AABB interceptorBounds = RadarMissileTarget.worldBounds(missile);
+            AABB targetBounds = target.bounds();
+            Vec3 interceptorTo = interceptorBounds.getCenter(), targetTo = targetBounds.getCenter();
+            Vec3 interceptorFrom = missileFuzeStart == null ? interceptorTo : missileFuzeStart.interceptor();
+            Vec3 targetFrom = missileFuzeStart == null ? targetTo : missileFuzeStart.target();
+            var direct = MovingMissileFuze.firstBoxContact(interceptorFrom, interceptorBounds, targetFrom, targetBounds);
+            var proximity = MovingMissileFuze.firstContact(interceptorFrom, interceptorTo, targetFrom, targetTo, fuse);
+            if (direct == null && proximity == null) return false;
+            if (proximity != null && (direct == null || proximity.fraction() < direct.fraction())) {
+                interceptMissile(root, target, proximity.interceptor(), "missile-proximity");
+            } else {
+                interceptMissile(root, target, direct.interceptor(), "missile-direct");
+            }
+            return true;
+        }
+
+        void interceptMissile(ServerLevel root, RadarMissileTarget target, Vec3 position, String cause) {
+            missile.getPersistentData().putString(MianbaoMissileDetonation.CAUSE_TAG, cause);
+            MianbaoMissileEffects.broadcastExplosion(missile, position, MianbaoMissileDetonation.aircraftStrength(type), false);
+            target.discard(root);
+            RadarMissileTarget.discardFlight(missile);
+            releaseTickets();
         }
 
         void refreshTarget() {
@@ -831,28 +953,53 @@ public final class MianbaoAircraftGuidanceHandler {
         }
 
         void alignIgnitionHeading() {
-            if (type != MianbaoAircraftCompat.WeaponType.FAR || age != 0 || missile.isRemoved()) return;
+            if (age != 0 || missile.isRemoved()) return;
             CompoundTag data = missile.getPersistentData();
             if (data.getBoolean(FarMissileIgnitionHeading.ALIGNED_TAG)
                     || !data.contains(FarMissileIgnitionHeading.RELEASE_TAG, Tag.TAG_COMPOUND)) return;
             Vec3 direction = FarMissileIgnitionHeading.direction(
                     data.getCompound(FarMissileIgnitionHeading.RELEASE_TAG));
             if (direction == null) return;
-            double speed = MianbaoMissileCompat.getWorldVelocity(missile).length();
-            if (!Double.isFinite(speed) || speed < 1.0e-8) return;
-            worldVelocity = direction.scale(speed);
+            Vec3 velocity = MianbaoMissileCompat.getWorldVelocity(missile);
+            double speed = velocity.length();
+            if (!Double.isFinite(speed)) return;
+            if (type != MianbaoAircraftCompat.WeaponType.FAR) {
+                Vec3 nativeOffset = MianbaoAircraftRackCompat.flightModelOffset(missile, velocity);
+                Vec3 headingOffset = MianbaoAircraftRackCompat.flightModelOffset(missile, direction);
+                if (nativeOffset != null && headingOffset != null) {
+                    MianbaoMissileCompat.setWorldPosition(missile,
+                            MianbaoMissileCompat.getWorldPosition(missile).add(nativeOffset).subtract(headingOffset));
+                }
+            }
+            previousPosition = MianbaoMissileCompat.getWorldPosition(missile);
+            worldVelocity = velocity;
             flightDirection = direction;
             initialSpeed = speed;
             data.putDouble(INITIAL_SPEED_TAG, speed);
-            MianbaoMissileCompat.setWorldVelocity(missile, worldVelocity);
-            // Arrow pitch has the same sign as vertical velocity. Reset its
-            // interpolation too, so a falling arrow pose cannot dip the nose.
-            Vec3 localVelocity = missile.getDeltaMovement();
-            float yaw = (float) Math.toDegrees(Math.atan2(localVelocity.x, localVelocity.z));
-            float pitch = (float) Math.toDegrees(Math.atan2(localVelocity.y, localVelocity.horizontalDistance()));
+            saveHeading();
+            float yaw = (float) Math.toDegrees(Math.atan2(direction.x, direction.z));
+            float pitch = (float) Math.toDegrees(Math.atan2(direction.y, direction.horizontalDistance()));
             missile.setYRot(yaw); missile.yRotO = yaw;
             missile.setXRot(pitch); missile.xRotO = pitch;
             data.putBoolean(FarMissileIgnitionHeading.ALIGNED_TAG, true);
+            MianbaoMissileRemoteSync.broadcast(missile);
+        }
+
+        void followSteering(Vec3 before, Vec3 after) {
+            Vec3 from = before.normalize(), to = after.normalize();
+            if (from.distanceToSqr(to) < 1.0e-16) return;
+            Vector3d axis = new Quaterniond().rotationTo(from.x, from.y, from.z, to.x, to.y, to.z)
+                    .transform(new Vector3d(flightDirection.x, flightDirection.y, flightDirection.z));
+            flightDirection = new Vec3(axis.x, axis.y, axis.z).normalize();
+            saveHeading();
+        }
+
+        void saveHeading() {
+            var tag = new CompoundTag();
+            tag.putDouble("X", flightDirection.x);
+            tag.putDouble("Y", flightDirection.y);
+            tag.putDouble("Z", flightDirection.z);
+            missile.getPersistentData().put(FLIGHT_HEADING_TAG, tag);
         }
 
         void updateTickets(Entity missile) {
@@ -895,7 +1042,6 @@ public final class MianbaoAircraftGuidanceHandler {
             targetSubLevelIds = Set.of();
             previousPosition = missilePosition;
             worldVelocity = diverted;
-            flightDirection = diverted.normalize();
             missile.getPersistentData().putBoolean(
                     "CreateFireControlCountermeasureDecoyed", true);
             missile.getPersistentData().putInt(

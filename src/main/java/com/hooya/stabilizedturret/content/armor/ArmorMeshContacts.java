@@ -1,5 +1,6 @@
 package com.hooya.stabilizedturret.content.armor;
 
+import com.hooya.stabilizedturret.copypoly.geometry.Polyhedron;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import java.util.*;
@@ -29,6 +30,23 @@ public final class ArmorMeshContacts {
         var result=new ArrayList<AABB>();slabs.forEach((slab,zs)->{zs.sort(Integer::compare);int begin=zs.getFirst(),end=begin+1;
             for(int i=1;i<=zs.size();i++){if(i<zs.size()&&zs.get(i)==end){end++;continue;}result.add(new AABB(slab.x0/(double)N,slab.y0/(double)N,begin/(double)N,slab.x1/(double)N,slab.y1/(double)N,end/(double)N));if(i<zs.size()){begin=zs.get(i);end=begin+1;}}
         });return List.copyOf(result);
+    }
+    /** Forced unfinished meshes use the same surface contact policy as ordinary and group armor. */
+    public static List<AABB> build(ArmorMesh mesh,boolean surfaceContact){
+        if(!surfaceContact)return build(mesh);
+        var points=new LinkedHashMap<Polyhedron.Point,Integer>();
+        var faces=new ArrayList<Polyhedron.Triangle>();
+        for(var face:mesh.faces()){
+            var ids=new ArrayList<Integer>();
+            for(var v:face.vertices()){
+                var p=new Polyhedron.Point(Math.round(Math.clamp(v.x,0,1)*16000)/1000.0,
+                    Math.round(Math.clamp(v.y,0,1)*16000)/1000.0,Math.round(Math.clamp(v.z,0,1)*16000)/1000.0);
+                ids.add(points.computeIfAbsent(p,key->points.size()));
+            }
+            for(int i=1;i+1<ids.size();i++)faces.add(new Polyhedron.Triangle(ids.getFirst(),ids.get(i),ids.get(i+1)));
+        }
+        return Polyhedron.surfaceCollisionBoxes(List.copyOf(points.keySet()),faces).stream()
+            .map(b->new AABB(b.x0()/16,b.y0()/16,b.z0()/16,b.x1()/16,b.y1()/16,b.z1()/16)).toList();
     }
     private record Crossing(double x,int sign){}
     @SuppressWarnings("unchecked")

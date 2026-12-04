@@ -1,8 +1,9 @@
 package com.hooya.stabilizedturret.content.armor;
 
-import com.caca.copypoly.*;
-import com.caca.copypoly.geometry.Polyhedron;
+import com.hooya.stabilizedturret.copypoly.*;
+import com.hooya.stabilizedturret.copypoly.geometry.Polyhedron;
 import com.hooya.stabilizedturret.StabilizedTurret;
+import com.hooya.stabilizedturret.config.FireControlSettings;
 import com.hooya.stabilizedturret.content.cannon.munition.StabilizedApfsdsProjectile;
 import com.hooya.stabilizedturret.registry.ModCbcContent;
 import dev.ryanhcode.sable.api.SubLevelAssemblyHelper;
@@ -50,7 +51,7 @@ public final class PolyArmorRicochetGameTests {
         return be;
     }
     private static Vec3 rotate(Vec3 v,int turns){for(int i=0;i<turns;i++)v=new Vec3(v.z,v.y,-v.x);return v;}
-    @GameTest(template="empty",templateNamespace="copypoly",batch="armor_ricochet")
+    @GameTest(template="empty",templateNamespace="create_fire_control",batch="armor_ricochet")
     public static void slopeNormalsRemainExactOutsideThePenetrationCallback(GameTestHelper h){
         var pos=new BlockPos(896,260,256);var be=ramp(h,pos,0,false);var point=Vec3.atLowerCornerOf(pos).add(.5,.5,.5);
         var hit=h.getLevel().clip(new ClipContext(point.subtract(GRAZE.scale(.3)),point.add(GRAZE.scale(.3)),ClipContext.Block.COLLIDER,ClipContext.Fluid.NONE,new Dart(h.getLevel())));
@@ -60,7 +61,7 @@ public final class PolyArmorRicochetGameTests {
         h.assertTrue(normal.distanceTo(NORMAL)<1e-7,"True slope normal was lost outside the impact scope: "+normal);
         h.assertTrue(CBCUtils.getSurfaceNormalVector(h.getLevel(),hit.withPosition(pos).withDirection(Direction.NORTH)).distanceTo(NORMAL)<1e-7,"Hit copies lost the true normal");h.succeed();
     }
-    @GameTest(template="empty",templateNamespace="copypoly",batch="armor_ricochet")
+    @GameTest(template="empty",templateNamespace="create_fire_control",batch="armor_ricochet")
     public static void realTicksRicochetFromOriginalAndEditedSlopesInFourDirections(GameTestHelper h){
         var config=CBCConfigs.server().munitions;var chance=config.baseProjectileBounceChance.get();boolean enabled=config.projectilesCanBounce.get();config.baseProjectileBounceChance.set(1.0);config.projectilesCanBounce.set(true);
         try{
@@ -85,7 +86,51 @@ public final class PolyArmorRicochetGameTests {
             }
         }finally{config.baseProjectileBounceChance.set(chance);config.projectilesCanBounce.set(enabled);}h.succeed();
     }
-    @GameTest(template="empty",templateNamespace="copypoly",batch="armor_ricochet")
+    @GameTest(template="empty",templateNamespace="create_fire_control",batch="armor_ricochet")
+    public static void equivalentArmorPreservesGrazingRicochets(GameTestHelper h) {
+        var pos = new BlockPos(1344, 260, 256);
+        var be = ramp(h, pos, 0, false);
+        be.setMaterial(Blocks.IRON_BLOCK.defaultBlockState());
+        var armor = (PolyArmorAccess) be;
+        // Volume-based hardness is 4 and toughness is 36. On this ray the
+        // equivalent hardness exceeds 5 and the projected toughness is below 3.
+        armor.fireControl$setArmorLevel(8);
+        var point = Vec3.atLowerCornerOf(pos).add(.5, .5, .5);
+        var config = CBCConfigs.server().munitions;
+        boolean wasEnabled = config.projectilesCanBounce.get();
+        var previousChance = config.baseProjectileBounceChance.get();
+        boolean previousEquivalent = FireControlSettings.equivalentArmorEnabled();
+        try {
+            config.projectilesCanBounce.set(true);
+            config.baseProjectileBounceChance.set(1.0);
+            for (boolean equivalent : new boolean[]{false, true}) {
+                FireControlSettings.EQUIVALENT_ARMOR.set(equivalent);
+                var shot = new Dart(h.getLevel());
+                // The same UUID, impact point and face produce the same CTB roll.
+                shot.setUUID(new UUID(0, 1));
+                shot.setPos(point.subtract(GRAZE.scale(.3)));
+                shot.setDeltaMovement(GRAZE.scale(8));
+                try {
+                    shot.tick();
+                    h.assertTrue(shot.outcome == BOUNCE, "Grazing shot did not ricochet with equivalentArmor="
+                            + equivalent + ": " + shot.outcome);
+                    shot.tick();
+                    h.assertTrue(!shot.isInGround() && shot.contacts == 1 && shot.getDeltaMovement().dot(NORMAL) > 0,
+                            "Ricochet did not continue away from the slope");
+                    h.assertTrue(!armor.fireControl$armorDamage().damaged(), "Ricochet cut a hole");
+                } finally {
+                    shot.discard();
+                }
+            }
+        } finally {
+            config.projectilesCanBounce.set(wasEnabled);
+            config.baseProjectileBounceChance.set(previousChance);
+            FireControlSettings.EQUIVALENT_ARMOR.set(previousEquivalent);
+        }
+        h.succeed();
+    }
+
+    @GameTest(template="empty",templateNamespace="create_fire_control",batch="armor_ricochet")
     public static void slopeRicochetStillRespectsTheIncidenceLimitAndDisabledSetting(GameTestHelper h){
         var pos=new BlockPos(1120,260,256);var be=ramp(h,pos,0,false);var point=Vec3.atLowerCornerOf(pos).add(.5,.5,.5);
         var config=CBCConfigs.server().munitions;boolean enabled=config.projectilesCanBounce.get();var chance=config.baseProjectileBounceChance.get();
@@ -98,7 +143,7 @@ public final class PolyArmorRicochetGameTests {
             h.assertTrue(!((PolyArmorAccess)be).fireControl$armorDamage().damaged(),"Stopped shots drilled a hole");
         }finally{config.projectilesCanBounce.set(enabled);config.baseProjectileBounceChance.set(chance);}h.succeed();
     }
-    @GameTest(template="empty",templateNamespace="copypoly",batch="armor_ricochet")
+    @GameTest(template="empty",templateNamespace="create_fire_control",batch="armor_ricochet")
     public static void stockBigMediumAndAutocannonRoundsUseTheSameSlopeReflection(GameTestHelper h){
         var config=CBCConfigs.server().munitions;boolean enabled=config.projectilesCanBounce.get();var chance=config.baseProjectileBounceChance.get();
         try{
@@ -120,7 +165,7 @@ public final class PolyArmorRicochetGameTests {
             }
         }finally{config.projectilesCanBounce.set(enabled);config.baseProjectileBounceChance.set(chance);}h.succeed();
     }
-    @GameTest(template="empty",templateNamespace="copypoly",batch="armor_ricochet_sable",timeoutTicks=200)
+    @GameTest(template="empty",templateNamespace="create_fire_control",batch="armor_ricochet_sable",timeoutTicks=200)
     public static void rotatedSableSlopeNormalAndBothSolversUseWorldSpace(GameTestHelper h){
         // Assemble in the loaded GameTest chunk; a remote body may unload before the delayed callback.
         var original=h.absolutePos(new BlockPos(2,3,2));var level=h.getLevel();level.setBlockAndUpdate(original,Copypoly.POLY.get().defaultBlockState());

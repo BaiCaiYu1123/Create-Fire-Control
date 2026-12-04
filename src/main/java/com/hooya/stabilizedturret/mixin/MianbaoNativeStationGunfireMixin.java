@@ -2,6 +2,10 @@ package com.hooya.stabilizedturret.mixin;
 
 import com.hooya.stabilizedturret.compat.mianbao.MianbaoNativeGunfire;
 import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.Entity;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.injection.At;
@@ -27,6 +31,15 @@ public abstract class MianbaoNativeStationGunfireMixin {
     @ModifyVariable(method = "tick", at = @At("STORE"), ordinal = 0)
     private static boolean createFireControl$trigger(boolean nativeTrigger) {
         return MianbaoNativeGunfire.stationTrigger(nativeTrigger);
+    }
+
+    @WrapOperation(method = "tick", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/server/level/ServerLevel;addFreshEntity(Lnet/minecraft/world/entity/Entity;)Z"),
+            require = 0)
+    private static boolean createFireControl$markControlledRound(ServerLevel level, Entity shell,
+                                                               Operation<Boolean> original) {
+        MianbaoNativeGunfire.markStationRound(shell);
+        return original.call(level, shell);
     }
 
     @ModifyExpressionValue(method = "tick", at = @At(value = "INVOKE",

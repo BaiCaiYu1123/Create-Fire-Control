@@ -1,7 +1,8 @@
 package com.hooya.stabilizedturret.client;
 
-import com.hooya.stabilizedturret.content.controller.LandAttackMissileFlight;
+import com.hooya.stabilizedturret.content.controller.MianbaoRackScale;
 
+import com.hooya.stabilizedturret.config.MissileSettings;
 import com.hooya.stabilizedturret.content.controller.GuidedMissileFlight;
 import com.hooya.stabilizedturret.content.controller.MianbaoAirDefenseCompat;
 import com.hooya.stabilizedturret.content.controller.MianbaoRocketPodCompat;
@@ -61,33 +62,39 @@ final class WeaponViewExhaust {
         if (!MianbaoAirDefenseCompat.isAnyFireControlMissile(model) && !rocket) return;
         var level = Minecraft.getInstance().level;
         if (level == null || velocity.lengthSqr() < 1.0e-8) return;
-        nozzleOffset = sampleNozzle(model);
+        boolean ribbonExhaust = MianbaoMissileExhaust.ribbonEnabled(model);
         ACTIVE.removeIf(p -> !p.isAlive());
         SMOKE.removeIf(p -> !p.isAlive());
-        if (Boolean.FALSE.equals(MathematicalMissileVisuals.emitting(model.getUUID()))) return;
+        Boolean rocketEmission = rocket && ribbonExhaust
+                ? VirtualRocketVisuals.emitting(model.getUUID(), level.getGameTime()) : null;
+        boolean emitting = rocketEmission != null ? rocketEmission
+                : !Boolean.FALSE.equals(MathematicalMissileVisuals.emitting(model.getUUID())) && MissileSettings.emitting(model);
         if (com.hooya.stabilizedturret.content.controller.MianbaoAircraftCompat.isAirToAir(
                 com.hooya.stabilizedturret.content.controller.MianbaoAircraftCompat.typeOf(model))
-                && !com.hooya.stabilizedturret.content.controller.AirToAirMissileFlight.managed(model)) return;
-        if (!LandAttackMissileFlight.emitting(model)) return;
-        if (!com.hooya.stabilizedturret.content.controller.AirToAirMissileFlight.emitting(model)) return;
+                && !com.hooya.stabilizedturret.content.controller.AirToAirMissileFlight.managed(model)) emitting = false;
+        boolean ribbonSmoke = ribbonExhaust && MianbaoMissileExhaust.submit(model, model.getUUID(), position, position, velocity, emitting);
+        if (!emitting || ribbonSmoke && MianbaoMissileExhaust.ownsFlame(model)) return;
+        nozzleOffset = sampleNozzle(model);
         if (emissionTick == ClientWeaponViewState.animationTick()) return;
         emissionTick = ClientWeaponViewState.animationTick();
         Vec3 nozzle = nozzle(position);
-        // Same post-arrow drag, one-block spacing, count, random drift, and providers as the native procedure.
-        Vec3 smokeVelocity = velocity.scale(0.99F);
-        int count = GuidedMissileFlight.smokeCount(smokeVelocity);
-        for (int i = 0; i < count; i++) {
-            Vec3 point = GuidedMissileFlight.smokePosition(nozzle, smokeVelocity, i);
-            Vec3 drift = new Vec3((level.random.nextDouble() * 2 - 1) * .75,
-                    (level.random.nextDouble() * 2 - 1) * .75,
-                    (level.random.nextDouble() * 2 - 1) * .75);
-            NativeParticle smoke = spawn(level, "newsmoke_2", point, drift, point.subtract(nozzle));
-            if (smoke != null) SMOKE.addLast(smoke);
+        float scale = MianbaoRackScale.get(model);
+        if (!ribbonSmoke) {
+            // Same post-arrow drag, spacing and drift as the native smoke procedure.
+            Vec3 smokeVelocity = velocity.scale(0.99F);
+            int count = GuidedMissileFlight.smokeCount(smokeVelocity);
+            for (int i = 0; i < count; i++) {
+                Vec3 point = GuidedMissileFlight.smokePosition(nozzle, smokeVelocity, i);
+                Vec3 drift = new Vec3((level.random.nextDouble() * 2 - 1) * .75,
+                        (level.random.nextDouble() * 2 - 1) * .75,
+                        (level.random.nextDouble() * 2 - 1) * .75);
+                NativeParticle smoke = spawn(level, "newsmoke_2", point, drift, point.subtract(nozzle), scale);
+                if (smoke != null) SMOKE.addLast(smoke);
+            }
         }
-        // Native order: smoke first, then the original flame particle. No added cone or flame segments.
         String flameType = OrdinaryAirDefenseGuidance.isOrdinaryType(model.getType())
                 ? "newrocketmissiletrailsmall" : rocket ? "rocketmissiletrail_3" : "newrocketmissiletrail";
-        flame = spawn(level, flameType, nozzle, Vec3.ZERO, Vec3.ZERO);
+        flame = spawn(level, flameType, nozzle, Vec3.ZERO, Vec3.ZERO, scale);
         // Bounds retain several seconds of the original trail, including its native particle lifetime.
         while (ACTIVE.size() > 8192) ACTIVE.removeFirst().remove();
     }
@@ -96,15 +103,26 @@ final class WeaponViewExhaust {
 
     @SuppressWarnings("unchecked")
     static Vec3 sampleNozzle(Entity model) {
-        Vec3 axis = model.getDeltaMovement().normalize();
+        float partial = Minecraft.getInstance().getTimer().getGameTimeDeltaPartialTick(true);
+        Vec3 movement = model.getDeltaMovement();
+        Vec3 poseMotion = MathematicalMissileVisuals.rendererMotion(model, partial, movement);
+        Vec3 axis = poseMotion.normalize();
         NozzleProbe probe = new NozzleProbe(axis);
         var renderer = (net.minecraft.client.renderer.entity.EntityRenderer<Entity>) Minecraft.getInstance()
                 .getEntityRenderDispatcher().getRenderer(model);
+        float scale = MianbaoRackScale.get(model);
+        var poses = new com.mojang.blaze3d.vertex.PoseStack();
+        poses.scale(scale, scale, scale);
         // CPU-only native geometry includes the model pivot, legacy frame, scale, pitch and yaw.
-        renderer.render(model, model.getYRot(), Minecraft.getInstance().getTimer().getGameTimeDeltaPartialTick(true),
-                new com.mojang.blaze3d.vertex.PoseStack(), type -> probe, 15728880);
-        return probe.count == 0 ? axis.scale(-0.65)
-                : probe.sum.scale(1.0 / probe.count).subtract(axis.scale(0.04));
+        model.setDeltaMovement(poseMotion);
+        try {
+            renderer.render(model, model.getYRot(), partial,
+                    poses, type -> probe, 15728880);
+        } finally {
+            model.setDeltaMovement(movement);
+        }
+        return probe.count == 0 ? axis.scale(-0.65 * scale)
+                : probe.sum.scale(1.0 / probe.count).subtract(axis.scale(0.04 * scale));
     }
 
     private static final class NozzleProbe implements VertexConsumer {
@@ -127,13 +145,14 @@ final class WeaponViewExhaust {
         @Override public VertexConsumer setNormal(float x, float y, float z) { return this; }
     }
 
-    private static NativeParticle spawn(ClientLevel level, String path, Vec3 point, Vec3 motion, Vec3 offset) {
+    private static NativeParticle spawn(ClientLevel level, String path, Vec3 point, Vec3 motion, Vec3 offset, float scale) {
         var type = BuiltInRegistries.PARTICLE_TYPE.getOptional(ResourceLocation.fromNamespaceAndPath(
                 "mianbaos_modernwarfare", path)).orElse(null);
         if (!(type instanceof ParticleOptions options)) return null;
         Particle original = ((NativeMissileParticleFactory) Minecraft.getInstance().particleEngine)
                 .createFireControl$makeParticle(options, point.x, point.y, point.z, motion.x, motion.y, motion.z);
         if (original == null) return null;
+        if (scale != 1F) original.scale(scale);
         NativeParticle particle = new NativeParticle(level, original, point, offset);
         ACTIVE.addLast(particle);
         return particle;

@@ -2,6 +2,7 @@ package com.hooya.stabilizedturret.client;
 
 import com.hooya.stabilizedturret.content.controller.MianbaoCruiseMissileCompat;
 import com.hooya.stabilizedturret.content.controller.MianbaoBallisticMissileCompat;
+import com.hooya.stabilizedturret.content.display.ConnectedDisplayBlockEntity.CruiseTerrainStatus;
 import com.hooya.stabilizedturret.network.ConnectedDisplayConsoleActionPayload;
 import com.hooya.stabilizedturret.network.OpenConnectedDisplayConsolePayload;
 import com.hooya.stabilizedturret.network.RequestConnectedDisplayConsoleStatePayload;
@@ -342,8 +343,9 @@ public final class ConnectedDisplayConsoleScreen extends Screen {
                         : "screen.create_fire_control.connected_display.missile_model",
                 selectedType);
         boolean missileAvailable = ballistic ? state.ballisticAvailable : state.cruiseAvailable;
-        g.drawString(font, missileStatus, 26, 112,
-                missileAvailable ? GREEN : MUTED_COLOR, false);
+        Component terrainMessage = state.weapon.equals("CRUISE") ? state.cruiseTerrainStatus.message() : null;
+        g.drawString(font, terrainMessage == null ? missileStatus : terrainMessage, 26, 112,
+                terrainMessage != null ? AMBER : (missileAvailable ? GREEN : MUTED_COLOR), false);
 
         drawSlider(g, Slider.RADAR, Component.translatable(
                         "screen.create_fire_control.connected_display.radar_display_range"),
@@ -972,6 +974,7 @@ public final class ConnectedDisplayConsoleScreen extends Screen {
         private String weapon;
         private String cruiseType;
         private String ballisticType;
+        private CruiseTerrainStatus cruiseTerrainStatus;
         private boolean cruiseAvailable;
         private boolean ballisticAvailable;
         private boolean cruiseMulti;
@@ -999,6 +1002,7 @@ public final class ConnectedDisplayConsoleScreen extends Screen {
             if (result.ballisticType.isEmpty()) result.ballisticType = "native";
             result.cruiseAvailable = !tag.getString("AvailableCruiseTypes").isEmpty();
             result.ballisticAvailable = tag.getBoolean("BallisticAvailable");
+            result.cruiseTerrainStatus = CruiseTerrainStatus.read(tag);
             result.cruiseMulti = tag.getBoolean("CruiseMultiSelect")
                     && result.weapon.equals("CRUISE");
             result.cruiseCapacity = Math.max(0, tag.getInt("CruiseSalvoCapacity"));

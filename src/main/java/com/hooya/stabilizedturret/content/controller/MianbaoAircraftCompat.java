@@ -74,7 +74,7 @@ public final class MianbaoAircraftCompat {
         registerVariants(result, WeaponType.MEDIUM,
                 "medium_missile_rack", "medium_ai_mmissile_2rack");
         registerVariants(result, WeaponType.CLOSE,
-                "close_missile_1rack", "close_missile_2rack");
+                "close_missile_1rack", "close_missile_2rack", "aim_9x_rack");
         registerVariants(result, WeaponType.AIR_TO_GROUND_DIRECT,
                 "agm_missile_1rack", "agm_missile_3rack");
         registerVariants(result, WeaponType.AIR_TO_GROUND_TOP_ATTACK,
@@ -98,13 +98,13 @@ public final class MianbaoAircraftCompat {
         registerVariants(result, WeaponType.MEDIUM,
                 "missile_2tanshe", "medium_aim_missile_2tanshe");
         registerVariants(result, WeaponType.CLOSE,
-                "closemissile_1tanshe", "closemissile_2tanshe");
+                "closemissile_1tanshe", "closemissile_2tanshe", "aim_9x_tanshe");
         registerVariants(result, WeaponType.AIR_TO_GROUND_DIRECT,
                 "agm_1tanshe", "agm_3tanshe", "agmmissile_3");
         registerVariants(result, WeaponType.AIR_TO_GROUND_TOP_ATTACK,
                 "agm_2tanshe", "agm_4tanshe", "agmmissile_4");
         registerVariants(result, WeaponType.LASER_GUIDED,
-                "missiletanshe");
+                "missiletanshe", "laserguidedmissiletanshe");
         registerVariants(result, WeaponType.OPTICAL_GUIDED,
                 "opticalguidedmissiletanshe");
         registerVariants(result, WeaponType.MICA_EM,
@@ -180,9 +180,9 @@ public final class MianbaoAircraftCompat {
         return type == WeaponType.OPTICAL_GUIDED;
     }
     public static @Nullable WeaponType typeOf(Entity entity) {
-        ResourceLocation current = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType());
-        return MISSILES.get(current);
+        return weaponForEntityId(BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()));
     }
+    static @Nullable WeaponType weaponForEntityId(ResourceLocation id) { return MISSILES.get(id); }
     public static int lifetimeTicks(WeaponType type) {
         return switch (type) {
             case FAR -> 120 * 20;
@@ -277,7 +277,7 @@ public final class MianbaoAircraftCompat {
         if (be == null || be.getLevel() == null) return false;
         Optional<Method> method = FIRE_METHODS.computeIfAbsent(expected, MianbaoAircraftCompat::findFireMethod);
         if (method.isEmpty()) return false;
-        try (FireControlMissileCommandGuard.Scope ignored = FireControlMissileCommandGuard.enter()) {
+        try (FireControlMissileCommandGuard.Scope ignored = FireControlMissileCommandGuard.enter(ref)) {
             method.get().invoke(null, be.getLevel(), (double) ref.pos().getX(),
                     (double) ref.pos().getY(), (double) ref.pos().getZ());
             return weaponAt(level, ref) == null;

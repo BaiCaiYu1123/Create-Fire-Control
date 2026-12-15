@@ -166,7 +166,7 @@ public final class SableMissileFuze {
         return hit == null ? null : hit.getLocation();
     }
 
-    private static double distanceToSegmentSqr(Vec3 point, Vec3 from, Vec3 to) {
+    static double distanceToSegmentSqr(Vec3 point, Vec3 from, Vec3 to) {
         Vec3 segment = to.subtract(from);
         double lengthSqr = segment.lengthSqr();
         if (lengthSqr < 1.0e-12) return point.distanceToSqr(from);

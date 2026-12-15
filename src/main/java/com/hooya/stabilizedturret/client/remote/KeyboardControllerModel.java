@@ -5,6 +5,8 @@ import com.hooya.stabilizedturret.StabilizedTurret;
 import com.hooya.stabilizedturret.content.remote.ControllerSettings;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.math.Axis;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import org.joml.Vector3f;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.*;
 import net.minecraft.client.resources.model.ModelResourceLocation;
@@ -21,26 +23,25 @@ import java.util.*;
 /** Original Blockbench group hierarchy, with a separate baked part for every keycap. */
 public final class KeyboardControllerModel {
     private static final ResourceLocation DATA = id("keyboard/controller.json");
-    private static volatile Variant active, folded;
+    private static volatile Layout active;
 
     record Part(ModelResourceLocation model, String input, double depth, boolean glow) {}
-    record Frame(double time, double[] value, String interpolation, double[] leftTime,
-                 double[] leftValue, double[] rightTime, double[] rightValue) {}
-    record Node(double[] pivot, double[] rotation, List<Part> parts, List<Node> children,
-                Map<String, List<Frame>> tracks) {}
-    record Variant(List<Node> nodes, double length) {}
+    record Node(double[] pivot, double[] rotation, List<Part> parts, List<Node> children) {}
+    // A resource reload publishes a fresh layout, so no baked atlas UVs survive a reload.
+    private record Layout(List<Node> nodes, Map<String, List<Piece>> palettes) {}
+    private record Piece(Part part, Vector3f pressOffset, Vertex[] vertices) {}
+    private record Vertex(float x, float y, float z, float u, float v, int color, int light,
+                          float nx, float ny, float nz) {}
 
     public static void register(ModelEvent.RegisterAdditional event) {
         // ModelBakery may run against a new manager while Minecraft still exposes
         // the old one (e.g. Lightspeed). Register the bundled catalog without
         // consulting Minecraft's current resource manager at this event boundary.
         JsonObject root = bundled();
-        for (String name : List.of("active", "folded")) {
-            for (var model : root.getAsJsonObject(name).getAsJsonArray("models"))
-                for (String color : ControllerSettings.COLORS)
-                    event.register(colored(ModelResourceLocation.standalone(id(model.getAsString())),color));
-        }
-        if (active == null || folded == null) load(root);
+        for (var model : root.getAsJsonObject("active").getAsJsonArray("models"))
+            for (String color : ControllerSettings.COLORS)
+                event.register(colored(ModelResourceLocation.standalone(id(model.getAsString())), color));
+        if (active == null) load(root);
     }
 
     public static void reloadListener(RegisterClientReloadListenersEvent event) {
@@ -62,13 +63,10 @@ public final class KeyboardControllerModel {
         } catch (IOException error) { throw new IllegalStateException("Missing bundled keyboard model",error); }
     }
     private static void load(JsonObject root) {
-        Variant nextActive = variant(root.getAsJsonObject("active"));
-        Variant nextFolded = variant(root.getAsJsonObject("folded"));
-        active = nextActive; folded = nextFolded;
+        active = new Layout(nodes(root.getAsJsonObject("active").getAsJsonArray("nodes")), new HashMap<>());
     }
-    private static Variant variant(JsonObject json) {
-        return new Variant(nodes(json.getAsJsonArray("nodes")), json.get("length").getAsDouble());
-    }
+
+    static List<Node> activeNodes() { return active.nodes(); }
 
     private static List<Node> nodes(JsonArray json) {
         List<Node> result = new ArrayList<>();
@@ -80,19 +78,8 @@ public final class KeyboardControllerModel {
                 parts.add(new Part(ModelResourceLocation.standalone(id(part.get("model").getAsString())),
                         part.get("input").getAsString(), part.get("depth").getAsDouble(), part.get("glow").getAsBoolean()));
             }
-            Map<String, List<Frame>> tracks = new HashMap<>();
-            for (var entry : node.getAsJsonObject("tracks").entrySet()) {
-                List<Frame> frames = new ArrayList<>();
-                for (var f : entry.getValue().getAsJsonArray()) {
-                    var frame = f.getAsJsonObject();
-                    frames.add(new Frame(frame.get("time").getAsDouble(), vector(frame, "value"),
-                            frame.get("interpolation").getAsString(), vector(frame, "left_time"),
-                            vector(frame, "left_value"), vector(frame, "right_time"), vector(frame, "right_value")));
-                }
-                tracks.put(entry.getKey(), List.copyOf(frames));
-            }
             result.add(new Node(vector(node, "pivot"), vector(node, "rotation"), List.copyOf(parts),
-                    nodes(node.getAsJsonArray("children")), Map.copyOf(tracks)));
+                    nodes(node.getAsJsonArray("children"))));
         }
         return List.copyOf(result);
     }
@@ -102,91 +89,93 @@ public final class KeyboardControllerModel {
         return new double[]{values.get(0).getAsDouble(), values.get(1).getAsDouble(), values.get(2).getAsDouble()};
     }
 
-    public static double animationLength() { return folded == null ? 1.5 : folded.length(); }
-
     public static void render(PoseStack pose, MultiBufferSource buffer, int light, int overlay,
-                              boolean enabled, double elapsed, Set<String> pressed) {
-        if (active == null || folded == null) return;
-        boolean split = enabled && elapsed >= folded.length();
-        double time = enabled ? Math.max(0, folded.length() - elapsed) : folded.length();
-        renderAt(pose,buffer,light,overlay,time,split,pressed);
-    }
-    public static void renderAt(PoseStack pose, MultiBufferSource buffer, int light, int overlay,
-                                double time, boolean split, Set<String> pressed) {
-        renderAt(pose,buffer,light,overlay,time,split,pressed,"default");
-    }
-    public static void renderAt(PoseStack pose, MultiBufferSource buffer, int light, int overlay,
-                                double time, boolean split, Set<String> pressed, String color) {
-        if (active == null || folded == null) return;
-        Variant model = split ? active : folded;
-        pose.pushPose();
-        // ItemRenderer centers a full block. This shallow keyboard sits on its base.
-        pose.translate(0, 0.5, 0);
-        for (Node node : model.nodes()) renderNode(node, pose, buffer, light, overlay, time,
-                split ? pressed : Set.of(),color);
-        pose.popPose();
-    }
-
-    private static void renderNode(Node node, PoseStack pose, MultiBufferSource buffer,
-                                   int light, int overlay, double time, Set<String> pressed, String color) {
-        pose.pushPose();
-        double[] position = sample(node.tracks().get("position"), time, 0);
-        double[] rotation = sample(node.tracks().get("rotation"), time, 0);
-        double[] scale = sample(node.tracks().get("scale"), time, 1);
-        pose.translate(position[0] / 16, position[1] / 16, position[2] / 16);
-        double[] pivot = node.pivot();
-        pose.translate(pivot[0] / 16, pivot[1] / 16, pivot[2] / 16);
-        pose.mulPose(Axis.ZP.rotationDegrees((float)(node.rotation()[2] + rotation[2])));
-        pose.mulPose(Axis.YP.rotationDegrees((float)(node.rotation()[1] + rotation[1])));
-        pose.mulPose(Axis.XP.rotationDegrees((float)(node.rotation()[0] + rotation[0])));
-        pose.scale((float)scale[0], (float)scale[1], (float)scale[2]);
-        pose.translate(-pivot[0] / 16, -pivot[1] / 16, -pivot[2] / 16);
-        Minecraft mc = Minecraft.getInstance();
-        for (Part part : node.parts()) {
-            pose.pushPose();
-            if (pressed.contains(part.input())) pose.translate(0, -part.depth() / 16, 0);
-            var baked = mc.getModelManager().getModel(colored(part.model(),color));
-            mc.getBlockRenderer().getModelRenderer().renderModel(pose.last(), buffer.getBuffer(RenderType.cutout()),
-                    null, baked, 1, 1, 1, part.glow() ? LightTexture.FULL_BRIGHT : light, overlay);
-            pose.popPose();
+                              Set<String> pressed, String color, boolean gui) {
+        Layout layout = active;
+        if (layout == null) return;
+        var pieces = layout.palettes.get(color);
+        if (pieces == null) {
+            pieces = new ArrayList<>();
+            PoseStack local = new PoseStack();
+            local.translate(0, .5, 0);
+            bake(layout.nodes, local, color, pieces);
+            layout.palettes.put(color, pieces);
         }
-        for (Node child : node.children()) renderNode(child, pose, buffer, light, overlay, time, pressed,color);
-        pose.popPose();
-    }
 
-    /** Bezier interpolation in time/value space, including the original per-axis handles. */
-    static double[] sample(List<Frame> frames, double time, double fallback) {
-        if (frames == null || frames.isEmpty()) return new double[]{fallback, fallback, fallback};
-        Frame first = frames.getFirst(), last = frames.getLast();
-        if (time <= first.time()) return first.value().clone();
-        if (time >= last.time()) return last.value().clone();
-        Frame a = first, b = last;
-        for (int i = 1; i < frames.size(); i++) if (time < frames.get(i).time()) {
-            a = frames.get(i - 1); b = frames.get(i); break;
-        }
-        double[] result = new double[3];
-        for (int axis = 0; axis < 3; axis++) {
-            if (a.interpolation().equals("step")) { result[axis] = a.value()[axis]; continue; }
-            if (!a.interpolation().equals("bezier") && !b.interpolation().equals("bezier")) {
-                double t = (time - a.time()) / (b.time() - a.time());
-                result[axis] = a.value()[axis] + t * (b.value()[axis] - a.value()[axis]); continue;
+        var sink = buffer.getBuffer(RenderType.cutout());
+        var transform = pose.last();
+        Vector3f position = new Vector3f(), normal = new Vector3f();
+        for (Piece piece : pieces) {
+            boolean down = !pressed.isEmpty() && pressed.contains(piece.part.input);
+            float dx = down ? piece.pressOffset.x : 0;
+            float dy = down ? piece.pressOffset.y : 0;
+            float dz = down ? piece.pressOffset.z : 0;
+            int brightness = piece.part.glow ? LightTexture.FULL_BRIGHT : light;
+            Vertex[] vertices = piece.vertices;
+            for (int i = 0; i < vertices.length; i += 4) {
+                var first = vertices[i];
+                transform.transformNormal(first.nx, first.ny, first.nz, normal);
+                // The GUI is orthographic. Reject back faces before submitting their vertices.
+                if (gui && normal.z < 0) continue;
+                for (int j = i; j < i + 4; j++) {
+                    var v = vertices[j];
+                    transform.pose().transformPosition(v.x + dx, v.y + dy, v.z + dz, position);
+                    if (j > i && (v.nx != vertices[j-1].nx || v.ny != vertices[j-1].ny || v.nz != vertices[j-1].nz))
+                        transform.transformNormal(v.nx, v.ny, v.nz, normal);
+                    int packed = v.light == 0 ? brightness : Math.max(v.light & 65535, brightness & 65535)
+                            | Math.max(v.light & 0xffff0000, brightness & 0xffff0000);
+                    sink.addVertex(position.x, position.y, position.z, v.color, v.u, v.v, overlay, packed,
+                            normal.x, normal.y, normal.z);
+                }
             }
-            double x1 = Math.min(b.time(), a.time() + a.rightTime()[axis]);
-            double x2 = Math.max(a.time(), b.time() + b.leftTime()[axis]);
-            double lo = 0, hi = 1;
-            for (int iteration = 0; iteration < 24; iteration++) {
-                double t = (lo + hi) / 2;
-                if (bezier(a.time(), x1, x2, b.time(), t) < time) lo = t; else hi = t;
-            }
-            result[axis] = bezier(a.value()[axis], a.value()[axis] + a.rightValue()[axis],
-                    b.value()[axis] + b.leftValue()[axis], b.value()[axis], (lo + hi) / 2);
         }
-        return result;
     }
 
-    private static double bezier(double a, double b, double c, double d, double t) {
-        double s = 1 - t;
-        return s*s*s*a + 3*s*s*t*b + 3*s*t*t*c + t*t*t*d;
+    // Use the game's quad decoder once per palette. Keep key travel in the local frame
+    // of each group so resource-pack pivot/rotation overrides still work.
+    private static void bake(List<Node> nodes, PoseStack local, String color, List<Piece> pieces) {
+        var mc = Minecraft.getInstance();
+        for (Node node : nodes) {
+            local.pushPose();
+            double[] p = node.pivot;
+            local.translate(p[0] / 16, p[1] / 16, p[2] / 16);
+            local.mulPose(Axis.ZP.rotationDegrees((float)node.rotation[2]));
+            local.mulPose(Axis.YP.rotationDegrees((float)node.rotation[1]));
+            local.mulPose(Axis.XP.rotationDegrees((float)node.rotation[0]));
+            local.translate(-p[0] / 16, -p[1] / 16, -p[2] / 16);
+            for (Part part : node.parts) {
+                var model = mc.getModelManager().getModel(colored(part.model, color));
+                var capture = new Capture();
+                mc.getBlockRenderer().getModelRenderer().renderModel(local.last(), capture,
+                        null, model, 1, 1, 1, 0, 0);
+                var offset = local.last().pose().transformDirection(0, (float)(-part.depth / 16), 0, new Vector3f());
+                pieces.add(new Piece(part, offset, capture.vertices.toArray(Vertex[]::new)));
+            }
+            bake(node.children, local, color, pieces);
+            local.popPose();
+        }
+    }
+
+    private static final class Capture implements VertexConsumer {
+        final List<Vertex> vertices = new ArrayList<>();
+        private float x, y, z, u, v;
+        private int color, light;
+
+        @Override public VertexConsumer addVertex(float x, float y, float z) {
+            this.x = x; this.y = y; this.z = z;
+            return this;
+        }
+        @Override public VertexConsumer setColor(int r, int g, int b, int a) {
+            color = net.minecraft.util.FastColor.ARGB32.color(a, r, g, b);
+            return this;
+        }
+        @Override public VertexConsumer setUv(float u, float v) { this.u = u; this.v = v; return this; }
+        @Override public VertexConsumer setUv1(int u, int v) { return this; }
+        @Override public VertexConsumer setUv2(int u, int v) { light = u | (v << 16); return this; }
+        @Override public VertexConsumer setNormal(float nx, float ny, float nz) {
+            vertices.add(new Vertex(x, y, z, u, v, color, light, nx, ny, nz));
+            return this;
+        }
     }
 
     private static ResourceLocation id(String path) { return ResourceLocation.fromNamespaceAndPath(StabilizedTurret.MOD_ID, path); }

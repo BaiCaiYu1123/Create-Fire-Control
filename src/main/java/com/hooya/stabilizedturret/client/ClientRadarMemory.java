@@ -35,7 +35,12 @@ public final class ClientRadarMemory {
                     return new ClientRadarState.Contact(old.id(), center, old.velocity(), old.bounds().move(offset), old.missile(), telemetry);
                 });
     }
-    public static boolean remembered(UUID id) { return CONTROLLER.isRemembered(id); }
+    static void forgetController(Set<UUID> ids) { CONTROLLER.forget(ids); }
+    public static void applyDisplayFilters(ConnectedDisplayBlockEntity owner) {
+        var memory = DISPLAYS.get(owner);
+        if (memory != null) memory.forgetMatching(contact -> !owner.isContactTypeEnabled(contact));
+    }
+    public static boolean remembered(UUID id) { return ClientRadarState.isInterfered(id) || CONTROLLER.isRemembered(id); }
     public static List<ConnectedDisplayBlockEntity.Contact> display(ConnectedDisplayBlockEntity owner, List<ConnectedDisplayBlockEntity.Contact> confirmed) {
         var level = level();
         if (level == null || owner.isRemoved() || !owner.isRadarMemoryActive()) { DISPLAYS.remove(owner); return List.of(); }
@@ -44,7 +49,7 @@ public final class ClientRadarMemory {
         return memory.update(level.getGameTime(), 40, confirmed, ConnectedDisplayBlockEntity.Contact::key,
                 (old, ticks) -> {
                     Vec3 offset = old.velocity().scale(ticks), center = old.center().add(offset);
-                    return new ConnectedDisplayBlockEntity.Contact(old.key(), old.members(), center, old.velocity(), old.bounds().move(offset), origin.distanceTo(center), old.closingRate(), old.missile());
+                    return new ConnectedDisplayBlockEntity.Contact(old.key(), old.members(), center, old.velocity(), old.bounds().move(offset), origin.distanceTo(center), old.closingRate(), old.category());
                 });
     }
     public static int controllerColor(UUID id, int color) { return remembered(id) ? blink(color) : color; }

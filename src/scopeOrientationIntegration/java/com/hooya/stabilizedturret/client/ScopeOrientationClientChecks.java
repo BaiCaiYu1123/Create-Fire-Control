@@ -6,6 +6,9 @@ import com.hooya.stabilizedturret.content.controller.BindingRef;
 import com.hooya.stabilizedturret.content.controller.ScopeOrientationMath;
 import com.hooya.stabilizedturret.content.controller.ScopeOrientationResolver;
 import com.hooya.stabilizedturret.content.controller.ScopePreset;
+import com.hooya.stabilizedturret.content.loader.MzAmmo;
+import com.hooya.stabilizedturret.content.loader.MzLoaderAutomation.ScopeAmmo;
+import com.hooya.stabilizedturret.network.AmmoSelectionPayload;
 import com.hooya.stabilizedturret.network.ScopeOrientationPayload;
 import com.hooya.stabilizedturret.network.ScopeAmmoPayload;
 import com.hooya.stabilizedturret.content.loader.ScopeAmmoIntegration;
@@ -32,6 +35,7 @@ import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
+import net.neoforged.neoforge.network.PacketDistributor;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -81,6 +85,8 @@ public final class ScopeOrientationClientChecks {
                 if (Boolean.getBoolean("create_fire_control.scopeAmmoChecks")) {
                     ScopeAmmoHud.accept(new ScopeAmmoPayload(22));
                     require(ScopeAmmoHud.visible(), "APFSDS scope badge missing");
+                    set("scoped", false);
+                    sendAmmoSample(mc, null);
                 }
             } else if (stage <= 4) {
                 double[][] cases = {{0, 0}, {0, 60}, {45, 0}, {0, 180}};
@@ -91,8 +97,10 @@ public final class ScopeOrientationClientChecks {
                 close(0, ScopeOrientationMath.wrap(angles.hull() - pose[0]), "hull angle");
                 close(0, ScopeOrientationMath.wrap(angles.turret() - pose[1]), "turret angle");
                 if (stage == 4) set("thermal", true);
-                if (Boolean.getBoolean("create_fire_control.scopeAmmoChecks"))
-                    ScopeAmmoHud.accept(new ScopeAmmoPayload(new int[]{17, 0, -1, 9}[stage - 1]));
+                if (Boolean.getBoolean("create_fire_control.scopeAmmoChecks")) {
+                    if (stage == 1) sendAmmoSample(mc, new ScopeAmmo(MzAmmo.HE, 17));
+                    else ScopeAmmoHud.accept(new ScopeAmmo(MzAmmo.SMOKE, 0));
+                }
             } else if (stage == 5) {
                 mc.options.guiScale().set(3); mc.resizeDisplay();
                 set("scopePreset", ScopePreset.CHINESE);
@@ -110,6 +118,16 @@ public final class ScopeOrientationClientChecks {
             }
             stage++;
         } catch (Throwable error) { finish(mc, error); }
+    }
+
+    private static void sendAmmoSample(Minecraft mc, ScopeAmmo count) {
+        var server = mc.getSingleplayerServer();
+        var playerId = mc.player.getUUID();
+        server.execute(() -> {
+            var player = server.getPlayerList().getPlayer(playerId);
+            AmmoSelectionPayload.send(player, MzAmmo.HE);
+            if (count != null) PacketDistributor.sendToPlayer(player, new ScopeAmmoPayload.Selected(count));
+        });
     }
 
     private static ScopeOrientationPayload physicalFixture(ServerLevel level) {

@@ -1,12 +1,11 @@
 package com.hooya.stabilizedturret.content.magazine;
 
-import com.hooya.stabilizedturret.StabilizedTurret;
 import com.hooya.stabilizedturret.content.magazine.FoldingMagazineGeometry.Dimensions;
 import com.hooya.stabilizedturret.content.magazine.FoldingMagazineGeometry.Part;
+import com.hooya.stabilizedturret.content.magazine.FoldingMagazineGeometry.Placement;
 import com.hooya.stabilizedturret.content.magazine.FoldingMagazineGeometry.Target;
 import com.hooya.stabilizedturret.registry.ModBlockEntities;
 import com.hooya.stabilizedturret.registry.ModBlocks;
-import com.simibubi.create.AllItems;
 import com.simibubi.create.content.decoration.copycat.CopycatBlock;
 import com.simibubi.create.content.decoration.copycat.CopycatBlockEntity;
 import net.minecraft.core.BlockPos;
@@ -36,36 +35,34 @@ import net.minecraft.world.level.block.state.properties.BooleanProperty;
 import net.minecraft.world.level.block.state.properties.DirectionProperty;
 import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.phys.BlockHitResult;
-import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
-import net.neoforged.bus.api.SubscribeEvent;
-import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.common.CommonHooks;
-import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
-import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 
-@EventBusSubscriber(modid = StabilizedTurret.MOD_ID)
 public final class FoldingMagazineBlock extends CopycatBlock {
     public static final DirectionProperty FACING = BlockStateProperties.HORIZONTAL_FACING;
     public static final DirectionProperty MOUNT = DirectionProperty.create("mount");
     public static final BooleanProperty OPEN = BlockStateProperties.OPEN;
     private static final BooleanProperty POWERED = BlockStateProperties.POWERED;
+    static final BooleanProperty OVERLAPPED = BooleanProperty.create("overlapped");
 
     public FoldingMagazineBlock(Properties properties) {
         super(properties);
         registerDefaultState(defaultBlockState().setValue(FACING, Direction.NORTH).setValue(MOUNT, Direction.UP)
-                .setValue(OPEN, false).setValue(POWERED, false));
+                .setValue(OPEN, false).setValue(POWERED, false).setValue(OVERLAPPED, false));
     }
 
     @Override
     protected void createBlockStateDefinition(StateDefinition.Builder<Block, BlockState> builder) {
-        builder.add(FACING, MOUNT, OPEN, POWERED);
+        builder.add(FACING, MOUNT, OPEN, POWERED, OVERLAPPED);
     }
 
     @Override
@@ -109,6 +106,7 @@ public final class FoldingMagazineBlock extends CopycatBlock {
         var orientation = FoldingMagazineOrientation.of(state);
         if (!level.isClientSide && !connects(previous, orientation)) {
             FoldingMagazineSpaceBlock.refresh(level, pos, orientation);
+            if (previous.getBlock() instanceof FoldingMagazineSpaceBlock) FoldingMagazineSpaceBlock.scheduleOverlappingOwners(level, pos);
             level.scheduleTick(pos, this, 1);
         }
     }
@@ -122,27 +120,36 @@ public final class FoldingMagazineBlock extends CopycatBlock {
         if (sourcePos != null && level.getBlockEntity(sourcePos) instanceof FoldingMagazineBlockEntity source) {
             boolean open = source.getBlockState().getValue(OPEN);
             List<BlockPos> joined = row(level, pos, orientation);
-            for (BlockPos member : joined) {
-                if (member.equals(sourcePos)) continue;
+            var previous = rowFootprints(level, joined);
+            for (int i = 0; i < joined.size(); i++) {
+                BlockPos member = joined.get(i);
+                int halfSteps = 2 * i + 1 - joined.size();
+                if (member.equals(sourcePos)) {
+                    source.setLayout(source.dimensions(), source.adjustment(), halfSteps);
+                    continue;
+                }
                 BlockState current = level.getBlockState(member);
                 level.setBlock(member, current.setValue(OPEN, open), UPDATE_CLIENTS);
                 if (level.getBlockEntity(member) instanceof FoldingMagazineBlockEntity entity) {
-                    entity.copyMotion(source);
+                    entity.copyMotion(source, halfSteps);
                     if (source.launchHeld() && level instanceof ServerLevel server) {
                         FoldingMagazineLaunches.joinRow(server, source, entity);
                     }
                 }
             }
-            for (BlockPos member : joined) FoldingMagazineSpaceBlock.refresh(level, member, orientation);
+            previous.forEach((member, cells) -> FoldingMagazineSpaceBlock.refresh(level, member, orientation, cells));
         }
     }
 
     @Override
     public void onRemove(BlockState state, Level level, BlockPos pos, BlockState next, boolean moved) {
-        super.onRemove(state, level, pos, next, moved);
         var orientation = FoldingMagazineOrientation.of(state);
-        if (!level.isClientSide && !connects(next, orientation)) {
-            FoldingMagazineSpaceBlock.refresh(level, pos, orientation);
+        boolean changed = !level.isClientSide && !connects(next, orientation);
+        var previous = changed ? FoldingMagazineSpaceBlock.footprint(dimensions(level, pos), placement(level, pos))
+                : Set.<BlockPos>of();
+        super.onRemove(state, level, pos, next, moved);
+        if (changed) {
+            FoldingMagazineSpaceBlock.refresh(level, pos, orientation, previous);
             if (!next.is(this)) {
                 if (!moved && level instanceof ServerLevel server) FoldingMagazineLaunches.removeDoor(server, pos);
                 FoldingMagazineSpaceBlock.scheduleOverlappingOwners(level, pos);
@@ -199,8 +206,23 @@ public final class FoldingMagazineBlock extends CopycatBlock {
     @Override
     protected void tick(BlockState state, ServerLevel level, BlockPos pos, RandomSource random) {
         var orientation = FoldingMagazineOrientation.of(state);
-        FoldingMagazineSpaceBlock.refresh(level, pos, orientation);
         List<BlockPos> row = row(level, pos, orientation);
+        // Recenter after a split or a schematic paste. Do not recenter a partially loaded row.
+        Direction forward = orientation.forward();
+        if (!row.isEmpty() && level.hasChunkAt(row.getFirst().relative(forward))
+                && level.hasChunkAt(row.getLast().relative(forward.getOpposite()))) {
+            Map<BlockPos, Set<BlockPos>> changed = new LinkedHashMap<>();
+            for (int i = 0; i < row.size(); i++) {
+                BlockPos cell = row.get(i);
+                int halfSteps = 2 * i + 1 - row.size();
+                if (level.getBlockEntity(cell) instanceof FoldingMagazineBlockEntity entity && entity.rowHalfSteps() != halfSteps) {
+                    changed.put(cell, FoldingMagazineSpaceBlock.footprint(entity.dimensions(), entity.placement()));
+                    entity.setLayout(entity.dimensions(), entity.adjustment(), halfSteps);
+                }
+            }
+            changed.forEach((member, cells) -> FoldingMagazineSpaceBlock.refresh(level, member, orientation, cells));
+        }
+        FoldingMagazineSpaceBlock.refresh(level, pos, orientation);
         boolean rising = false;
         for (BlockPos member : row) {
             BlockState current = level.getBlockState(member);
@@ -232,7 +254,7 @@ public final class FoldingMagazineBlock extends CopycatBlock {
         }
     }
 
-    static List<BlockPos> row(Level level, BlockPos start, FoldingMagazineOrientation orientation) {
+    public static List<BlockPos> row(Level level, BlockPos start, FoldingMagazineOrientation orientation) {
         return row(start, orientation, pos -> shapeState(level, pos));
     }
 
@@ -275,25 +297,38 @@ public final class FoldingMagazineBlock extends CopycatBlock {
                 ? entity.dimensions() : FoldingMagazineGeometry.DEFAULT_DIMENSIONS;
     }
 
+    static Placement placement(BlockGetter level, BlockPos pos) {
+        return level.getBlockEntity(pos) instanceof FoldingMagazineBlockEntity entity
+                ? entity.placement() : Placement.of(FoldingMagazineAdjustment.DEFAULT, 0);
+    }
+
     static Target target(BlockGetter level, BlockPos pos, BlockState state) {
         var orientation = FoldingMagazineOrientation.of(state);
         boolean open = state.getValue(OPEN);
         Dimensions dimensions = FoldingMagazineGeometry.DEFAULT_DIMENSIONS;
+        Placement placement = Placement.of(FoldingMagazineAdjustment.DEFAULT, 0);
         int frame = open ? FoldingMagazineGeometry.DURATION : 0;
         if (level.getBlockEntity(pos) instanceof FoldingMagazineBlockEntity entity) {
             dimensions = entity.dimensions();
+            placement = entity.placement();
             if (entity.getLevel() != null) frame = (int) entity.frame(entity.getLevel().getGameTime(), 0, open);
         }
-        return new Target(pos.immutable(), orientation, FoldingMagazineGeometry.pose(part(level, pos, orientation), dimensions, frame));
+        return new Target(pos.immutable(), orientation,
+                FoldingMagazineGeometry.pose(part(level, pos, orientation), dimensions, placement, frame));
     }
 
     @Override
     protected VoxelShape getShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext context) {
+        if (state.getValue(OVERLAPPED) && shapeState(level, pos).is(this)) return FoldingMagazineSpaceBlock.selection(level, pos,
+                FoldingMagazineSpaceBlock.owners(level, pos, state));
         return new FoldingMagazineGeometry.Selection(pos, List.of(target(level, pos, state)));
     }
 
     @Override
     protected VoxelShape getCollisionShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext context) {
+        // Sable also queries a block state against an empty getter while updating a plot.
+        if (state.getValue(OVERLAPPED) && shapeState(level, pos).is(this)) return FoldingMagazineSpaceBlock.collision(level, pos,
+                FoldingMagazineSpaceBlock.owners(level, pos, state));
         Target target = target(level, pos, state);
         return target.pose().collision(BlockPos.ZERO, target.orientation());
     }
@@ -317,6 +352,21 @@ public final class FoldingMagazineBlock extends CopycatBlock {
         return connects(level.getBlockState(to), FoldingMagazineOrientation.of(state));
     }
 
+    static void removeCamouflage(ServerPlayer player, InteractionHand hand, BlockHitResult hit) {
+        var level = player.serverLevel();
+        var pos = FoldingMagazineSpaceBlock.anchor(level, hit.getBlockPos(), player, hit.getLocation());
+        if (pos == null || !level.mayInteract(player, pos)
+                || !(level.getBlockEntity(pos) instanceof FoldingMagazineBlockEntity entity)
+                || !entity.hasCustomMaterial()) return;
+        // Use Create's refund path on the actual anchor, even for a click on an extended cell.
+        var block = (FoldingMagazineBlock) entity.getBlockState().getBlock();
+        block.refundMaterial(entity.getBlockState(), new UseOnContext(player, hand, hit.withPosition(pos)));
+    }
+
+    private void refundMaterial(BlockState state, UseOnContext context) {
+        super.onWrenched(state, context);
+    }
+
     @Override
     protected ItemInteractionResult useItemOn(ItemStack stack, BlockState state, Level level, BlockPos pos, Player player,
                                              InteractionHand hand, BlockHitResult hit) {
@@ -325,17 +375,10 @@ public final class FoldingMagazineBlock extends CopycatBlock {
     }
 
     @Override
-    public InteractionResult onWrenched(BlockState state, UseOnContext context) { return wrenchFixedSide(context, -1); }
+    public InteractionResult onWrenched(BlockState state, UseOnContext context) { return InteractionResult.PASS; }
 
     @Override
-    public InteractionResult onSneakWrenched(BlockState state, UseOnContext context) { return wrenchFixedSide(context, 1); }
-
-    static InteractionResult wrenchFixedSide(UseOnContext context, int step) {
-        if (context.getLevel() instanceof ServerLevel level && context.getPlayer() != null) {
-            resizeRow(level, context.getClickedPos(), context.getPlayer(), context.getClickLocation(), step, true);
-        }
-        return InteractionResult.sidedSuccess(context.getLevel().isClientSide);
-    }
+    public InteractionResult onSneakWrenched(BlockState state, UseOnContext context) { return InteractionResult.PASS; }
 
     @Override
     protected BlockState rotate(BlockState state, net.minecraft.world.level.block.Rotation rotation) {
@@ -343,36 +386,35 @@ public final class FoldingMagazineBlock extends CopycatBlock {
                 .setValue(MOUNT, rotation.rotate(state.getValue(MOUNT)));
     }
 
-    @SubscribeEvent
-    public static void wrenchLeftClick(PlayerInteractEvent.LeftClickBlock event) {
-        if (!AllItems.WRENCH.isIn(event.getItemStack()) || !event.getLevel().hasChunkAt(event.getPos())
-                || !isMagazine(event.getLevel().getBlockState(event.getPos()))) return;
-        event.setCanceled(true);
-        if (event.getAction() != PlayerInteractEvent.LeftClickBlock.Action.START || !(event.getLevel() instanceof ServerLevel level)) return;
-        var player = event.getEntity();
-        resizeRow(level, event.getPos(), player, null, player.isShiftKeyDown() ? 1 : -1, false);
+    static boolean adjustRow(ServerLevel level, FoldingMagazineBlockEntity clicked, Player player,
+                             FoldingMagazineAdjustment adjustment) {
+        var orientation = FoldingMagazineOrientation.of(clicked.getBlockState());
+        List<BlockPos> row = row(level, clicked.getBlockPos(), orientation);
+        if (row.isEmpty() || row.stream().anyMatch(member -> !level.mayInteract(player, member))) return false;
+        if (adjustment.equals(clicked.adjustment())) return true;
+        updateRow(level, row, orientation, clicked.dimensions(), adjustment);
+        return true;
     }
 
-    private static void resizeRow(ServerLevel level, BlockPos clickedPos, Player player, @Nullable Vec3 hit, int step, boolean fixedSide) {
-        if (!player.mayBuild() || !player.canInteractWithBlock(clickedPos, 1)) return;
-        BlockPos pos = FoldingMagazineSpaceBlock.anchor(level, clickedPos, player, hit);
-        if (pos == null || !level.mayInteract(player, pos)
-                || !(level.getBlockEntity(pos) instanceof FoldingMagazineBlockEntity clicked)) return;
-        var current = clicked.dimensions();
-        var resized = fixedSide ? current.resizeFixed(step) : current.resizeTotal(step);
-        if (resized.equals(current)) return;
-        var orientation = FoldingMagazineOrientation.of(clicked.getBlockState());
-        List<BlockPos> row = row(level, pos, orientation);
-        for (BlockPos member : row) {
-            if (!level.mayInteract(player, member)) return;
+    static void updateRow(ServerLevel level, List<BlockPos> row, FoldingMagazineOrientation orientation,
+                          FoldingMagazineGeometry.Dimensions dimensions, FoldingMagazineAdjustment adjustment) {
+        var previous = rowFootprints(level, row);
+        for (int i = 0; i < row.size(); i++) {
+            if (level.getBlockEntity(row.get(i)) instanceof FoldingMagazineBlockEntity entity)
+                entity.setLayout(dimensions, adjustment, 2 * i + 1 - row.size());
         }
+        previous.forEach((member, cells) -> FoldingMagazineSpaceBlock.refresh(level, member, orientation, cells));
+    }
+
+    private static Map<BlockPos, Set<BlockPos>> rowFootprints(Level level, List<BlockPos> row) {
+        var footprints = new LinkedHashMap<BlockPos, Set<BlockPos>>();
         for (BlockPos member : row) {
-            if (level.getBlockEntity(member) instanceof FoldingMagazineBlockEntity entity) entity.setDimensions(resized);
+            footprints.put(member, FoldingMagazineSpaceBlock.footprint(dimensions(level, member), placement(level, member)));
         }
-        for (BlockPos member : row) FoldingMagazineSpaceBlock.refresh(level, member, orientation);
+        return footprints;
     }
 
     public static boolean isMagazine(BlockState state) {
-        return state.is(ModBlocks.FOLDING_MAGAZINE.get()) || state.is(ModBlocks.FOLDING_MAGAZINE_SPACE.get());
+        return state.is(ModBlocks.FOLDING_MAGAZINE.get()) || state.getBlock() instanceof FoldingMagazineSpaceBlock;
     }
 }

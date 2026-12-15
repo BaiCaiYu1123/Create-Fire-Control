@@ -6,8 +6,11 @@ import com.hooya.stabilizedturret.StabilizedTurret;
 import com.hooya.stabilizedturret.network.MathematicalMissilePayload;
 import com.hooya.stabilizedturret.mixin.MathematicalMissileEntityAccess;
 import com.hooya.stabilizedturret.mixin.MathematicalMissileImpactAccess;
+import dev.ryanhcode.sable.api.sublevel.SubLevelContainer;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.projectile.ProjectileUtil;
@@ -23,12 +26,16 @@ import net.neoforged.neoforge.network.PacketDistributor;
 
 import java.util.*;
 
-/** No registered/ticking missile entities. Entity objects are adapters for the existing device APIs. */
+/** Runs mathematical flight and publishes the launch visuals that lead into it. */
 @EventBusSubscriber(modid = StabilizedTurret.MOD_ID)
 public final class MathematicalMissileManager {
     private static final Map<UUID, Shot> ACTIVE = new LinkedHashMap<>();
+    private static final Map<UUID, Shot> NATIVE_RELEASES = new LinkedHashMap<>();
     private static final Map<ServerLevel, RocketTerrainCache> TERRAIN = new IdentityHashMap<>();
     private static final Map<ServerLevel, List<UUID>> REMOVED = new IdentityHashMap<>();
+    public static final int CARRIER_RENDER_TICKS = 20;
+
+    private record Mount(UUID body, Vec3 localOrigin) {}
 
     private static final class Shot {
         final Entity adapter;
@@ -37,6 +44,8 @@ public final class MathematicalMissileManager {
         final ArrayDeque<GuidedMissileFlight.Step> pending = new ArrayDeque<>();
         Vec3 previous;
         long advanced = Long.MIN_VALUE;
+        long releaseTick = Long.MIN_VALUE;
+        Mount mount;
         Shot(Entity adapter, ServerLevel root, Vec3 position) {
             this.adapter = adapter;
             this.root = root;
@@ -48,6 +57,10 @@ public final class MathematicalMissileManager {
     public static int activeCount() { return ACTIVE.size(); }
     public static double groundHeight(ServerLevel root, double x, double z) {
         return TERRAIN.computeIfAbsent(root, RocketTerrainCache::new).groundHeight(x, z);
+    }
+    static boolean countermeasureHitsTerrain(ServerLevel root, Vec3 from, Vec3 to) {
+        var contact = TERRAIN.computeIfAbsent(root, RocketTerrainCache::new).sweep(from, to);
+        return contact.ready() && contact.hit() != null;
     }
     public static boolean contains(Entity entity) {
         Shot shot = entity == null ? null : ACTIVE.get(entity.getUUID());
@@ -72,29 +85,160 @@ public final class MathematicalMissileManager {
                 || data.getBoolean("CreateFireControlAaGuided")
                 || data.getBoolean("CreateFireControlDisplayGuided")
                 || data.getBoolean("CreateFireControlCruiseGuided");
-        if (!adopted || !GuidedMissileMode.mathematical(missile)) return;
+        if (!adopted) return;
+        if (!GuidedMissileMode.mathematical(missile)) {
+            if (!event.loadedFromDisk() && missile.tickCount == 0 && "math".equals(data.getString(GuidedMissileMode.ROUTE))
+                    && AirToAirMissileFlight.managed(missile) && AirToAirMissileFlight.poweredAge(missile) < 0) {
+                trackNativeRelease(missile);
+            }
+            return;
+        }
         if (!contains(missile)) {
-            ServerLevel root = MianbaoMissileCompat.getRootServerLevel(missile);
-            Vec3 position = MianbaoMissileCompat.getWorldPosition(missile);
-            Vec3 velocity = MianbaoMissileCompat.getWorldVelocity(missile);
-            if (root == null || !finite(position) || !finite(velocity)) return;
-            // Capture the final spawn values on this same object. Native ammunition,
-            // launch sounds and all device-specific guidance ownership stay intact.
-            missile.setPos(position.x, position.y, position.z);
-            missile.setDeltaMovement(velocity);
-            ((MathematicalMissileEntityAccess) missile).createFireControl$setAdapterLevel(root);
-            Vec3 heading = MianbaoAircraftGuidanceHandler.flightHeading(missile);
-            if (heading != null) rotate(missile, heading, true);
-            ACTIVE.put(missile.getUUID(), new Shot(missile, root, position));
+            Shot shot = registerAdapter(missile);
+            if (shot == null) return;
+            if (!event.loadedFromDisk() && missile.tickCount == 0 && data.getBoolean("CreateFireControlAircraftGuided")) {
+                shot.mount = mountAtLaunch(shot);
+                // The movement interval starts after the rack's release tick.
+                if (shot.mount != null) shot.releaseTick = shot.root.getGameTime();
+                event.setCanceled(true);
+                // Queue the first flight model before the launch call returns and the rack syncs its empty slot.
+                publishFirstFrame(shot, false);
+                return;
+            }
         }
         event.setCanceled(true);
+    }
+
+    /** Called by Mianbao after its native drop and ignition transition have completed. */
+    public static boolean handoffReleasedAircraftMissile(Entity missile) {
+        if (missile.isRemoved() || contains(missile) || !GuidedMissileMode.mathematical(missile)
+                || !missile.getPersistentData().getBoolean("CreateFireControlAircraftGuided")) return false;
+        ServerLevel root = MianbaoMissileCompat.getRootServerLevel(missile);
+        if (root == null || missile.level() != root || root.getEntity(missile.getUUID()) != missile) return false;
+        Vec3 previous = MianbaoMissileCompat.getWorldPosition(missile, missile.getPosition(0));
+        Shot shot = registerAdapter(missile);
+        if (shot == null) return false;
+        if (finite(previous)) shot.previous = previous;
+        // Leave the old client model available while the new model reads its display position.
+        try {
+            publishFirstFrame(shot, false);
+        } finally {
+            missile.setRemoved(Entity.RemovalReason.UNLOADED_TO_CHUNK);
+            missile.revive();
+        }
+        return true;
+    }
+
+    private static Shot registerAdapter(Entity missile) {
+        ServerLevel root = MianbaoMissileCompat.getRootServerLevel(missile);
+        Vec3 position = MianbaoMissileCompat.getWorldPosition(missile);
+        Vec3 velocity = MianbaoMissileCompat.getWorldVelocity(missile);
+        if (root == null || !finite(position) || !finite(velocity)) return null;
+        missile.setPos(position.x, position.y, position.z);
+        missile.setDeltaMovement(velocity);
+        ((MathematicalMissileEntityAccess) missile).createFireControl$setAdapterLevel(root);
+        Vec3 heading = MianbaoAircraftGuidanceHandler.flightHeading(missile);
+        if (heading != null) rotate(missile, heading, true);
+        Shot shot = new Shot(missile, root, position);
+        Shot release = NATIVE_RELEASES.remove(missile.getUUID());
+        if (release != null) shot.mount = release.mount;
+        ACTIVE.put(missile.getUUID(), shot);
+        return shot;
+    }
+
+    private static void trackNativeRelease(Entity missile) {
+        ServerLevel root = MianbaoMissileCompat.getRootServerLevel(missile);
+        Vec3 position = MianbaoMissileCompat.getWorldPosition(missile);
+        if (root == null || !finite(position)) return;
+        Shot release = new Shot(missile, root, position);
+        release.mount = mountAtLaunch(release);
+        if (release.mount == null) return;
+        NATIVE_RELEASES.put(missile.getUUID(), release);
+        publishFirstFrame(release, true);
+    }
+
+    private static Mount mountAtLaunch(Shot shot) {
+        UUID bodyId = MianbaoAircraftGuidanceHandler.launchBody(shot.adapter);
+        var container = SubLevelContainer.getContainer(shot.root);
+        var body = bodyId == null || container == null ? null : container.getSubLevel(bodyId);
+        if (body == null || body.isRemoved()) return null;
+        Vec3 local = body.logicalPose().transformPositionInverse(shot.previous);
+        return finite(local) ? new Mount(bodyId, local) : null;
+    }
+
+    private static MathematicalMissilePayload.CarrierFrame carrierFrame(Shot shot, boolean nativeRelease) {
+        if (shot.mount == null) return null;
+        var state = snapshot(shot);
+        double age = AirToAirMissileFlight.managed(shot.adapter) ? state.airEngineAge() : state.age();
+        if (!nativeRelease && age >= CARRIER_RENDER_TICKS) return null;
+        var container = SubLevelContainer.getContainer(shot.root);
+        var body = container == null ? null : container.getSubLevel(shot.mount.body());
+        if (body == null || body.isRemoved()) return null;
+        Vec3 local = shot.mount.localOrigin();
+        Vec3 anchor = body.logicalPose().transformPosition(local);
+        Vec3 previous = state.age() == 0 ? anchor : body.lastPose().transformPosition(local);
+        Vec3 velocity = MianbaoAircraftCompat.carrierVelocityAtPoint(body, local);
+        if (!finite(anchor) || !finite(previous) || !finite(velocity)) return null;
+        return new MathematicalMissilePayload.CarrierFrame(singleFrame(shot, state), shot.mount.body(), local,
+                previous, anchor, velocity, rackReleasePose(shot.adapter, age, nativeRelease));
+    }
+
+    /** Both the public model and the observer must run the same native drop and blend animation. */
+    static CompoundTag rackReleasePose(Entity missile, double age, boolean nativeRelease) {
+        var data = missile.getPersistentData();
+        if (!data.contains(FarMissileIgnitionHeading.RELEASE_TAG, net.minecraft.nbt.Tag.TAG_COMPOUND)
+                || (!nativeRelease && age >= 5)) return null;
+        CompoundTag release = data.getCompound(FarMissileIgnitionHeading.RELEASE_TAG).copy();
+        release.putInt("VisualAge", age < 0 ? release.getInt("Age") : 10 + (int) age);
+        return release;
+    }
+
+    private static MathematicalMissilePayload singleFrame(Shot shot, MathematicalMissilePayload.State state) {
+        return new MathematicalMissilePayload(shot.root.dimension().location(), shot.root.getGameTime(), List.of(state), List.of());
+    }
+
+    private static void publishFirstFrame(Shot shot, boolean nativeRelease) {
+        var frame = carrierFrame(shot, nativeRelease);
+        var payload = nativeRelease || frame != null ? null : singleFrame(shot, snapshot(shot));
+        for (var player : shot.root.getServer().getPlayerList().getPlayers()) {
+            if (MianbaoMissileCompat.getRootServerLevel(player) == shot.root
+                    && visibleTo(shot, MianbaoMissileCompat.getWorldPosition(player))) {
+                if (frame != null && supportsCarrierFrames(player)) PacketDistributor.sendToPlayer(player, frame);
+                else if (!nativeRelease) PacketDistributor.sendToPlayer(player, payload == null ? frame.flight() : payload);
+            }
+        }
+    }
+
+    private static boolean supportsCarrierFrames(ServerPlayer player) {
+        return player.connection.hasChannel(MathematicalMissilePayload.CarrierFrame.TYPE);
+    }
+
+    private static boolean visibleTo(Shot shot, Vec3 viewer) {
+        return MianbaoMissileCompat.getWorldPosition(shot.adapter).distanceToSqr(viewer) <= 20000.0 * 20000.0;
+    }
+
+    private static MathematicalMissilePayload.State snapshot(Shot shot) {
+        Entity missile = shot.adapter;
+        return new MathematicalMissilePayload.State(missile.getUUID(),
+                BuiltInRegistries.ENTITY_TYPE.getKey(missile.getType()), shot.previous,
+                MianbaoMissileCompat.getWorldPosition(missile), MianbaoMissileCompat.getWorldVelocity(missile), missile.getYRot(), missile.getXRot(),
+                missile.yRotO, missile.xRotO, missile.tickCount,
+                AirToAirMissileFlight.managed(missile) ? AirToAirMissileFlight.poweredAge(missile)
+                        : missile.getPersistentData().getDouble("fadongji1"),
+                missile.getPersistentData().getDouble("fadongji"),
+                missile.getPersistentData().getDouble("time"), MianbaoRackScale.get(missile));
+    }
+
+    static boolean waitsForFirstMovement(Entity missile) {
+        Shot shot = ACTIVE.get(missile.getUUID());
+        return shot != null && shot.releaseTick == shot.root.getGameTime();
     }
 
     /** Called at the original device's post-tick movement boundary, at most once per tick. */
     public static boolean advance(Entity missile) {
         Shot shot = ACTIVE.get(missile.getUUID());
         long now = shot.root.getGameTime();
-        if (shot.advanced == now || missile.isRemoved()) return false;
+        if (shot.releaseTick == now || shot.advanced == now || missile.isRemoved()) return false;
         shot.advanced = now;
         Vec3 position = missile.position(), velocity = missile.getDeltaMovement();
         if (!finite(position) || !finite(velocity)) { missile.discard(); return false; }
@@ -121,6 +265,10 @@ public final class MathematicalMissileManager {
         else rotate(missile, velocity, missile.yRotO == 0 && missile.xRotO == 0);
         int safety = missile.getPersistentData().contains("CreateFireControlSafetyTicks")
                 ? missile.getPersistentData().getInt("CreateFireControlSafetyTicks") : 10;
+        if (MianbaoAircraftGuidanceHandler.isFollowingChaffCue(missile)) {
+            shot.pending.clear();
+            return true;
+        }
         boolean grace = missile.getPersistentData().getBoolean("CreateFireControlCountermeasureDecoyed")
                 && missile.tickCount <= missile.getPersistentData().getInt("CreateFireControlCountermeasureGraceUntil");
         if (MissileFuseSafety.armed(missile, safety) && !grace && !missile.noPhysics) shot.pending.addLast(step);
@@ -247,7 +395,7 @@ public final class MathematicalMissileManager {
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public static void sync(ServerTickEvent.Post event) {
-        if (ACTIVE.isEmpty() && REMOVED.isEmpty()) return;
+        if (ACTIVE.isEmpty() && NATIVE_RELEASES.isEmpty() && REMOVED.isEmpty()) return;
         Iterator<Shot> iterator = ACTIVE.values().iterator();
         while (iterator.hasNext()) {
             Shot shot = iterator.next();
@@ -257,25 +405,48 @@ public final class MathematicalMissileManager {
             }
         }
         for (ServerLevel root : event.getServer().getAllLevels()) {
+            Map<UUID, MathematicalMissilePayload.CarrierFrame> carriers = new HashMap<>();
+            for (var shot : ACTIVE.values()) {
+                if (shot.root != root || shot.mount == null) continue;
+                var frame = carrierFrame(shot, false);
+                if (frame == null) shot.mount = null;
+                else carriers.put(shot.adapter.getUUID(), frame);
+            }
+            Map<UUID, MathematicalMissilePayload.CarrierFrame> drops = new HashMap<>();
+            var nativeIterator = NATIVE_RELEASES.values().iterator();
+            while (nativeIterator.hasNext()) {
+                Shot shot = nativeIterator.next();
+                if (shot.root != root) continue;
+                var frame = shot.adapter.isRemoved() || AirToAirMissileFlight.poweredAge(shot.adapter) > 5
+                        ? null : carrierFrame(shot, true);
+                if (frame == null) {
+                    REMOVED.computeIfAbsent(root, ignored -> new ArrayList<>()).add(shot.adapter.getUUID());
+                    nativeIterator.remove();
+                } else {
+                    drops.put(shot.adapter.getUUID(), frame);
+                    shot.previous = frame.flight().states().getFirst().position();
+                }
+            }
             List<UUID> removed = REMOVED.remove(root);
             if (removed == null) removed = List.of();
             final List<UUID> removals = removed;
             for (var player : event.getServer().getPlayerList().getPlayers()) {
                 if (MianbaoMissileCompat.getRootServerLevel(player) != root) continue;
                 Vec3 viewer = MianbaoMissileCompat.getWorldPosition(player);
-                List<MathematicalMissilePayload.State> states = ACTIVE.values().stream()
-                        .filter(shot -> shot.root == root && shot.adapter.position().distanceToSqr(viewer) <= 20000.0 * 20000.0)
-                        .map(shot -> {
-                            Entity missile = shot.adapter;
-                            return new MathematicalMissilePayload.State(missile.getUUID(),
-                                    BuiltInRegistries.ENTITY_TYPE.getKey(missile.getType()), shot.previous,
-                                    missile.position(), missile.getDeltaMovement(), missile.getYRot(), missile.getXRot(),
-                                    missile.yRotO, missile.xRotO, missile.tickCount,
-                                    AirToAirMissileFlight.managed(missile) ? AirToAirMissileFlight.poweredAge(missile)
-                                            : missile.getPersistentData().getDouble("fadongji1"),
-                                    missile.getPersistentData().getDouble("fadongji"),
-                                    missile.getPersistentData().getDouble("time"), MianbaoRackScale.get(missile));
-                        }).toList();
+                boolean carrierFrames = supportsCarrierFrames(player);
+                if (carrierFrames) {
+                    for (var frame : drops.values()) {
+                        if (frame.flight().states().getFirst().position().distanceToSqr(viewer) <= 20000.0 * 20000.0)
+                            PacketDistributor.sendToPlayer(player, frame);
+                    }
+                }
+                List<MathematicalMissilePayload.State> states = new ArrayList<>();
+                for (var shot : ACTIVE.values()) {
+                    if (shot.root != root || !visibleTo(shot, viewer)) continue;
+                    var frame = carriers.get(shot.adapter.getUUID());
+                    if (carrierFrames && frame != null) PacketDistributor.sendToPlayer(player, frame);
+                    else states.add(frame == null ? snapshot(shot) : frame.flight().states().getFirst());
+                }
                 // Bounded packet size without dropping shots from a large launch wave.
                 for (int offset = 0; offset < states.size(); offset += MathematicalMissilePayload.MAX_STATES) {
                     PacketDistributor.sendToPlayer(player, new MathematicalMissilePayload(root.dimension().location(),
@@ -289,7 +460,7 @@ public final class MathematicalMissileManager {
     }
 
     @SubscribeEvent public static void stop(ServerStoppingEvent event) {
-        ACTIVE.clear(); TERRAIN.clear(); REMOVED.clear();
+        ACTIVE.clear(); NATIVE_RELEASES.clear(); TERRAIN.clear(); REMOVED.clear();
     }
     private static boolean finite(Vec3 value) {
         return value != null && Double.isFinite(value.x) && Double.isFinite(value.y) && Double.isFinite(value.z);

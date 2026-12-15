@@ -24,10 +24,10 @@ public record ApplyArmorGroupPayload(int menu, int[] graph,boolean confirmed) im
 
     public static void handle(ApplyArmorGroupPayload payload, IPayloadContext context) {
         context.enqueueWork(() -> {
-            if (!(context.player() instanceof ServerPlayer player)
-                    || !(player.containerMenu instanceof ArmorGroupMenu menu)
-                    || menu.containerId != payload.menu) return;
-            PacketDistributor.sendToPlayer(player,new PolyPackets.Result(payload.menu,menu.apply(player,payload.graph,payload.confirmed)));
+            if (!(context.player() instanceof ServerPlayer player)) return;
+            String result=player.containerMenu instanceof ArmorGroupMenu menu && menu.containerId==payload.menu
+                ? menu.apply(player,payload.graph,payload.confirmed) : "permission";
+            PacketDistributor.sendToPlayer(player,new PolyPackets.Result(payload.menu,result));
         });
     }
 

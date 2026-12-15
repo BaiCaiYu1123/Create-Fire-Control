@@ -1,6 +1,7 @@
 package com.hooya.stabilizedturret.content.controller;
 
 import net.minecraft.nbt.CompoundTag;
+import com.hooya.stabilizedturret.network.InfraredStatePayload;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import java.util.Set;
@@ -48,6 +49,16 @@ public final class InfraredMissileChecks {
             com.hooya.stabilizedturret.network.InfraredFramePayload.STREAM_CODEC.encode(buffer, payload);
             var decoded = com.hooya.stabilizedturret.network.InfraredFramePayload.STREAM_CODEC.decode(buffer);
             require(decoded.equals(payload) && buffer.readableBytes() == 0, "network frame lost the mouse-flight acquisition point or epoch");
+            for (var mode : InfraredStatePayload.Mode.values()) {
+                boolean active = mode == InfraredStatePayload.Mode.RADAR || mode == InfraredStatePayload.Mode.INFRARED;
+                var state = new InfraredStatePayload(mode, 93, 2, active, Long.MIN_VALUE,
+                        active ? new Vec3(403, -2, 31) : null, new Vec3(-1, .5, 0),
+                        networkFrame.aircraftOrigin(), networkFrame.aircraftForward(), false, 3);
+                InfraredStatePayload.STREAM_CODEC.encode(buffer, state);
+                var copy = InfraredStatePayload.STREAM_CODEC.decode(buffer);
+                require(copy.equals(state) && copy.selected() == active && buffer.readableBytes() == 0,
+                        "Seeker state, target or ammo lost in transport: " + mode);
+            }
         } finally { buffer.release(); }
         var aligned = new InfraredTargeting.Frame(Vec3.ZERO, new Vec3(0, 0, -1), new Vec3(1, 0, 0),
                 new Vec3(0, 1, 0), Math.tan(Math.toRadians(35)), 16.0 / 9);
@@ -60,14 +71,19 @@ public final class InfraredMissileChecks {
         var guide = aligned.rangeHudCircle();
         near(guide.x, 1280, "aligned guide centre x"); near(guide.y, 720, "aligned guide centre y");
         near(guide.z, InfraredGeometry.RADIUS, "reference guide radius");
-        for (double degrees : new double[]{-90, -60, 0, 60, 90, 120, 180}) {
+        for (double degrees : new double[]{-90, -60, -30, 0, 30, 60, 90, 120, 180}) {
             double angle = Math.toRadians(degrees);
             Vec3 cameraForward = new Vec3(Math.sin(angle), 0, -Math.cos(angle));
             var camera = new InfraredTargeting.Frame(Vec3.ZERO, cameraForward, cameraForward.cross(new Vec3(0, 1, 0)),
                     new Vec3(0, 1, 0), aligned.halfTanY(), aligned.aspect()).withAircraft(Vec3.ZERO, aligned.aircraftForward());
             Vec3 circle = camera.rangeHudCircle();
-            if (degrees == 180) { require(circle == null, "rear-only frustum kept the forward guide"); continue; }
-            near(circle.x, 1280 - degrees / 90 * circle.z, "guide failed to follow aircraft-relative view angle");
+            if (Math.abs(degrees) >= 90) {
+                require(circle == null && camera.noseHudPoint() == null, "unprojectable nose created a false screen marker");
+                continue;
+            }
+            near(circle.x, 1280 - Math.tan(angle) * 720 / aligned.halfTanY(), "guide drifted from projected nose");
+            near(camera.direction(circle.x, circle.y).distanceTo(aligned.aircraftForward()), 0, "guide not on nose ray");
+            near(camera.withSeeker(777, 456).rangeHudCircle().distanceTo(circle), 0, "mouse input shifted the guide");
             near(circle.y, 720, "horizontal view moved guide vertically");
             require(Double.isFinite(circle.z) && circle.z >= InfraredGeometry.RADIUS && circle.z <= 4 * InfraredGeometry.RADIUS,
                     "view-dependent radius is unbounded or shrank below the reference");
@@ -86,13 +102,13 @@ public final class InfraredMissileChecks {
                 aligned.halfTanY() * 2, aligned.aspect()).rangeHudCircle();
         near(zoomGuide.z, guide.z * .5, "FOV scale diverged from reference calibration");
         double lastRadius = guide.z;
-        for (int degrees = 1; degrees <= 90; degrees++) {
+        for (int degrees = 1; degrees < 90; degrees++) {
             double angle = Math.toRadians(degrees);
             Vec3 cameraForward = new Vec3(Math.sin(angle), 0, -Math.cos(angle));
             var frame = new InfraredTargeting.Frame(Vec3.ZERO, cameraForward, cameraForward.cross(aligned.up()), aligned.up(),
                     aligned.halfTanY(), aligned.aspect()).withAircraft(Vec3.ZERO, aligned.aircraftForward());
             Vec3 circle = frame.rangeHudCircle();
-            require(circle != null && circle.z > lastRadius && circle.z - lastRadius < 12,
+            require(circle != null && circle.z > lastRadius && Double.isFinite(circle.z),
                     "view diameter jumped or failed to grow continuously at " + degrees);
             var rolled = new InfraredTargeting.Frame(Vec3.ZERO, cameraForward, aligned.up(), frame.right().scale(-1),
                     frame.halfTanY(), frame.aspect()).withAircraft(Vec3.ZERO, aligned.aircraftForward()).rangeHudCircle();
@@ -100,6 +116,16 @@ public final class InfraredMissileChecks {
             near(Math.hypot(rolled.x-1280, rolled.y-720), Math.hypot(circle.x-1280, circle.y-720), "roll distorted circular guide offset");
             lastRadius = circle.z;
         }
+        Vec3 origin = new Vec3(10, 7, -3);
+        for (double degrees : new double[]{0, 90, 119.99, 120, 120.01, 179, 180}) {
+            double a = Math.toRadians(degrees);
+            for (Vec3 side : new Vec3[]{aligned.up(), aligned.up().scale(-1), aligned.right(), aligned.right().scale(-1)}) {
+                Vec3 target = origin.add(aligned.forward().scale(100 * Math.cos(a))).add(side.scale(100 * Math.sin(a)));
+                require(InfraredGeometry.inRadarView(origin, aligned.forward(), target) == (degrees <= 120),
+                        "Radar seeker field of view mismatch at " + degrees + " degrees on " + side);
+            }
+        }
+        require(!InfraredGeometry.inRadarView(origin, aligned.forward(), origin), "zero-length radar cue accepted");
         var noseEast = aligned.withAircraft(Vec3.ZERO, new Vec3(1, 0, 0));
         Vec3 inNose = new Vec3(1000, 0, 0), alongView = new Vec3(-500, 0, -1000);
         require(noseEast.inRange(inNose) && !noseEast.inRange(alongView), "maximum acquisition cone follows the camera instead of the nose");

@@ -33,16 +33,23 @@ public final class ArmorEditorView {
     public boolean key(int key,int scan,boolean down){return camera.key(key,scan,down);}
     public void pan(double x,double y){camera.pan(x,y);}
     public void look(double x,double y){camera.look(x,y);}
-    public void dolly(double amount){camera.dolly(amount);}
+    public void adjustSpeed(double scroll){camera.adjustSpeed(scroll);}
+    public void resetSpeed(){camera.resetSpeed();}
+    public int speedPercent(){return camera.speedPercent();}
     public void movement(Input input){WorldEditorCamera.suppressPlayerInput(input);}
     public void capture(Matrix4f modelView,Matrix4f projection,Vec3 cameraPosition,float partial,int width,int height){
+        captureProjection(modelView,projection,cameraPosition,partial,width,height);
+        overlay.capture(width,height,projection);
+    }
+    /** Axis-only editors do not need a copy of the world's depth buffer. */
+    public void captureProjection(Matrix4f modelView,Matrix4f projection,Vec3 cameraPosition,float partial,int width,int height){
         view=new EditorWorldProjection(modelView,projection,cameraPosition,width,height,EditorBlockTransform.capture(Minecraft.getInstance().level,pos,partial));
-        overlay.capture(width,height);
     }
     public Vec3 project(Vec3 point){return view==null?null:view.project(point);}
     public Vec3[] ray(double x,double y){if(view==null)return null;var ray=view.ray(x,y);return new Vec3[]{ray.origin(),ray.direction()};}
     public double axis(double x,double y,Vec3 origin,int axis){return view==null?Double.NaN:view.axisCoordinate(x,y,origin,axis);}
     public boolean visible(Vec3 projected){return overlay.visible(projected);}
+    public boolean pointVisible(Vec3 projected){return overlay.pointVisible(projected);}
     public void occludeMesh(GuiGraphics graphics,java.util.List<Vec3[]> projectedTriangles){overlay.occlude(graphics,projectedTriangles);}
     public boolean beginOverlay(GuiGraphics graphics,boolean xray){return overlay.begin(graphics,xray);}
     public void overlayLine(GuiGraphics graphics,Vec3 a,Vec3 b,int color,boolean selected){overlay.line(graphics,a,b,color,selected);}

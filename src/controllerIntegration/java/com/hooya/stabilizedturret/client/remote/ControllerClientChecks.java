@@ -2,7 +2,6 @@ package com.hooya.stabilizedturret.client.remote;
 
 import com.hooya.stabilizedturret.StabilizedTurret;
 import com.hooya.stabilizedturret.client.ClientRadarState;
-import com.hooya.stabilizedturret.client.RadarKeyHandler;
 import com.hooya.stabilizedturret.content.controller.AircraftRadarCaptureAngles;
 import com.hooya.stabilizedturret.content.controller.AircraftRadarKeys;
 import com.hooya.stabilizedturret.content.remote.*;
@@ -139,7 +138,7 @@ public final class ControllerClientChecks {
         @SuppressWarnings({"unchecked","rawtypes"}) Object inputs=Enum.valueOf((Class)page.getType(),"INPUTS");
         page.set(fcc,inputs);Method rebuild=fcc.getClass().getDeclaredMethod("rebuildPage");rebuild.setAccessible(true);rebuild.invoke(fcc);
         long buttons=fcc.children().stream().filter(child->child instanceof net.minecraft.client.gui.components.Button).count();
-        int visibleActionCount = 18;
+        int visibleActionCount = 8 + 6 + 3;
         int navigationButtons = 4;
         require(buttons == visibleActionCount * (kind == -1 ? 2 : 3) + navigationButtons,
                 "FCC shows frequency slots, weapon and radar pages, and mappings for the present terminal");
@@ -348,8 +347,8 @@ public final class ControllerClientChecks {
             int previousTaps = taps[0];
             Set<String> recovered = Set.of(ControllerInput.channel(false, GLFW.GLFW_KEY_2),
                     ControllerInput.channel(false, GLFW.GLFW_KEY_A));
-            WirelessControllerClient.recoverPhysicalPresses(mc, recovered, Set.of());
-            WirelessControllerClient.recoverPhysicalPresses(mc, recovered, Set.of());
+            WirelessControllerClient.recoverPhysicalPresses(mc, recovered);
+            WirelessControllerClient.recoverPhysicalPresses(mc, recovered);
             require(taps[0] == previousTaps + 1, "recovered physical input clicks once and ignores unclaimed keys");
             mc.keyboardHandler.keyPress(window, GLFW.GLFW_KEY_2, 0, GLFW.GLFW_RELEASE, 0);
 
@@ -412,7 +411,6 @@ public final class ControllerClientChecks {
         int slot = mc.player.getInventory().selected;
         var vanillaBindings = List.of(mc.options.keyHotbarSlots[3], mc.options.keyHotbarSlots[4],
                 mc.options.keyHotbarSlots[2], mc.options.keyAttack);
-        var actions = List.of(Action.CYCLE_SEARCH, Action.CYCLE_DISTANCE, Action.CYCLE_MODE, Action.LOCK);
         var packets = new ConcurrentLinkedQueue<Action>();
         var channel = mc.getConnection().getConnection().channel();
         channel.pipeline().addLast("radar_key_check", new ChannelOutboundHandlerAdapter() {
@@ -448,8 +446,8 @@ public final class ControllerClientChecks {
 
             CompoundTag data = original.copy();
             data.putUUID("Session", UUID.randomUUID());
-            data.put("Effective", ControllerSessions.strings(Set.of("key_52")));
-            data.put("EffectiveOutputs", ControllerSessions.strings(Set.of("key_52")));
+            data.put("Effective", ControllerSessions.strings(channels));
+            data.put("EffectiveOutputs", ControllerSessions.strings(channels));
             WirelessControllerClient.receive(new WirelessControllerStatePayload(WirelessControllerStatePayload.ACTIVE, data));
             require(WirelessControllerClient.active(), "radar test starts a handheld session");
 
@@ -473,8 +471,7 @@ public final class ControllerClientChecks {
                     mc.keyboardHandler.keyPress(window, code, scan, GLFW.GLFW_REPEAT, 0);
                 }
                 String signal = ControllerInput.channel(mouse, code);
-                require(((Set<?>) sent.get(null)).contains(signal) == (i == 0 || mouse),
-                        "a shared radar press still reaches its assigned wireless action");
+                require(((Set<?>) sent.get(null)).contains(signal), "radar input goes to the processor");
                 KeyMapping.click(key);
                 KeyMapping.set(key, true);
                 require(!vanilla.consumeClick() && !vanilla.isDown(), "radar owns " + vanilla.getName());
@@ -487,28 +484,15 @@ public final class ControllerClientChecks {
                 require(taps[0] == before + i + 1, "one tap per radar press, including the mouse binding");
             }
             channel.eventLoop().submit(() -> {}).syncUninterruptibly();
-            require(List.copyOf(packets).equals(actions), "one packet with the correct action per radar press: " + packets);
-            aircraftKeys.set(null, AircraftRadarKeys.DEFAULT);
-            require(!RadarKeyHandler.blocks(vanillaBindings.get(2).getKey())
-                            && RadarKeyHandler.blocks(InputConstants.Type.KEYSYM.getOrCreate(GLFW.GLFW_KEY_R)),
-                    "Changing the seated radar profile immediately changes the captured keys");
-            aircraftKeys.set(null, bindings);
-
-            RadarKeyHandler.reconcileInputs(Set.of(), null);
-            RadarKeyHandler.reconcileInputs(Set.of("key_51"), null);
-            RadarKeyHandler.reconcileInputs(Set.of("key_51"), null);
-            require(taps[0] == before + 5, "a recovered radar press clicks once");
-            channel.eventLoop().submit(() -> {}).syncUninterruptibly();
-            require(packets.size() == 5 && List.copyOf(packets).getLast() == Action.CYCLE_MODE,
-                    "a recovered radar press sends one mode action");
-            aircraftMode.setBoolean(null, false);
+            require(packets.isEmpty(), "radar keys do not send direct action packets");
+            data.put("Effective", ControllerSessions.strings(Set.of()));
+            data.put("EffectiveOutputs", ControllerSessions.strings(Set.of()));
+            WirelessControllerClient.receive(new WirelessControllerStatePayload(WirelessControllerStatePayload.UPDATE, data));
+            require(!WirelessControllerClient.blocks(vanillaBindings.get(2).getKey()),
+                    "a seated radar profile alone does not capture keys absent from the processor");
             KeyMapping.click(vanillaBindings.get(2).getKey());
             handleKeybinds.invoke(mc);
-            require(mc.player.getInventory().selected == 0, "leaving radar mode keeps a held input blocked");
-            RadarKeyHandler.reconcileInputs(Set.of(), null);
-            KeyMapping.click(vanillaBindings.get(2).getKey());
-            handleKeybinds.invoke(mc);
-            require(mc.player.getInventory().selected == 2, "after release the number selects its normal slot");
+            require(mc.player.getInventory().selected == 2, "a key released by the processor selects its normal slot");
 
             mc.player.getInventory().selected = 0;
             aircraftMode.setBoolean(null, true);
@@ -519,7 +503,7 @@ public final class ControllerClientChecks {
             mc.keyboardHandler.keyPress(window, GLFW.GLFW_KEY_3, GLFW.glfwGetKeyScancode(GLFW.GLFW_KEY_3), GLFW.GLFW_REPEAT, 0);
             mc.keyboardHandler.keyPress(window, GLFW.GLFW_KEY_3, GLFW.glfwGetKeyScancode(GLFW.GLFW_KEY_3), GLFW.GLFW_RELEASE, 0);
             channel.eventLoop().submit(() -> {}).syncUninterruptibly();
-            require(!WirelessControllerClient.active() && taps[0] == before + 5 && packets.size() == 5,
+            require(!WirelessControllerClient.active() && taps[0] == before + 4 && packets.isEmpty(),
                     "a shared exit binding still exits without triggering a radar action");
             var lockKey = vanillaBindings.getLast().getKey();
             require(!WirelessControllerClient.blocks(lockKey), "radar does not capture the lock button after remote exit");
@@ -529,14 +513,13 @@ public final class ControllerClientChecks {
             handleKeybinds.invoke(mc);
             mc.keyboardHandler.keyPress(window, GLFW.GLFW_KEY_3, GLFW.glfwGetKeyScancode(GLFW.GLFW_KEY_3), GLFW.GLFW_RELEASE, 0);
             channel.eventLoop().submit(() -> {}).syncUninterruptibly();
-            require(mc.player.getInventory().selected == 2 && packets.size() == 5 && taps[0] == before + 5,
+            require(mc.player.getInventory().selected == 2 && packets.isEmpty() && taps[0] == before + 4,
                     "after exit, the normal keys return without a radar action");
-            System.out.println("PASS: four aircraft radar actions, shared remote bindings, normal keys after exit, and one tap per press");
+            System.out.println("PASS: four radar keys routed through the processor, ownership update, exit, and one tap per press");
         } finally {
             channel.pipeline().remove("radar_key_check");
             mc.getSoundManager().removeListener(listener);
             WirelessControllerClient.stop(false);
-            RadarKeyHandler.resetInputs();
             mc.player.stopRiding();
             radarActive.setBoolean(null, wasRadarActive);
             aircraftMode.setBoolean(null, wasAircraftMode);

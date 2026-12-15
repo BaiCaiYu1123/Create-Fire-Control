@@ -5,6 +5,7 @@
 package com.hooya.stabilizedturret.copypoly.geometry;
 
 import java.util.*;
+import java.util.function.Function;
 import static com.hooya.stabilizedturret.copypoly.geometry.Polyhedron.*;
 
 /** Boundary diagnostics and display-only caps. A closed ring has no boundary edges. */
@@ -12,23 +13,6 @@ public final class MeshOpenings {
     private static final double EPS=1e-8;
 
     public record Issues(List<Point> points,List<Triangle> faces,List<Edge> edges,boolean abnormal) {}
-    private record Bounds(Triangle triangle,double x0,double y0,double z0,double x1,double y1,double z1) {
-        Bounds(Triangle triangle,List<Point> points){
-            this(triangle,
-                Arrays.stream(triangle.indices()).mapToDouble(i->points.get(i).x()).min().orElseThrow(),
-                Arrays.stream(triangle.indices()).mapToDouble(i->points.get(i).y()).min().orElseThrow(),
-                Arrays.stream(triangle.indices()).mapToDouble(i->points.get(i).z()).min().orElseThrow(),
-                Arrays.stream(triangle.indices()).mapToDouble(i->points.get(i).x()).max().orElseThrow(),
-                Arrays.stream(triangle.indices()).mapToDouble(i->points.get(i).y()).max().orElseThrow(),
-                Arrays.stream(triangle.indices()).mapToDouble(i->points.get(i).z()).max().orElseThrow());
-        }
-
-        boolean touches(Bounds other) {
-            return other.x0<=x1+EPS && x0<=other.x1+EPS
-                && other.y0<=y1+EPS && y0<=other.y1+EPS
-                && other.z0<=z1+EPS && z0<=other.z1+EPS;
-        }
-    }
 
     /** Weld coincident controls before finding openings, duplicate faces and intersecting triangles. */
     public static Issues inspect(List<Point> points,List<Triangle> faces) {
@@ -56,34 +40,91 @@ public final class MeshOpenings {
             if(incident.size()==1)boundaries.add(new Edge(welded.get((int)(key>>32)),welded.get((int)(long)key)));
             else if(incident.size()>2)for(int id:incident)marked.add(triangles.get(id));
         });
-        var sorted=triangles.stream().map(t->new Bounds(t,welded)).sorted(Comparator.comparingDouble(Bounds::x0)).toList();
+        var sorted = indexedFaces(welded,triangles,marked);
         for(int i=0;i<sorted.size();i++)for(int j=i+1;j<sorted.size();j++) {
             var a=sorted.get(i);var b=sorted.get(j);
-            if(b.x0>a.x1+EPS)break;
-            if(a.touches(b) && MeshGeometry.crosses(welded,a.triangle,b.triangle)){marked.add(a.triangle);marked.add(b.triangle);}
+            if(b.min[0]>a.max[0])break;
+            if(TriangleIntersections.crosses(a,b)){marked.add(a.triangle);marked.add(b.triangle);}
         }
         boolean abnormal=!marked.isEmpty()||!boundaries.isEmpty()||triangles.isEmpty();
         for(var cap:previewCaps(welded,triangles)) {
             // An open panel has a boundary too. Keep the edge warning without painting its existing faces as missing.
-            var bounds=new Bounds(cap,welded);
-            if(!intersectsSurface(welded,bounds,sorted))marked.add(cap);
+            if(!intersectsSurface(welded,cap,sorted))marked.add(cap);
         }
         return new Issues(welded,List.copyOf(marked),List.copyOf(boundaries),abnormal);
     }
 
-    private static boolean intersectsSurface(List<Point> points,Bounds cap,List<Bounds> surface) {
-        for(var face:surface) {
-            if(face.x0>cap.x1+EPS)break;
-            if(cap.touches(face) && MeshGeometry.crosses(points,cap.triangle,face.triangle))return true;
+    public static boolean intersectsSurface(List<Point> points,List<Triangle> surface,List<Triangle> added) {
+        var sorted = indexedFaces(points,surface,new HashSet<>());
+        return added.stream().anyMatch(t -> intersectsSurface(points,t,sorted));
+    }
+
+    private static List<TriangleIntersections.Face> indexedFaces(List<Point> points,List<Triangle> surface,Set<Triangle> invalid) {
+        var faces = new ArrayList<TriangleIntersections.Face>(surface.size());
+        for (var triangle : surface) {
+            try { faces.add(new TriangleIntersections.Face(points,triangle)); }
+            catch (IllegalArgumentException degenerate) { invalid.add(triangle); }
+        }
+        faces.sort(Comparator.comparingInt(face -> face.min[0]));
+        return faces;
+    }
+
+    private static boolean intersectsSurface(List<Point> points,Triangle added,List<TriangleIntersections.Face> surface) {
+        TriangleIntersections.Face cap;
+        try { cap = new TriangleIntersections.Face(points,added); }
+        catch (IllegalArgumentException degenerate) { return true; }
+        for (var face : surface) {
+            if (face.min[0]>cap.max[0]) break;
+            if (TriangleIntersections.crosses(cap,face)) return true;
         }
         return false;
     }
     private record P(double x,double y) {}
+    public interface Position {
+        double x();
+        double y();
+        double z();
+    }
+
     private static long edge(int a,int b){return (long)Math.min(a,b)<<32|Math.max(a,b)&0xffffffffL;}
     public static List<List<Integer>> boundaryLoops(List<Triangle> faces) {
-        Map<Long,Integer> counts=new LinkedHashMap<>();for(var t:faces){int[] p=t.indices();for(int i=0;i<3;i++)counts.merge(edge(p[i],p[(i+1)%3]),1,Integer::sum);}
+        return polygonBoundaryLoops(faces.stream().map(Triangle::indices).toList());
+    }
+
+    public static List<List<Integer>> polygonBoundaryLoops(List<int[]> polygons) {
+        var counts = new LinkedHashMap<Long,Integer>();
+        for (var polygon : polygons) for (int i=0; i<polygon.length; i++)
+            counts.merge(edge(polygon[i],polygon[(i+1)%polygon.length]),1,Integer::sum);
+        return closedLoops(counts.entrySet().stream().filter(e -> e.getValue()==1).map(Map.Entry::getKey).toList());
+    }
+    /** Triangulates closed contours on a section plane, ignoring dangling section edges. */
+    public static List<List<Point>> triangulateSection(List<Edge> section) {
+        return triangulateSection(section,Edge::a,Edge::b);
+    }
+
+    public static <E,P extends Position> List<List<P>> triangulateSection(List<E> section, Function<E,P> first, Function<E,P> second) {
+        var indices = new LinkedHashMap<P,Integer>();
+        var edges = new LinkedHashSet<Long>();
+        for (var segment : section) {
+            var start = first.apply(segment);
+            var end = second.apply(segment);
+            if (start.equals(end)) continue;
+            int a = indices.computeIfAbsent(start, p -> indices.size());
+            int b = indices.computeIfAbsent(end, p -> indices.size());
+            edges.add(edge(a,b));
+        }
+        var points = List.copyOf(indices.keySet());
+        return triangulateLoops(points,closedLoops(edges)).stream()
+            .map(t -> List.of(points.get(t.a()),points.get(t.b()),points.get(t.c()))).toList();
+    }
+    private static List<List<Integer>> closedLoops(Collection<Long> edges) {
         Map<Integer,List<Integer>> graph=new LinkedHashMap<>();Set<Long> unseen=new LinkedHashSet<>();
-        counts.forEach((e,n)->{if(n==1){int a=(int)(e>>32),b=(int)(long)e;graph.computeIfAbsent(a,k->new ArrayList<>()).add(b);graph.computeIfAbsent(b,k->new ArrayList<>()).add(a);unseen.add(e);}});
+        for (long e : edges) {
+            int a=(int)(e>>32),b=(int)e;
+            graph.computeIfAbsent(a,k->new ArrayList<>()).add(b);
+            graph.computeIfAbsent(b,k->new ArrayList<>()).add(a);
+            unseen.add(e);
+        }
         List<List<Integer>> result=new ArrayList<>();
         while(!unseen.isEmpty()) {
             long first=unseen.iterator().next();int start=(int)(first>>32),previous=start,current=(int)first;
@@ -97,25 +138,37 @@ public final class MeshOpenings {
         }
         return List.copyOf(result);
     }
-    private static int drop(List<Point> points,List<Integer> loop) {
-        double x=0,y=0,z=0;for(int i=0;i<loop.size();i++){Point a=points.get(loop.get(i)),b=points.get(loop.get((i+1)%loop.size()));x+=(a.y()-b.y())*(a.z()+b.z());y+=(a.z()-b.z())*(a.x()+b.x());z+=(a.x()-b.x())*(a.y()+b.y());}
+    private static int drop(List<? extends Position> points,List<Integer> loop) {
+        double x=0,y=0,z=0;
+        var origin=points.get(loop.getFirst());
+        for(int i=1;i+1<loop.size();i++){
+            var a=points.get(loop.get(i));var b=points.get(loop.get(i+1));
+            double ax=a.x()-origin.x(),ay=a.y()-origin.y(),az=a.z()-origin.z();
+            double bx=b.x()-origin.x(),by=b.y()-origin.y(),bz=b.z()-origin.z();
+            x+=ay*bz-az*by;y+=az*bx-ax*bz;z+=ax*by-ay*bx;
+        }
         return Math.abs(x)>=Math.abs(y)&&Math.abs(x)>=Math.abs(z)?0:Math.abs(y)>=Math.abs(z)?1:2;
     }
-    private static P p(Point v,int drop){return drop==0?new P(v.y(),v.z()):drop==1?new P(v.x(),v.z()):new P(v.x(),v.y());}
+    private static P p(Position v,int drop){return drop==0?new P(v.y(),v.z()):drop==1?new P(v.x(),v.z()):new P(v.x(),v.y());}
     private static double cross(P a,P b,P c){return (b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);}
-    private static double area(List<Integer> loop,List<Point> points,int drop){double a=0;for(int i=0;i<loop.size();i++){P p=p(points.get(loop.get(i)),drop),q=p(points.get(loop.get((i+1)%loop.size())),drop);a+=p.x*q.y-p.y*q.x;}return a/2;}
-    private static boolean inside(P point,List<Integer> loop,List<Point> points,int drop){boolean inside=false;for(int i=0,j=loop.size()-1;i<loop.size();j=i++){P a=p(points.get(loop.get(i)),drop),b=p(points.get(loop.get(j)),drop);if((a.y>point.y)!=(b.y>point.y) && point.x<(b.x-a.x)*(point.y-a.y)/(b.y-a.y)+a.x)inside=!inside;}return inside;}
-    private static boolean coplanar(List<Point> points,List<Integer> a,List<Integer> b) {
-        Point first=points.get(a.getFirst());double[] normal=null;
-        for(int i=1;i<a.size()-1;i++){Point p=points.get(a.get(i)),q=points.get(a.get(i+1));double ux=p.x()-first.x(),uy=p.y()-first.y(),uz=p.z()-first.z(),vx=q.x()-first.x(),vy=q.y()-first.y(),vz=q.z()-first.z();double[] n={uy*vz-uz*vy,uz*vx-ux*vz,ux*vy-uy*vx};if(Math.abs(n[0])+Math.abs(n[1])+Math.abs(n[2])>1e-8){normal=n;break;}}
+    private static double area(List<Integer> loop,List<? extends Position> points,int drop){
+        double area=0;var origin=p(points.get(loop.getFirst()),drop);
+        for(int i=1;i+1<loop.size();i++)area+=cross(origin,p(points.get(loop.get(i)),drop),p(points.get(loop.get(i+1)),drop));
+        return area/2;
+    }
+    private static boolean inside(P point,List<Integer> loop,List<? extends Position> points,int drop){boolean inside=false;for(int i=0,j=loop.size()-1;i<loop.size();j=i++){P a=p(points.get(loop.get(i)),drop),b=p(points.get(loop.get(j)),drop);if((a.y>point.y)!=(b.y>point.y) && point.x<(b.x-a.x)*(point.y-a.y)/(b.y-a.y)+a.x)inside=!inside;}return inside;}
+    private static boolean coplanar(List<? extends Position> points,List<Integer> a,List<Integer> b) {
+        var first=points.get(a.getFirst());double[] normal=null;
+        for(int i=1;i<a.size()-1;i++){var p=points.get(a.get(i));var q=points.get(a.get(i+1));double ux=p.x()-first.x(),uy=p.y()-first.y(),uz=p.z()-first.z(),vx=q.x()-first.x(),vy=q.y()-first.y(),vz=q.z()-first.z();double[] n={uy*vz-uz*vy,uz*vx-ux*vz,ux*vy-uy*vx};if(Math.abs(n[0])+Math.abs(n[1])+Math.abs(n[2])>1e-8){normal=n;break;}}
         if(normal==null)return false;double length=Math.sqrt(normal[0]*normal[0]+normal[1]*normal[1]+normal[2]*normal[2]);
-        for(var loop:List.of(a,b))for(int id:loop){Point p=points.get(id);if(Math.abs(normal[0]*(p.x()-first.x())+normal[1]*(p.y()-first.y())+normal[2]*(p.z()-first.z()))>1e-7*length)return false;}return true;
+        for(var loop:List.of(a,b))for(int id:loop){var p=points.get(id);if(Math.abs(normal[0]*(p.x()-first.x())+normal[1]*(p.y()-first.y())+normal[2]*(p.z()-first.z()))>1e-7*length)return false;}return true;
     }
     /** Triangles which mark only actual openings, with nested coplanar loops treated as holes. */
     public static List<Triangle> previewCaps(List<Point> points,List<Triangle> faces) {
         return triangulateLoops(points,boundaryLoops(faces));
     }
-    static List<Triangle> triangulateLoops(List<Point> points,List<List<Integer>> loops) {
+    /** Triangulates planar loops, preserving nested loops as holes. */
+    public static List<Triangle> triangulateLoops(List<? extends Position> points,List<List<Integer>> loops) {
         List<Triangle> result=new ArrayList<>();int[] parent=new int[loops.size()];Arrays.fill(parent,-1);
         for(int i=0;i<loops.size();i++) {
             double best=Double.POSITIVE_INFINITY;
@@ -136,7 +189,7 @@ public final class MeshOpenings {
         return List.copyOf(result);
     }
     private static boolean crosses(P a,P b,P c,P d){return cross(a,b,c)*cross(a,b,d)<-1e-9 && cross(c,d,a)*cross(c,d,b)<-1e-9;}
-    private static List<Integer> bridge(List<Integer> outer,List<Integer> hole,List<List<Integer>> holes,List<Point> points,int drop) {
+    private static List<Integer> bridge(List<Integer> outer,List<Integer> hole,List<List<Integer>> holes,List<? extends Position> points,int drop) {
         int hi=0;for(int i=1;i<hole.size();i++)if(p(points.get(hole.get(i)),drop).x>p(points.get(hole.get(hi)),drop).x)hi=i;
         P h=p(points.get(hole.get(hi)),drop);int oi=-1;double best=Double.POSITIVE_INFINITY;
         for(int i=0;i<outer.size();i++) {
@@ -149,7 +202,7 @@ public final class MeshOpenings {
         if(oi<0)throw new IllegalArgumentException("mesh");List<Integer> ring=new ArrayList<>(outer.subList(0,oi+1));
         for(int i=0;i<=hole.size();i++)ring.add(hole.get((hi+i)%hole.size()));ring.add(outer.get(oi));ring.addAll(outer.subList(oi+1,outer.size()));return ring;
     }
-    private static List<Triangle> ears(List<Integer> source,List<Point> points,int drop) {
+    private static List<Triangle> ears(List<Integer> source,List<? extends Position> points,int drop) {
         List<Integer> ring=new ArrayList<>(source);List<Triangle> result=new ArrayList<>();
         while(ring.size()>3) {
             boolean clipped=false;

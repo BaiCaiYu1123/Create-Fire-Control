@@ -14,10 +14,25 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class TextureSurfaceTest {
+    @Test void oppositeClipsShareExactIntersectionsEvenNextToAClipPlane() {
+        var axis=Direction.Axis.X;
+        var almostOnPlane=new Vec3(.5-5e-8,.25,.75);
+        var polygon=List.of(almostOnPlane,new Vec3(.23,.68,.17),new Vec3(.765,.81,.69));
+        var low=TextureSurface.clip(polygon,axis,.5,false);
+        var high=TextureSurface.clip(polygon.reversed(),axis,.5,true);
+        assertTrue(low.stream().allMatch(p -> p.x<=.5));
+        assertTrue(high.stream().allMatch(p -> p.x>=.5));
+        var lowRim=low.stream().filter(p -> p.x==.5).toList();
+        assertEquals(2,lowRim.size());
+        assertEquals(Set.copyOf(lowRim),Set.copyOf(high.stream().filter(p -> p.x==.5).toList()));
+        assertFalse(high.contains(almostOnPlane));
+    }
+
     @Test void alignedSlabsJoinButHeightAndHorizontalGapsDoNot() {
         var slab = box(0,0,0,1,.25,1);
         var raised = box(0,.75,0,1,1,1);

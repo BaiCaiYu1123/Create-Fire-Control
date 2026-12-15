@@ -68,7 +68,7 @@ public final class Type10LoaderClientSync {
         }
         BlockEntity blockEntity = level.getBlockEntity(payload.pos());
         if (!(blockEntity instanceof Type10LoaderBlockEntity loader)) return false;
-        loader.acceptAnimationSync(payload.playUntilTick(), payload.slots(),
+        loader.acceptAnimationSync(payload.playUntilTick(), payload.visuals(),
                 payload.cycleSlot());
         return true;
     }

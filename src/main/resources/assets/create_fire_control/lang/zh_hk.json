@@ -1,5 +1,20 @@
 {
+  "screen.create_fire_control.input.action.6.description": "發射目前的機載武器。空對空導彈的導引頭尚未開啟時，第一次按下只會開啟導引頭，再按一次才會嘗試發射。",
+  "screen.create_fire_control.input.action.47": "開啟導引頭",
+  "screen.create_fire_control.input.action.47.description": "再次按下可關閉。紅外線導彈可直接開啟，其他空對空導彈需先用雷達選取或鎖定目標。",
+  "message.create_fire_control.aircraft_missile.outside_seeker": "目標超出導引頭視野",
+  "subtitles.create_fire_control.medium_cannon_breech_open": "中型火炮炮閂開啟",
   "block.create_fire_control.folding_magazine": "摺疊彈倉",
+  "screen.create_fire_control.auto_defense.filter": "目標篩選",
+  "screen.create_fire_control.auto_defense.filter.hint": "只有剔選的目標才會顯示在雷達上並參與自動攻擊。",
+  "screen.create_fire_control.auto_defense.filter.friendly": "友好生物",
+  "screen.create_fire_control.auto_defense.filter.hostile": "敵對生物",
+  "screen.create_fire_control.auto_defense.filter.players": "玩家",
+  "screen.create_fire_control.auto_defense.filter.structures": "Sable 物理結構",
+  "screen.create_fire_control.auto_defense.filter.missiles": "導彈",
+  "screen.create_fire_control.auto_defense.trajectory.low": "火炮彈道：低彈道",
+  "screen.create_fire_control.auto_defense.trajectory.high": "火炮彈道：高拋彈道",
+  "screen.create_fire_control.auto_defense.trajectory.hint": "高拋彈道以更大仰角發射炮彈。目標超出高拋射程或炮台仰角不足時，火炮會暫停射擊。",
   "config.create_fire_control.airToAirHitEffect": "飛機被導彈命中特效",
   "config.create_fire_control.airToAirHitEffect.enabled": "啟用飛機被導彈命中特效",
   "config.create_fire_control.airToAirHitEffect.enabled.tooltip": "裝有火控電腦且已綁定機載相控陣雷達的飛機被導彈命中時，生成黑煙、尾焰及火焰。",
@@ -542,5 +557,5 @@
   "screen.create_fire_control.armor.selected_face": "已选 %s 个面",
   "screen.create_fire_control.armor.select_all_elements": "全选",
   "screen.create_fire_control.armor.ready": "选择顶点、线条或面模式。",
-  "screen.create_fire_control.armor.help": "1 / 2 / 3 切换顶点、线条、面 · Ctrl 多选 · 空白拖动或 Ctrl 拖动框选（包含遮挡） · Del 删除 · 拖轴移动，Ctrl 精调 · 右拖环视 / 中拖平移 / 滚轮缩放 · Ctrl+Z/Y 撤销/重做"
+  "screen.create_fire_control.armor.help": "1 / 2 / 3 切换顶点、线条、面 · Ctrl 多选 · 空白拖动或 Ctrl 拖动框选（包含遮挡） · Del 删除 · 拖轴移动，Ctrl 精调 · 右拖环视 / 中拖平移 / 滾輪調速（%s%%）/ 中鍵重設速度 · Ctrl+Z/Y 撤销/重做"
 }

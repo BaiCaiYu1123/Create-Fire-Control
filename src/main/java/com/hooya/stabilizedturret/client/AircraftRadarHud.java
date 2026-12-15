@@ -42,6 +42,7 @@ final class AircraftRadarHud {
     private static final float CENTER_Y = PLOT_TOP + PLOT_HEIGHT / 2.0F;
     private static final double MIN_TICKS_PER_PASS = 4.0;
     private static final double MAX_TICKS_PER_PASS = 8.0;
+    static final double MIN_CONTACT_PLOT_MOTION = 0.0001;
     private static final int RANGE_GRID_DIVISIONS = 4;
     private static final double AZIMUTH_GRID_STEP = 15.0;
     private static final double AZIMUTH_GRID_HALF_STROKE = 0.5;
@@ -60,19 +61,22 @@ final class AircraftRadarHud {
     private static final float SCAN_MARK_WIDTH = 5.0F;
     private static final float SCAN_MARK_INSET = 48.0F;
 
-    private static final int BACKGROUND = 0x99000000;
-    private static final int GRID = 0x85FFFFFF;
-    private static final int GRID_RIGHT = 0xADFFFFFF;
+    // Shared by the aircraft scope and the RWR.
+    static final int BACKGROUND = 0x99000000;
+    static final int GRID = 0x85FFFFFF;
+    static final int GRID_RIGHT = 0xADFFFFFF;
+    static final int WHITE = 0xFFFFFFFF;
     private static final int SWEEP = 0x66FFFFFF;
     private static final int RULER = 0x73FFFFFF;
     private static final int HIGHLIGHT = 0x92FFFFFF;
-    private static final int WHITE = 0xFFFFFFFF;
     private static final int SCAN_MARK = 0x4D000000;
     private static final int RADAR_INK = 0xFF010101;
     private static final int TRACK_TICK = 0x6BFFFFFF;
-    private static final int MISSILE_TRACK = 0xFFA5E6D9;
     private static final float MISSILE_DOT_RADIUS = 3.0F;
     private static final float MISSILE_TARGET_RING_RADIUS = 14.0F;
+    private static final float MISSILE_LINK_WIDTH = 2.5F;
+    private static final float MISSILE_LINK_DASH = 13.0F;
+    private static final float MISSILE_LINK_GAP = 5.0F;
     private static final ResourceLocation LABEL_ATLAS = ResourceLocation.fromNamespaceAndPath(
             StabilizedTurret.MOD_ID, "textures/gui/aircraft_radar_labels.png");
     // JetBrains Mono NL. The atlas has outlined and solid white rows.
@@ -85,8 +89,8 @@ final class AircraftRadarHud {
 
     private AircraftRadarHud() {}
 
-    static void renderLive(RenderGuiEvent.Post event, Minecraft minecraft, float partialTick,
-                           AircraftRadarMode mode, @Nullable ClientRadarState.Contact frameContact) {
+    static TargetLockFrame.MotionIndicator renderLive(RenderGuiEvent.Post event, Minecraft minecraft, float partialTick,
+                                                     AircraftRadarMode mode, @Nullable ClientRadarState.Contact frameContact) {
         GuiGraphics graphics = event.getGuiGraphics();
         var window = minecraft.getWindow();
         double width = window.getWidth() / window.getGuiScale();
@@ -115,7 +119,7 @@ final class AircraftRadarHud {
             if (sight != null && (helmet || phase < 0.5)) {
                 drawAcquisitionCue(graphics, sight, !helmet || helmetSearching);
             }
-            return;
+            return contactIndicator(frameContact, target);
         }
         List<PlotContact> contacts = projectContacts(radar, range, sector, partialTick);
         PlotContact selection = contacts.stream().filter(PlotContact::selected).findFirst().orElse(null);
@@ -126,6 +130,13 @@ final class AircraftRadarHud {
             drawScanMarks(graphics, minecraft, partialTick, radar, scan, frameContact);
         }
         render(graphics, placement, scan, contacts, selection, missiles);
+        return contactIndicator(frameContact, selection);
+    }
+
+    private static TargetLockFrame.MotionIndicator contactIndicator(@Nullable ClientRadarState.Contact contact,
+                                                                    @Nullable PlotContact plot) {
+        if (contact == null || plot == null) return TargetLockFrame.MotionIndicator.HIDDEN;
+        return TargetLockFrame.radarMotionIndicator(contact.telemetry().velocity(), plot.dx(), plot.dy());
     }
 
     private static AcquisitionSight acquisitionSight(RenderGuiEvent.Post event, Minecraft minecraft, float partialTick,
@@ -289,7 +300,7 @@ final class AircraftRadarHud {
                 }
                 rect(graphics, x - 5, PLOT_BOTTOM - 2, x + 5, PLOT_BOTTOM, WHITE);
                 drawContact(graphics, target);
-                drawSelection(graphics, x, y, 13, WHITE);
+                drawSelection(graphics, x, y, 13, target.color());
             }
             drawMissiles(graphics, missiles, target == null ? List.of() : List.of(target));
             graphics.flush();
@@ -554,7 +565,8 @@ final class AircraftRadarHud {
             }
             if (selection != null) {
                 drawContact(graphics, selection);
-                drawSelection(graphics, selection.x(), selection.y(), 17.75F, HIGHLIGHT);
+                drawSelection(graphics, selection.x(), selection.y(), 17.75F,
+                        ClientRadarMemory.controllerColor(selection.id(), HIGHLIGHT));
                 rect(graphics, PLOT_RIGHT - 84, selection.y() - 2.5F, PLOT_RIGHT, selection.y() + 2.5F, RULER);
             }
             drawMissiles(graphics, missiles, contacts);
@@ -573,42 +585,51 @@ final class AircraftRadarHud {
             }
         }
         for (PlotMissile missile : missiles) {
-            disk(graphics, missile.x(), missile.y(), MISSILE_DOT_RADIUS, MISSILE_TRACK);
+            disk(graphics, missile.x(), missile.y(), MISSILE_DOT_RADIUS, WHITE);
         }
     }
 
     private static void drawMissileLink(GuiGraphics graphics, PlotMissile missile, PlotContact target) {
         boolean tracking = missile.track().seekerLocked();
-        float targetInset = tracking ? 8.0F : MISSILE_TARGET_RING_RADIUS;
-        if (!tracking) ring(graphics, target.x(), target.y(), MISSILE_TARGET_RING_RADIUS, 1.8F, MISSILE_TRACK);
+        if (!tracking) ring(graphics, target.x(), target.y(), MISSILE_TARGET_RING_RADIUS, 1.8F, WHITE);
 
         float dx = target.x() - missile.x(), dy = target.y() - missile.y();
         float length = Mth.sqrt(dx * dx + dy * dy);
-        float start = MISSILE_DOT_RADIUS + 1.0F;
-        float end = length - targetInset;
-        if (end <= start) return;
+        float start = MISSILE_DOT_RADIUS - MISSILE_LINK_WIDTH * 0.5F;
+        if (length <= start) return;
 
         float ux = dx / length, uy = dy / length;
         double distance = missile.delta().distanceTo(target.delta());
-        float solidFrom = tracking ? start
-                : Mth.clamp(length * (float) (1.0 - ActiveRadarSeeker.RANGE / distance), start, end);
-        for (float dash = start; dash < solidFrom; dash += 11.0F) {
-            drawMissileLinkSegment(graphics, missile, ux, uy, dash, Math.min(dash + 5.0F, solidFrom));
+        if (tracking || distance <= ActiveRadarSeeker.RANGE) {
+            drawMissileLinkSegment(graphics, missile, ux, uy, start, length);
+            return;
         }
-        if (end > solidFrom) drawMissileLinkSegment(graphics, missile, ux, uy, solidFrom, end);
+
+        float end = length - MISSILE_TARGET_RING_RADIUS - 2.0F;
+        if (end <= start) return;
+        float solidTo = Mth.clamp(length * (float) (ActiveRadarSeeker.RANGE / distance), start, end);
+        if (solidTo > start) drawMissileLinkSegment(graphics, missile, ux, uy, start, solidTo);
+
+        float firstDash = solidTo + MISSILE_LINK_GAP;
+        for (float dashEnd = end; dashEnd > firstDash; dashEnd -= MISSILE_LINK_DASH + MISSILE_LINK_GAP) {
+            drawMissileLinkSegment(graphics, missile, ux, uy, Math.max(dashEnd - MISSILE_LINK_DASH, firstDash), dashEnd);
+        }
     }
 
     private static void drawMissileLinkSegment(GuiGraphics graphics, PlotMissile missile, float ux, float uy,
                                                float from, float to) {
-        line(graphics, missile.x() + ux * from, missile.y() + uy * from,
-                missile.x() + ux * to, missile.y() + uy * to, 1.8F, MISSILE_TRACK);
+        float x1 = missile.x() + ux * from, y1 = missile.y() + uy * from;
+        float x2 = missile.x() + ux * to, y2 = missile.y() + uy * to;
+        float nx = -uy * MISSILE_LINK_WIDTH * 0.5F;
+        float ny = ux * MISSILE_LINK_WIDTH * 0.5F;
+        quad(graphics, x1 - nx, y1 - ny, x2 - nx, y2 - ny, x2 + nx, y2 + ny, x1 + nx, y1 + ny, WHITE);
     }
 
     private static void drawContact(GuiGraphics graphics, PlotContact contact) {
         graphics.pose().pushPose();
         graphics.pose().translate(contact.x(), contact.y(), 0.0F);
         int color = contact.color();
-        if (Math.hypot(contact.dx(), contact.dy()) > 0.0001) {
+        if (Math.hypot(contact.dx(), contact.dy()) > MIN_CONTACT_PLOT_MOTION) {
             graphics.pose().mulPose(Axis.ZP.rotation((float) Math.atan2(contact.dx(), -contact.dy())));
             line(graphics, 0, -32.0F, 0, -18.0F, 2.8F, color);
         }
@@ -752,8 +773,8 @@ final class AircraftRadarHud {
         line(graphics, x1, y1, x2, y2, width, color, 0.0F);
     }
 
-    private static void line(GuiGraphics graphics, float x1, float y1, float x2, float y2, float width, int color,
-                             float feather) {
+    static void line(GuiGraphics graphics, float x1, float y1, float x2, float y2, float width, int color,
+                     float feather) {
         float length = Mth.sqrt(Mth.square(x2 - x1) + Mth.square(y2 - y1));
         float radius = (width - feather) * 0.5F;
         if (length < 0.001F) {
@@ -830,8 +851,8 @@ final class AircraftRadarHud {
         quad(graphics, ax, ay, bx, by, cx, cy, dx, dy, color, color & 0x00FFFFFF);
     }
 
-    private static void quad(GuiGraphics graphics, float ax, float ay, float bx, float by,
-                             float cx, float cy, float dx, float dy, int inner, int outer) {
+    static void quad(GuiGraphics graphics, float ax, float ay, float bx, float by,
+                     float cx, float cy, float dx, float dy, int inner, int outer) {
         Matrix4f pose = graphics.pose().last().pose();
         VertexConsumer vertices = graphics.bufferSource().getBuffer(RenderType.gui());
         vertices.addVertex(pose, ax, ay, 0).setColor(inner);

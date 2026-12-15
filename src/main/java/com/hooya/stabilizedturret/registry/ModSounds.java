@@ -36,6 +36,8 @@ public final class ModSounds {
             register("engine.abrams.engine_start");
     public static final DeferredHolder<SoundEvent, SoundEvent> ABRAMS_ENGINE_STOP =
             register("engine.abrams.engine_stop");
+    public static final DeferredHolder<SoundEvent, SoundEvent> MEDIUM_CANNON_BREECH_OPEN =
+            register("medium_cannon_breech_open");
     public static final DeferredHolder<SoundEvent, SoundEvent> MZ_LOADER =
             register("mz_loader");
     public static final DeferredHolder<SoundEvent, SoundEvent> TYPE_10_LOADER =

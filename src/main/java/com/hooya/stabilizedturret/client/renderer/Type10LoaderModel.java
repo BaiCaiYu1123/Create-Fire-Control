@@ -34,6 +34,13 @@ public final class Type10LoaderModel extends GeoModel<Type10LoaderBlockEntity> {
     }
 
     @Override
+    public void handleAnimations(Type10LoaderBlockEntity loader, long id, AnimationState<Type10LoaderBlockEntity> state,
+                                 float partialTick) {
+        loader.sampleAnimationTime(partialTick);
+        super.handleAnimations(loader, id, state, partialTick);
+    }
+
+    @Override
     public void setCustomAnimations(Type10LoaderBlockEntity loader, long instanceId,
                                     AnimationState<Type10LoaderBlockEntity> state) {
         super.setCustomAnimations(loader, instanceId, state);

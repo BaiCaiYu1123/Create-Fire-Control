@@ -50,7 +50,8 @@ final class InfraredHemisphereClientChecks {
             Vec3 circle = frame.rangeHudCircle();
             if (stage == 0 && (limited == null || limited.x != sx || circle == null || Math.abs(circle.z - InfraredGeometry.RADIUS) > 1e-6))
                 throw new AssertionError("Reference-sized finite circular guide or on-disc seeker missing");
-            if (stage >= 1 && stage <= 3) {
+            if (stage >= 2 && circle != null) throw new AssertionError("Nose behind camera produced a guide");
+            if (stage == 1) {
                 if (circle == null || limited == null || Math.hypot(limited.x - circle.x, limited.y - circle.y) > circle.z + 1e-6
                         || circle.z <= InfraredGeometry.RADIUS || circle.z > 4 * InfraredGeometry.RADIUS)
                     throw new AssertionError("Circular guide or constrained centre mismatch at view angle " + angle + ": " + limited + "/" + circle);

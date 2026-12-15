@@ -55,7 +55,12 @@ public final class BearingServoMath {
                 effective * 3600.0);
     }
 
-    public record Motor(double stiffness, double damping, double maxTorque) {}
+    public record Motor(double stiffness, double damping, double maxTorque) {
+        /** Shorter response at the same damping ratio and torque limit. */
+        Motor forHeadAimStop() {
+            return new Motor(4.0 * stiffness, 2.0 * damping, maxTorque);
+        }
+    }
 
     /** Position + velocity feed-forward through Sable's position-only motor API. */
     public static double servoGoal(double position, double positionRate, double velocityRate,
@@ -167,9 +172,15 @@ public final class BearingServoMath {
 
     /** Finish braking against the acquired world target; an opposing carrier must not keep acquisition alive. */
     public static boolean followParentDuringTraverse(double headError, double maxSpeed, double dt) {
-        double acceleration = traverseAcceleration(maxSpeed);
-        double landing = Math.max(1e-6, maxSpeed * dt + maxSpeed * maxSpeed / (2.0 * acceleration));
-        return maxSpeed > 0.0 && Math.abs(headError) > landing;
+        return followParentDuringTraverse(headError, maxSpeed, dt, false);
+    }
+
+    static boolean followParentDuringTraverse(double headError, double maxSpeed, double dt, boolean constantSpeed) {
+        double landing = maxSpeed * dt;
+        if (!constantSpeed) {
+            landing += maxSpeed * maxSpeed / (2.0 * traverseAcceleration(maxSpeed));
+        }
+        return maxSpeed > 0.0 && Math.abs(headError) > Math.max(1e-6, landing);
     }
 
     static double traverseAcceleration(double maxSpeed) {
@@ -276,18 +287,32 @@ public final class BearingServoMath {
             return advanceWithAcceleration(error, maxSpeed, dt, traverseAcceleration(maxSpeed));
         }
 
+        /** Use the speed limit until the last step, then hold the exact target. */
+        public double advanceAtSpeed(double error, double maxSpeed, double dt) {
+            if (dt <= 0.0 || maxSpeed <= 0.0 || Math.abs(error) < 1e-8) {
+                reset();
+                return 0.0;
+            }
+            if (Math.abs(error) <= maxSpeed * dt) {
+                reset();
+                return error;
+            }
+            velocity = Math.copySign(maxSpeed, error);
+            return velocity * dt;
+        }
+
         /** Disabled stabilization uses a visible ramp on both starting and stopping. */
         public double advanceDamped(double error, double maxSpeed, double dt) {
             return advanceWithAcceleration(error, maxSpeed, dt, Math.max(1e-6, maxSpeed / 0.8));
         }
 
-        double advanceWithAcceleration(double error, double maxSpeed, double dt, double acceleration) {
+        private double advanceWithAcceleration(double error, double maxSpeed, double dt, double acceleration) {
             maxSpeed = Math.max(0.0, maxSpeed);
             if (dt <= 0.0 || maxSpeed == 0.0 || Math.abs(error) < 1e-8) {
                 reset();
                 return 0.0;
             }
-            velocity=Math.clamp(velocity,-maxSpeed,maxSpeed);
+            velocity = Math.clamp(velocity, -maxSpeed, maxSpeed);
             double brakingSpeed = Math.sqrt(2.0 * acceleration * Math.abs(error)
                     + acceleration * acceleration * dt * dt) - acceleration * dt;
             double requested = Math.copySign(Math.min(maxSpeed, brakingSpeed), error);

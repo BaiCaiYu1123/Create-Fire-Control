@@ -58,6 +58,14 @@ public final class ClientPayloadHandlers {
         ScopeAmmoHud.accept(payload);
     }
 
+    public static void handleScopeAmmo(com.hooya.stabilizedturret.network.ScopeAmmoPayload.Selected payload) {
+        ScopeAmmoHud.accept(payload.ammo());
+    }
+
+    public static void handleAmmoSelection(com.hooya.stabilizedturret.network.AmmoSelectionPayload payload) {
+        AmmoSelectionHud.accept(payload.ammo());
+    }
+
     public static void handleAimGroups(AimGroupSessionPayload payload) {
         ClientAimState.acceptAimGroups(payload);
     }

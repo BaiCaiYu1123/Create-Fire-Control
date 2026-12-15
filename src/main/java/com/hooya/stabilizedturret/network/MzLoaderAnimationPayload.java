@@ -18,8 +18,9 @@ public record MzLoaderAnimationPayload(
         BlockPos pos,
         UUID subLevelId,
         long playUntilTick,
-        int slots,
+        byte[] visuals,
         int wheelIndex,
+        int target,
         boolean consumePending
 ) implements CustomPacketPayload {
     public static final Type<MzLoaderAnimationPayload> TYPE = new Type<>(
@@ -32,8 +33,9 @@ public record MzLoaderAnimationPayload(
         buffer.writeBoolean(payload.subLevelId != null);
         if (payload.subLevelId != null) buffer.writeUUID(payload.subLevelId);
         buffer.writeVarLong(payload.playUntilTick);
-        buffer.writeVarInt(payload.slots);
+        buffer.writeByteArray(payload.visuals);
         buffer.writeVarInt(payload.wheelIndex);
+        buffer.writeByte(payload.target);
         buffer.writeBoolean(payload.consumePending);
     }
 
@@ -41,8 +43,8 @@ public record MzLoaderAnimationPayload(
         BlockPos pos = buffer.readBlockPos();
         UUID subLevelId = buffer.readBoolean() ? buffer.readUUID() : null;
         return new MzLoaderAnimationPayload(
-                pos, subLevelId, buffer.readVarLong(), buffer.readVarInt(),
-                buffer.readVarInt(), buffer.readBoolean());
+                pos, subLevelId, buffer.readVarLong(), buffer.readByteArray(24),
+                buffer.readVarInt(), buffer.readByte(), buffer.readBoolean());
     }
 
     public static void handle(MzLoaderAnimationPayload payload, IPayloadContext context) {

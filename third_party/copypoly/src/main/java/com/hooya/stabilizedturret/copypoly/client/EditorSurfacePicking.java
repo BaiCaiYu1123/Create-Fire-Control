@@ -18,7 +18,7 @@ final class EditorSurfacePicking {
         }
         return hit<0?null:new TriangleHit(hit,nearest);
     }
-    private static double distance(Vec3 origin,Vec3 direction,Vec3 a,Vec3 b,Vec3 c) {
+    static double distance(Vec3 origin,Vec3 direction,Vec3 a,Vec3 b,Vec3 c) {
         Vec3 e=b.subtract(a),f=c.subtract(a),h=direction.cross(f);
         double det=e.dot(h);if(Math.abs(det)<1e-10)return -1;
         Vec3 s=origin.subtract(a);double u=s.dot(h)/det;if(u< -1e-8 || u>1+1e-8)return -1;

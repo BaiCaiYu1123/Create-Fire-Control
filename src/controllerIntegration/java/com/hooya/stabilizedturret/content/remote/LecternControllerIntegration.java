@@ -49,7 +49,7 @@ final class LecternControllerIntegration {
         var saved=mounted.saveWithoutMetadata(level.registryAccess());
         var restored=new WirelessLecternControllerBlockEntity(pos,mounted.getBlockState());restored.loadWithComponents(saved,level.registryAccess());
         require(ControllerSettings.data(restored.controller()).equals(settings)&&!restored.inUse(),"world save restores configured controller in idle state");
-        checkAnimation(restored);
+        checkKeycaps(restored);
         if(ControllerWireBridge.available()&&net.neoforged.fml.ModList.get().isLoaded("sable_schematic_api"))BlueprintChecks.run(level,mounted,hub);
         ControllerSessions.useLectern(player,mounted);Object session=session(player);
         require(session!=null&&mounted.inUse(),"empty hand activates the mounted controller");
@@ -108,20 +108,18 @@ final class LecternControllerIntegration {
         Field field=ControllerSessions.class.getDeclaredField("SESSIONS");field.setAccessible(true);
         return ((Map<UUID,Object>)field.get(null)).get(player.getUUID());
     }
-    private static void checkAnimation(WirelessLecternControllerBlockEntity mounted) {
+    private static void checkKeycaps(WirelessLecternControllerBlockEntity mounted) {
         UUID user=UUID.randomUUID();
-        require(mounted.animationTime(0,1.5)==1.5,"idle lectern starts at the folded final frame");
-        mounted.beginUsing(user);require(mounted.animationTime(10,1.5)==1.5,"activation starts unfolding from the idle pose");
-        require(mounted.animationTime(20,1.5)==1,"lectern plays the original animation backwards");
+        require(!mounted.inUse() && mounted.visualPressed().isEmpty(), "idle keyboard has no pressed keys");
+        mounted.beginUsing(user);
+        require(mounted.inUse() && mounted.visualPressed().isEmpty(), "activation is immediate");
         mounted.updateVisualInputs(Set.of("key_87"));
-        require(mounted.animationTime(25,1.5)==.75,"key updates keep the opening animation time");
-        mounted.endUsing(user);require(mounted.animationTime(25,1.5)==.75,"exit reverses smoothly from an unfinished opening");
-        require(mounted.animationTime(35,1.5)==1.25,"lectern exit plays forwards");
-        require(mounted.animationTime(55,1.5)==1.5,"lectern exit returns to the final frame");
-        mounted.beginUsing(user);mounted.animationTime(60,1.5);
-        require(mounted.animationTime(95,1.5)==0,"fully opened lectern reaches the independent keycap pose");
+        require(mounted.visualPressed().equals(Set.of("key_87")), "input updates immediately depress a key");
+        mounted.endUsing(UUID.randomUUID());
+        require(mounted.inUse() && !mounted.visualPressed().isEmpty(), "unrelated users cannot clear keycaps");
         mounted.endUsing(user);
-        System.out.println("PASS: lectern opening, input updates, interrupted transition and closing animation");
+        require(!mounted.inUse() && mounted.visualPressed().isEmpty(), "exit releases keycaps");
+        System.out.println("PASS: lectern keycap activation, input updates and release");
     }
     private static void input(ServerPlayer player,Object session,Set<String> keys)throws Exception {
         Field nonce=session.getClass().getDeclaredField("nonce");nonce.setAccessible(true);

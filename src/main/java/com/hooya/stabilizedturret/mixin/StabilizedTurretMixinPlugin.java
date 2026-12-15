@@ -190,6 +190,7 @@ public final class StabilizedTurretMixinPlugin implements IMixinConfigPlugin {
 
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
+        if (!cbcModernWarfareLoaded && targetClassName.startsWith("riftyboi.cbcmodernwarfare.")) return false;
         if (mixinClassName.endsWith(".FtbUltimineArmorRepairMixin")) {
             return isModLoaded("ftbultimine") && hasMethod(targetClassName, "dispatchRightClick",
                     "(Ldev/ftb/mods/ftbultimine/api/shape/ShapeContext;Lnet/minecraft/world/InteractionHand;"
@@ -288,6 +289,10 @@ public final class StabilizedTurretMixinPlugin implements IMixinConfigPlugin {
             return needsCbcPartialBlockDamageIntBridge;
         }
         if (CBC_SCREEN_SHAKE_MIXIN.equals(mixinClassName)) return createBigCannonsLoaded;
+        if (mixinClassName.endsWith(".FoldingMagazineFpsOptimizerMixin")) {
+            return isModLoaded("createfpsoptimizer") && hasMethod(targetClassName, "shouldRender",
+                    "(Lnet/minecraft/world/level/block/entity/BlockEntity;)Z");
+        }
         if (mixinClassName.endsWith(".CbcFpsOptimizerParticleMixin")) {
             return createBigCannonsLoaded && isModLoaded("createfpsoptimizer")
                     && hasMethod("dev.noxora.createfpsoptimizer.OptimizationController", "allowParticle",
@@ -300,6 +305,10 @@ public final class StabilizedTurretMixinPlugin implements IMixinConfigPlugin {
             return terminalBallisticsMzHookAvailable;
         }
         if (CBC_MW_ROTARY_CANNON_MIXIN.equals(mixinClassName)) return cbcModernWarfareLoaded;
+        if (mixinClassName.endsWith(".LetItWalkMediumCannonSoundMixin")) {
+            return cbcModernWarfareLoaded && createBigCannonsLoaded && isModLoaded("let_it_walk");
+        }
+        if (mixinClassName.endsWith(".client.MediumCannonBarrelRenderMixin")) return cbcModernWarfareLoaded;
         if (CBC_MW_LOADER_MIXIN.equals(mixinClassName)
                 || CBC_APFSDS_SYNC_MIXIN.equals(mixinClassName)
                 || CBC_APFSDS_CLIENT_SYNC_MIXIN.equals(mixinClassName)

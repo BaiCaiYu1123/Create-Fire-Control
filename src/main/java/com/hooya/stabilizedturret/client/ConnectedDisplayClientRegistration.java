@@ -23,6 +23,7 @@ public final class ConnectedDisplayClientRegistration{
   e.registerBlockEntityRenderer(ModBlockEntities.ZTZ99A_DIESEL_ENGINE.get(),Ztz99aDieselEngineRenderer::new);
   e.registerBlockEntityRenderer(ModBlockEntities.TIGER_I_ENGINE.get(),com.hooya.stabilizedturret.client.renderer.TigerIEngineRenderer::new);
   e.registerBlockEntityRenderer(ModBlockEntities.MZ_LOADER.get(),MzLoaderRenderer::new);
+  e.registerBlockEntityRenderer(ModBlockEntities.MZ_LOADER_NEW.get(),context -> new MzLoaderRenderer(context, true));
   e.registerBlockEntityRenderer(ModBlockEntities.AZ_LOADER.get(),AzLoaderRenderer::new);
   e.registerBlockEntityRenderer(ModBlockEntities.TYPE_10_LOADER.get(),com.hooya.stabilizedturret.client.renderer.Type10LoaderRenderer::new);
  e.registerBlockEntityRenderer(

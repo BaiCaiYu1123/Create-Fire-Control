@@ -10,6 +10,8 @@ final class ArmorMeshSimplifier {
         var points=source.vertices();var protect=new HashSet<Integer>();
         if(reference!=null)for(int i=0;i<points.size();i++)for(int j=0;j<reference.vertices().size();j++)
             if(reference.kinds().get(j)>=0&&points.get(i).distanceToSqr(reference.vertices().get(j))<1e-16){protect.add(i);break;}
+        for (var face : source.appearances().keySet()) for (int vertex : face.indices()) protect.add(vertex);
+        for (var face : source.materials().faces()) for (int vertex : face.indices()) protect.add(vertex);
         var faces=contract(points,source.triangles(),protect,1e-9);
         var used=new HashSet<Integer>();for(var t:faces)for(int i:t.indices())used.add(i);
         var result=new ArrayList<Vec3>();var kinds=new ArrayList<Integer>();var mapping=new HashMap<Integer,Integer>();var referenceMap=new HashMap<Integer,Integer>();
@@ -21,7 +23,12 @@ final class ArmorMeshSimplifier {
         for(int i=0;i<points.size();i++)if(used.contains(i)&&!mapping.containsKey(i)){mapping.put(i,result.size());result.add(points.get(i));kinds.add(reference==null?0:2);}
         var triangles=faces.stream().map(t->new Triangle(mapping.get(t.a()),mapping.get(t.b()),mapping.get(t.c()))).toList();
         var guides=new ArrayList<Edge>();if(reference!=null)for(var e:reference.guides())if(referenceMap.containsKey(e.a())&&referenceMap.containsKey(e.b()))guides.add(new Edge(referenceMap.get(e.a()),referenceMap.get(e.b())));
-        return new EditableArmorMesh(result,triangles,kinds,guides);
+        if (source.appearances().isEmpty() && source.materials().empty()) return new EditableArmorMesh(result,triangles,kinds,guides);
+        int[] remap = new int[points.size()];
+        Arrays.fill(remap,-1);
+        mapping.forEach((from,to) -> remap[from]=to);
+        return new EditableArmorMesh(result,triangles,kinds,guides,source.reindexAppearances(remap),
+            source.materials().reindex(i -> remap[i]));
     }
     static EditableArmorMesh simplify(EditableArmorMesh source) {
         boolean closed = isValid(source);
@@ -30,12 +37,17 @@ final class ArmorMeshSimplifier {
             protectedVertices.add(g.a());
             protectedVertices.add(g.b());
         }
+        for (var face : source.appearances().keySet())
+            for (int vertex : face.indices()) protectedVertices.add(vertex);
+        for (var face : source.materials().faces())
+            for (int vertex : face.indices()) protectedVertices.add(vertex);
         var faces = contract(source.vertices(),source.triangles(),protectedVertices,1e-12,!closed);
         Set<Integer> used = new HashSet<>(protectedVertices);
         for (var t : faces) for (int id : t.indices()) used.add(id);
         if (used.size() == source.vertices().size()) return source;
 
         int[] index = new int[source.vertices().size()];
+        Arrays.fill(index,-1);
         var vertices = new ArrayList<Vec3>();
         var kinds = new ArrayList<Integer>();
         for (int i = 0; i < index.length; i++) if (used.contains(i)) {
@@ -45,7 +57,8 @@ final class ArmorMeshSimplifier {
         }
         var simplified = new EditableArmorMesh(vertices,
             faces.stream().map(t -> new Triangle(index[t.a()],index[t.b()],index[t.c()])).toList(),
-            kinds,source.guides().stream().map(e -> new Edge(index[e.a()],index[e.b()])).toList());
+            kinds,source.guides().stream().map(e -> new Edge(index[e.a()],index[e.b()])).toList(),
+            source.reindexAppearances(index),source.materials().reindex(i -> index[i]));
         return closed && !isValid(simplified) ? source : simplified;
     }
 

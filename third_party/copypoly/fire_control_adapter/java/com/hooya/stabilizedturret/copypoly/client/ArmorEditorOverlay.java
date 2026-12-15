@@ -11,6 +11,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.renderer.*;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.packs.resources.ResourceProvider;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.client.event.RegisterShadersEvent;
 import org.joml.Matrix4f;
@@ -30,16 +31,33 @@ final class ArmorEditorOverlay extends RenderType {
             CompositeState.builder().setShaderState(new ShaderStateShard(()->shader)).setDepthTestState(LEQUAL_DEPTH_TEST)
                     .setCullState(NO_CULL).setWriteMaskState(DEPTH_WRITE).createCompositeState(false));
     private static final double BIAS=.000025;
+    private static final float POINT_CONTACT=1f/16;
+    private static final float POINT_FADE_END=2f/16;
     private RenderTarget depth;
     private int guiWidth,guiHeight;
+    private float inverseDepthScale,inverseDepthOffset;
     private final Map<Long,Float> samples=new HashMap<>();
     private ArmorEditorOverlay(String name,VertexFormat format,VertexFormat.Mode mode,int size,boolean crumbling,boolean sorting,Runnable setup,Runnable clear){super(name,format,mode,size,crumbling,sorting,setup,clear);}
     ArmorEditorOverlay(){this("unused",DefaultVertexFormat.POSITION_TEX_COLOR,VertexFormat.Mode.QUADS,256,false,false,()->{},()->{});}
     static void register(RegisterShadersEvent event) throws IOException {
-        event.registerShader(new ShaderInstance(event.getResourceProvider(),ResourceLocation.fromNamespaceAndPath("create_fire_control","armor_overlay"),DefaultVertexFormat.POSITION_TEX_COLOR),value->shader=value);
+        event.registerShader(new OverlayShader(event.getResourceProvider()),value->shader=value);
     }
-    void capture(int width,int height) {
+    private static final class OverlayShader extends ShaderInstance {
+        private OverlayShader(ResourceProvider resources) throws IOException {
+            super(resources,ResourceLocation.fromNamespaceAndPath("create_fire_control","armor_overlay"),DefaultVertexFormat.POSITION_TEX_COLOR);
+        }
+
+        // Veil adds these methods to ShaderInstance at runtime. This GUI shader has no world buffers.
+        public boolean veil$swapBuffers(int buffers) { return false; }
+        public Collection<ResourceLocation> veil$getShaderSources() { return List.of(); }
+    }
+    void capture(int width,int height,Matrix4f projection) {
         var source=target(width,height);
+        // The inverse projection gives 1/clip.w from the sampled window depth.
+        // Minecraft's perspective maps clip.w to forward distance in blocks.
+        var inverse=projection.invert(new Matrix4f());
+        inverseDepthScale=2*inverse.m23();
+        inverseDepthOffset=inverse.m33()-inverse.m23();
         depth.copyDepthFrom(source);source.bindWrite(false);
     }
     private RenderTarget target(int width,int height) {
@@ -52,6 +70,7 @@ final class ArmorEditorOverlay extends RenderType {
     }
     void preview(GuiGraphics graphics,int width,int height,List<Vec3[]> triangles) {
         if(shader==null)return;graphics.flush();var main=target(width,height);
+        inverseDepthScale=0;
         depth.clear(Minecraft.ON_OSX);writeDepth(graphics,triangles,main);
     }
     void occlude(GuiGraphics graphics,List<Vec3[]> triangles) {
@@ -69,20 +88,44 @@ final class ArmorEditorOverlay extends RenderType {
         int x=(int)Math.floor(p.x*depth.width/guiWidth),y=depth.height-1-(int)Math.floor(p.y*depth.height/guiHeight);
         if(x<0 || x>=depth.width || y<0 || y>=depth.height)return false;
         long key=(long)x<<32|y&0xffffffffL;
-        float scene=samples.computeIfAbsent(key,ignored->{
-            int previous=GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
-            try(var stack=MemoryStack.stackPush()) {
-                var value=stack.mallocFloat(1);GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER,depth.frameBufferId);
-                GL11.glReadPixels(x,y,1,1,GL11.GL_DEPTH_COMPONENT,GL11.GL_FLOAT,value);return value.get(0);
-            }finally{GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER,previous);}
-        });
+        float scene=samples.computeIfAbsent(key,ignored->sampleDepth(x,y,1,1));
         return p.z*.5+.5<=scene+BIAS;
+    }
+    boolean pointVisible(Vec3 p) {
+        if (p==null || depth==null || guiWidth<=0 || guiHeight<=0) return false;
+        double x=p.x*depth.width/guiWidth, y=(1-p.y/guiHeight)*depth.height;
+        if (x<0 || x>=depth.width || y<=0 || y>depth.height) return false;
+
+        // Match the shader's four texel centers around the vertex. At a silhouette,
+        // the neighboring depth may be farther away even when the nearest tap is on the mesh.
+        int pixelX=(int)Math.floor(x-.5), pixelY=(int)Math.floor(y-.5);
+        int left=Math.max(0,pixelX), bottom=Math.max(0,pixelY);
+        int right=Math.min(depth.width-1,pixelX+1), top=Math.min(depth.height-1,pixelY+1);
+        float point=(float)(p.z*.5+.5);
+        float scene=sampleDepth(left,bottom,right-left+1,top-bottom+1);
+        if (inverseDepthScale>=0) return point<=scene+BIAS;
+        if (point<=scene) return true;
+        float pointDistance=1/(inverseDepthScale*point+inverseDepthOffset);
+        float surfaceDistance=1/(inverseDepthScale*scene+inverseDepthOffset);
+        return pointDistance-surfaceDistance<POINT_FADE_END;
+    }
+    private float sampleDepth(int x,int y,int width,int height) {
+        int previous=GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
+        try(var stack=MemoryStack.stackPush()) {
+            var values=stack.mallocFloat(width*height);
+            GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER,depth.frameBufferId);
+            GL11.glReadPixels(x,y,width,height,GL11.GL_DEPTH_COMPONENT,GL11.GL_FLOAT,values);
+            float farthest=0;
+            for(int i=0;i<values.capacity();i++)farthest=Math.max(farthest,values.get(i));
+            return farthest;
+        }finally{GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER,previous);}
     }
     boolean begin(GuiGraphics graphics,boolean xray) {
         if(depth==null || shader==null)return false;
         graphics.flush();shader.setSampler("SceneDepth",depth.getDepthTextureId());
         shader.safeGetUniform("DepthPass").set(0f);
         shader.safeGetUniform("Xray").set(xray?1f:0f);shader.safeGetUniform("DepthBias").set((float)BIAS);
+        shader.safeGetUniform("PointDepth").set(inverseDepthScale,inverseDepthOffset,POINT_CONTACT,POINT_FADE_END);
         shader.safeGetUniform("ViewportSize").set((float)depth.width,(float)depth.height);return true;
     }
     private record Paint(GuiGraphics graphics,Vec3 a,Vec3 b,float anchorX,float anchorY) {

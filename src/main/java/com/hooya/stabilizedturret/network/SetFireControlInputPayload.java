@@ -13,11 +13,13 @@ import net.minecraft.world.item.ItemStack;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 
-/** Negative kinds edit radar keys or frequency items; 0/1/2 map normal/advanced/wireless terminals. */
+/** Negative kinds edit frequencies or radar inputs; 0/1/2 map normal/advanced/wireless terminals. */
 public record SetFireControlInputPayload(BlockPos pos, int action, int kind, String key,
                                          ItemStack first, ItemStack second) implements CustomPacketPayload {
     public static final Type<SetFireControlInputPayload> TYPE = new Type<>(ResourceLocation.fromNamespaceAndPath(StabilizedTurret.MOD_ID,"set_fire_control_input"));
     public static final int AIRCRAFT_RADAR_KEY = -2;
+    public static final int AIRCRAFT_RADAR_FREQUENCY = -3;
+    public static final int AIRCRAFT_RADAR_ADVANCED_KEY = -4;
     public static final StreamCodec<RegistryFriendlyByteBuf,SetFireControlInputPayload> STREAM_CODEC=StreamCodec.of(
         (b,p)->{b.writeBlockPos(p.pos);b.writeVarInt(p.action);b.writeVarInt(p.kind);b.writeUtf(p.key,64);
             ItemStack.OPTIONAL_STREAM_CODEC.encode(b,p.first);ItemStack.OPTIONAL_STREAM_CODEC.encode(b,p.second);},
@@ -28,9 +30,22 @@ public record SetFireControlInputPayload(BlockPos pos, int action, int kind, Str
             if(!(context.player() instanceof ServerPlayer player)||!C2SWriteAuthorization.canEditNearby(player,p.pos)
                     ||!(player.level().getBlockEntity(p.pos) instanceof StabilizerControllerBlockEntity controller))return;
             boolean accepted=false;
-            if (p.kind == AIRCRAFT_RADAR_KEY) {
+            if (p.kind == AIRCRAFT_RADAR_KEY || p.kind == AIRCRAFT_RADAR_FREQUENCY
+                    || p.kind == AIRCRAFT_RADAR_ADVANCED_KEY) {
                 if (p.action >= 0 && p.action < AircraftRadarKeys.ACTIONS.size()) {
-                    accepted = controller.setAircraftRadarKey(AircraftRadarKeys.ACTIONS.get(p.action), p.key);
+                    var action = AircraftRadarKeys.ACTIONS.get(p.action);
+                    if (p.kind == AIRCRAFT_RADAR_FREQUENCY) {
+                        accepted = controller.setAircraftRadarFrequency(action,
+                                ControllerSettings.normalize(p.first), ControllerSettings.normalize(p.second));
+                    } else {
+                        var type = p.kind == AIRCRAFT_RADAR_KEY
+                                ? RemoteControllerCompat.Type.WIRELESS : RemoteControllerCompat.Type.ADVANCED;
+                        if (p.key.isEmpty() || RemoteTerminalDetector.hasTerminal(controller, player.level(), type)) {
+                            accepted = type == RemoteControllerCompat.Type.WIRELESS
+                                    ? controller.setAircraftRadarKey(action, p.key)
+                                    : controller.setAircraftRadarAdvancedKey(action, p.key);
+                        }
+                    }
                 }
             } else if(p.action>=0&&p.action<StabilizerControllerBlockEntity.INPUT_ACTION_COUNT) {
                 if(p.kind==-1) {

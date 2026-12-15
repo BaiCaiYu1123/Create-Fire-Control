@@ -25,6 +25,7 @@ import java.util.Collections;
 import java.util.Map;
 import java.util.UUID;
 import java.util.WeakHashMap;
+import java.util.function.Supplier;
 
 /** Optional CBC/CBC Neo Warfare bridge with no hard dependency. */
 @EventBusSubscriber(modid = StabilizedTurret.MOD_ID)
@@ -32,10 +33,10 @@ public final class CannonMountCompat {
     private static final long FIRE_REQUEST_GRACE_TICKS = 2L;
     private static final Map<BlockEntity, Boolean> VIRTUAL_FIRE_STATES =
             Collections.synchronizedMap(new WeakHashMap<>());
-    private static final Map<BlockEntity, Long> ACTIVE_FIRE_REQUESTS =
+    private static final Map<BlockEntity, FireRequest> ACTIVE_FIRE_REQUESTS =
             Collections.synchronizedMap(new WeakHashMap<>());
-    private static final Map<BlockEntity, Integer> ACTIVE_FIRE_POWERS =
-            Collections.synchronizedMap(new WeakHashMap<>());
+
+    private record FireRequest(long tick, int power, @Nullable Runnable onShot) {}
 
     public static boolean isCannonMount(BlockEntity blockEntity) {
         return findNoArgMethod(blockEntity.getClass(), "getContraption") != null
@@ -131,6 +132,11 @@ public final class CannonMountCompat {
     /** Supplies a virtual redstone signal with a configurable firing strength. */
     public static boolean setAutomaticFire(
             Level level, BindingRef ref, boolean powered, int firePower) {
+        return setAutomaticFire(level, ref, powered, firePower, null);
+    }
+
+    public static boolean setAutomaticFire(
+            Level level, BindingRef ref, boolean powered, int firePower, @Nullable Runnable onShot) {
         BlockEntity mount = ref == null ? null : ref.resolve(level);
         if (mount == null || getMountedCannon(mount) == null) return false;
         if (powered) {
@@ -139,9 +145,8 @@ public final class CannonMountCompat {
             // A Sable-mounted cannon can live in a sub-level whose game time
             // pauses or lags behind another vehicle sub-level in multiplayer.
             // Server tick count is the shared clock for every mounted cannon.
-            ACTIVE_FIRE_REQUESTS.put(mount,
-                    (long) mountLevel.getServer().getTickCount());
-            ACTIVE_FIRE_POWERS.put(mount, Math.max(1, Math.min(15, firePower)));
+            ACTIVE_FIRE_REQUESTS.put(mount, new FireRequest(mountLevel.getServer().getTickCount(),
+                    Math.clamp(firePower, 1, 15), onShot));
             return true;
         }
 
@@ -150,10 +155,8 @@ public final class CannonMountCompat {
         // bridge previously asserted the virtual fire signal.
         if (ACTIVE_FIRE_REQUESTS.remove(mount) == null
                 && !Boolean.TRUE.equals(VIRTUAL_FIRE_STATES.get(mount))) {
-            ACTIVE_FIRE_POWERS.remove(mount);
             return true;
         }
-        ACTIVE_FIRE_POWERS.remove(mount);
         return applyVirtualFireSignal(mount, false);
     }
 
@@ -168,27 +171,25 @@ public final class CannonMountCompat {
         synchronized (ACTIVE_FIRE_REQUESTS) {
             var iterator = ACTIVE_FIRE_REQUESTS.entrySet().iterator();
             while (iterator.hasNext()) {
-                Map.Entry<BlockEntity, Long> entry = iterator.next();
+                Map.Entry<BlockEntity, FireRequest> entry = iterator.next();
                 BlockEntity mount = entry.getKey();
+                FireRequest request = entry.getValue();
                 Level level = mount == null ? null : mount.getLevel();
                 boolean live = mount != null
                         && !mount.isRemoved()
                         && level != null
                         && level.getServer() == event.getServer()
                         && getMountedCannon(mount) != null
-                        && isFireRequestFresh(entry.getValue(), now);
+                        && isFireRequestFresh(request.tick(), now);
                 if (!live) {
                     if (mount != null
                             && Boolean.TRUE.equals(VIRTUAL_FIRE_STATES.get(mount))) {
                         applyVirtualFireSignal(mount, false);
                     }
-                    ACTIVE_FIRE_POWERS.remove(mount);
                     iterator.remove();
                     continue;
                 }
-                if (!applyVirtualFireSignal(mount, true,
-                        ACTIVE_FIRE_POWERS.getOrDefault(mount, 15))) {
-                    ACTIVE_FIRE_POWERS.remove(mount);
+                if (!applyVirtualFireSignal(mount, true, request.power())) {
                     iterator.remove();
                 }
             }
@@ -200,11 +201,12 @@ public final class CannonMountCompat {
         return age >= 0L && age <= FIRE_REQUEST_GRACE_TICKS;
     }
 
-    public static boolean isAutomaticFireActive(BlockEntity mount) {
+    public static <T> T runAutomaticLaunch(BlockEntity mount, Supplier<T> launch) {
         var level = mount.getLevel();
-        Long requestedAt = ACTIVE_FIRE_REQUESTS.get(mount);
-        return requestedAt != null && level != null && level.getServer() != null
-                && isFireRequestFresh(requestedAt, level.getServer().getTickCount());
+        FireRequest request = ACTIVE_FIRE_REQUESTS.get(mount);
+        if (request == null || level == null || level.getServer() == null
+                || !isFireRequestFresh(request.tick(), level.getServer().getTickCount())) return launch.get();
+        return ManagedCannonDamage.runLaunch(launch, request.onShot());
     }
 
     private static boolean applyVirtualFireSignal(BlockEntity mount, boolean powered) {
@@ -213,7 +215,7 @@ public final class CannonMountCompat {
 
     private static boolean applyVirtualFireSignal(
             BlockEntity mount, boolean powered, int firePower) {
-        return powered ? ManagedCannonDamage.runLaunch(() -> updateVirtualFireSignal(mount, true, firePower))
+        return powered ? runAutomaticLaunch(mount, () -> updateVirtualFireSignal(mount, true, firePower))
                 : updateVirtualFireSignal(mount, false, firePower);
     }
 

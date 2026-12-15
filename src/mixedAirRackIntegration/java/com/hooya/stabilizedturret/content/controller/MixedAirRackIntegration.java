@@ -4,6 +4,7 @@ import com.hooya.stabilizedturret.StabilizedTurret;
 import com.hooya.stabilizedturret.content.controller.MianbaoAircraftCompat.WeaponType;
 import com.hooya.stabilizedturret.mixin.MathematicalMissileImpactAccess;
 import com.hooya.stabilizedturret.registry.ModBlocks;
+import com.mojang.authlib.GameProfile;
 import dev.ryanhcode.sable.api.physics.handle.RigidBodyHandle;
 import dev.ryanhcode.sable.sublevel.ServerSubLevel;
 import dev.ryanhcode.sable.sublevel.system.SubLevelPhysicsSystem;
@@ -13,9 +14,20 @@ import net.minecraft.core.Direction;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.Connection;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.PacketFlow;
+import net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.network.CommonListenerCookie;
+import net.minecraft.server.network.ServerGamePacketListenerImpl;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.player.Player;
@@ -62,6 +74,24 @@ public final class MixedAirRackIntegration {
             new Round("aim_120", WeaponType.AIM_120D, "aim_120_tanshe"));
     private record Fixture(StabilizerControllerBlockEntity computer, StabilizerControllerBlockEntity competitor,
                            BlockEntity rack, BindingRef ref, UUID radarTarget) { }
+    private record LaunchSound(CustomPacketPayload payload, long tick) { }
+    private static final class LaunchSoundProbe extends ServerGamePacketListenerImpl {
+        private final List<LaunchSound> sounds = new ArrayList<>();
+
+        LaunchSoundProbe(ServerPlayer player, GameProfile profile) {
+            super(level.getServer(), new Connection(PacketFlow.SERVERBOUND), player, CommonListenerCookie.createInitial(profile, false));
+        }
+
+        @Override public boolean hasChannel(CustomPacketPayload.Type<?> type) {
+            return type.id().equals(id("structure_launch_sound"));
+        }
+
+        @Override public void send(Packet<?> packet) {
+            if (packet instanceof ClientboundCustomPayloadPacket custom && hasChannel(custom.payload().type())) {
+                sounds.add(new LaunchSound(custom.payload(), level.getGameTime()));
+            }
+        }
+    }
     private static ServerLevel level;
     private static dev.ryanhcode.sable.sublevel.ServerSubLevel target;
     private static final List<String> REPORT = new ArrayList<>();
@@ -99,7 +129,9 @@ public final class MixedAirRackIntegration {
                 checkPosedCarrierLaunch("stacked_triple_rack", true, new Vec3(0.000000005, 0, -0.884678125), 272);
                 checkStackedBindingUpgrade();
             }
-            checkMovingCarrierLaunch();
+            checkMovingCarrierLaunch(160, new Vector3d(30, 9, 0), false);
+            checkMovingCarrierLaunch(176, new Vector3d(34.03 * 20, 0, 0), false);
+            checkMovingCarrierLaunch(192, new Vector3d(34.03 * 20, 0, 0), true);
             createTarget();
             for (boolean math : new boolean[]{false, true}) {
                 level.getServer().getCommands().performPrefixedCommand(level.getServer().createCommandSourceStack(),
@@ -251,37 +283,43 @@ public final class MixedAirRackIntegration {
         REPORT.add("PASS stacked binding follows assembly and rejects same-id replacement");
     }
 
-    private static void checkMovingCarrierLaunch() throws Exception {
+    private static void checkMovingCarrierLaunch(int z, Vector3d carrierSpeed, boolean drop) throws Exception {
         level.getServer().getCommands().performPrefixedCommand(level.getServer().createCommandSourceStack(),
                 "cfc missile mode math");
-        BlockPos anchor = new BlockPos(48, 200, 160);
+        BlockPos anchor = new BlockPos(48, 200, z);
         level.getChunkAt(anchor);
         level.setBlockAndUpdate(anchor, Blocks.IRON_BLOCK.defaultBlockState());
         var assembly = SimAssemblyHelper.assembleFromSingleBlock(level, anchor.below(), anchor, false, false);
         require(assembly != null, "moving carrier assembly");
         var carrier = (ServerSubLevel) assembly.subLevel();
         SubLevelPhysicsSystem.require(level).getPipeline().addLinearAndAngularVelocity(carrier,
-                new Vector3d(30, 9, 0), new Vector3d());
+                carrierSpeed, new Vector3d());
         BlockPos rackPos = anchor.offset(assembly.offset()).above(2);
         level.setBlockAndUpdate(rackPos, BuiltInRegistries.BLOCK.get(id("quad_air_to_air_rack"))
                 .defaultBlockState().setValue(BlockStateProperties.HORIZONTAL_FACING, Direction.SOUTH));
         BindingRef ref = BindingRef.capture(level, rackPos);
         BlockEntity rack = ref.resolve(level);
         require(rack != null && ref.subLevelId() != null, "rack mounted on moving carrier");
+        configureDrop(rack, drop);
         var computer = computer(anchor.west(4), ref);
         feed(computer, UUID.randomUUID());
+        WeaponType weapon = drop ? WeaponType.FAR : WeaponType.AIM_120D;
         require((boolean) rack.getClass().getMethod("loadMissile", ItemStack.class, Player.class).invoke(rack,
-                new ItemStack(BuiltInRegistries.ITEM.get(id("aim_120"))), null), "load moving rack");
-        set(computer, "selectedAircraftWeapon", WeaponType.AIM_120D);
+                new ItemStack(BuiltInRegistries.ITEM.get(id(drop ? "far_missile_1" : "aim_120"))), null), "load moving rack");
+        set(computer, "selectedAircraftWeapon", weapon);
         Vec3 axis = MianbaoAircraftCompat.launchDirection(level, ref);
         Vec3 inherited = MianbaoAircraftCompat.carrierVelocityAtMuzzle(level, ref);
-        require(axis != null && Math.abs(inherited.x) > 0.5 && Math.abs(inherited.y) > 0.1,
-                "fixture must have lateral and vertical carrier motion: " + inherited);
-        CAPTURED.clear(); capturing = true;
-        try { require(MianbaoAircraftRackCompat.fireOne(computer, ref, WeaponType.AIM_120D), "fire moving rack"); }
-        finally { capturing = false; }
-        require(CAPTURED.size() == 1, "moving rack launched one missile");
-        Entity missile = CAPTURED.getFirst();
+        Vec3 expectedVelocity = new Vec3(carrierSpeed.x, carrierSpeed.y, carrierSpeed.z).scale(1 / 20.0);
+        require(axis != null && inherited.distanceToSqr(expectedVelocity) < 1e-6,
+                "fixture must have the intended carrier velocity: " + inherited);
+        Entity missile = fireAndCheckMovingLaunchSound(computer, ref, weapon, carrier, inherited, drop);
+        if (drop) {
+            cleanupMissile(missile);
+            CAPTURED.clear();
+            ControllerTracker.remove(computer);
+            REPORT.add("PASS Mach 2 moving rack preserves native drop and transfers the launch visual to mathematical flight");
+            return;
+        }
         require(MathematicalMissileManager.contains(missile), "moving shot attached to math flight");
         var release = missile.getPersistentData();
         Vec3 mountedCenter = new Vec3(release.getDouble("MianbaoRackCenterX"), release.getDouble("MianbaoRackCenterY"),
@@ -291,6 +329,11 @@ public final class MixedAirRackIntegration {
                 "AIM-120 nozzle-to-center offset follows the mounted axis during a sideways launch");
         require(missile.getDeltaMovement().distanceToSqr(axis.scale(2.5).add(inherited)) < 1e-10,
                 "release velocity includes carrier motion once");
+        Vec3 launch = missile.position();
+        MianbaoAircraftGuidanceHandler.tick(post());
+        require(missile.tickCount == 0 && missile.position().equals(launch),
+                "release tick remains anchored before the first complete movement");
+        boolean mach2 = carrierSpeed.x > 600;
         int clearanceTicks = MianbaoAircraftCompat.maneuverDelayTicks(WeaponType.AIM_120D) + 1;
         for (int tick = 0; tick <= clearanceTicks; tick++) {
             Vec3 nose = Vec3.directionFromRotation(-missile.getXRot(), -missile.getYRot());
@@ -300,7 +343,7 @@ public final class MixedAirRackIntegration {
             clock(); MianbaoAircraftGuidanceHandler.tick(post());
             require(missile.position().subtract(from).distanceToSqr(incoming) < 1e-10,
                     "motion follows combined velocity at tick " + tick);
-            if (tick < clearanceTicks - 1) {
+            if (!mach2 && tick < clearanceTicks - 1) {
                 Vec3 accelerated = missile.getDeltaMovement();
                 require(accelerated.subtract(incoming).cross(axis).lengthSqr() < 1e-12
                                 && accelerated.normalize().dot(axis) > incoming.normalize().dot(axis),
@@ -310,11 +353,57 @@ public final class MixedAirRackIntegration {
         Vec3 afterClearance = Vec3.directionFromRotation(-missile.getXRot(), -missile.getYRot());
         require(afterClearance.dot(axis) >= Math.cos(MianbaoAircraftCompat.maxTurnRadians(WeaponType.AIM_120D)),
                 "nose transitions without snapping toward drift after release");
-        checkArmedCarrierCollision(carrier, anchor.offset(assembly.offset()), missile);
+        if (!mach2) checkArmedCarrierCollision(carrier, anchor.offset(assembly.offset()), missile);
         cleanupMissile(missile);
         CAPTURED.clear();
         ControllerTracker.remove(computer);
-        REPORT.add("PASS moving carrier keeps rack heading, integrates inherited velocity and resumes guided attitude");
+        REPORT.add("PASS moving carrier at " + inherited.x + " blocks/tick keeps rack heading and integrates inherited velocity");
+    }
+
+    private static Entity fireAndCheckMovingLaunchSound(StabilizerControllerBlockEntity computer, BindingRef ref,
+                                                         WeaponType weapon, ServerSubLevel carrier, Vec3 inherited,
+                                                         boolean drop) throws Exception {
+        var profile = new GameProfile(UUID.randomUUID(), "LaunchSoundProbe");
+        var observer = new ServerPlayer(level.getServer(), level, profile, ClientInformation.createDefault());
+        var probe = new LaunchSoundProbe(observer, profile);
+        observer.connection = probe;
+        Vec3 rackCenter = carrier.logicalPose().transformPosition(Vec3.atCenterOf(ref.pos()));
+        observer.setPos(rackCenter);
+        level.players().add(observer);
+        long releaseTick = level.getGameTime();
+        try {
+            CAPTURED.clear(); capturing = true;
+            try { require(MianbaoAircraftRackCompat.fireOne(computer, ref, weapon), "fire moving rack"); }
+            finally { capturing = false; }
+            require(CAPTURED.size() == 1, "moving rack launched one missile");
+            Entity missile = CAPTURED.getFirst();
+            if (drop) {
+                require(probe.sounds.isEmpty(), "no motor sound during the unpowered drop");
+                var releases = (Map<?, ?>) get(MathematicalMissileManager.class, "NATIVE_RELEASES");
+                require(releases.containsKey(missile.getUUID()), "Mach 2 drop has a carrier-relative visual");
+                require(Math.abs(missile.getDeltaMovement().x - inherited.x) < 1e-6, "Mach 2 drop inherits forward motion");
+                // The fixture steps the missile clock without stepping the physics pipeline.
+                observer.setPos(rackCenter.add(inherited.scale(10)));
+                checkFar(missile, true);
+                require(!releases.containsKey(missile.getUUID()), "powered flight takes over the same drop visual");
+            }
+            require(probe.sounds.size() == 1, "direct launch or delayed ignition must send one moving sound");
+            LaunchSound sound = probe.sounds.getFirst();
+            var payload = sound.payload();
+            require(sound.tick() == releaseTick + (drop ? 10 : 0) && ref.pos().equals(get(payload, "anchor"))
+                    && carrier.getUniqueId().equals(get(payload, "structure")), "ignition sound belongs to the launch carrier");
+            require(((SoundEvent) get(payload, "sound")).getLocation().equals(id("missile_launcher"))
+                    && get(payload, "source") == SoundSource.BLOCKS
+                    && (float) get(payload, "volume") == 5F && (float) get(payload, "pitch") == .8F,
+                    "both launch modes use the same sound, volume and pitch");
+            Vec3 world = (Vec3) get(payload, "world");
+            require(world.distanceToSqr(carrier.logicalPose().transformPosition((Vec3) get(payload, "local"))) < 1e-12,
+                    "sound starts at the encoded world position and can follow the carrier");
+            REPORT.add("PASS carrier-relative " + (drop ? "drop ignition" : "direct launch") + " sound at " + inherited.x + " blocks/tick");
+            return missile;
+        } finally {
+            level.players().remove(observer);
+        }
     }
 
     private static void checkArmedCarrierCollision(ServerSubLevel carrier, BlockPos hull, Entity mathematical) {
@@ -474,10 +563,17 @@ public final class MixedAirRackIntegration {
             require(f.computer().getSelectedAircraftWeapon() == round.type(), "direct weapon input recognizes " + round.type());
             require(f.computer().getAircraftAmmoCount(round.type()) == 1, "HUD reports loaded mixed ammo " + round.type());
         }
+        BlockPos bombPos = f.rack().getBlockPos().south();
+        level.setBlockAndUpdate(bombPos, BuiltInRegistries.BLOCK.get(id("bombrack")).defaultBlockState());
+        f.computer().bind(BindingSlot.AIRCRAFT_MISSILE_RACK, BindingRef.capture(level, bombPos));
+        require(f.computer().getAircraftAmmoCount(WeaponType.BOMB) == 1, "loaded bomb available for fallback");
+        // Auto selection must work independently of the manual cycle input.
+        f.computer().setFrequency(7, true, ItemStack.EMPTY);
         // Medium first reproduces firing a selected family below a different top
         // round. No test writes the caller's selectedAircraftWeapon field.
         boolean[] remaining = {true, true, true, true};
-        for (int slot : new int[]{1, 2, 0, 3}) {
+        List<WeaponType> nextWeapons = List.of(WeaponType.CLOSE, WeaponType.CLOSE, WeaponType.BOMB, WeaponType.FAR);
+        for (int slot : new int[]{1, 3, 0, 2}) {
             Round round = mixed.get(slot);
             pulse(f.computer(), FireControlWeaponInputs.action(round.type()));
             require(f.computer().getSelectedAircraftWeapon() == round.type(), "selected family before firing " + round.type());
@@ -487,13 +583,16 @@ public final class MixedAirRackIntegration {
             configureDrop(f.rack(), round.type() == WeaponType.FAR);
             if (slot == 1) {
                 rejectLaunch = true;
-                try { require(!MianbaoAircraftRackCompat.fireOne(f.computer(), f.ref(), round.type()), "cancelled native launch reports failure"); }
+                try { pulse(f.computer(), 6); }
                 finally { rejectLaunch = false; }
+                require(f.computer().getSelectedAircraftWeapon() == round.type(), "failed launch preserves selection");
                 for (int i = 0; i < 4; i++) require(ItemStack.matches(item(f.rack(), i), originals.get(i)), "failed launch preserves all slots");
             }
             CAPTURED.clear(); capturing = true;
             try { pulse(f.computer(), 6); } finally { capturing = false; }
             require(CAPTURED.size() == 1, "one actual fire input releases selected non-next slot " + slot);
+            require(f.computer().getSelectedAircraftWeapon() == nextWeapons.get(slot), "auto selection after depleting " + round.type());
+            require(f.computer().getAircraftAmmoCount(WeaponType.BOMB) == 1, "automatic selection leaves the bomb loaded");
             Entity missile = CAPTURED.getFirst(); launches++;
             require(BuiltInRegistries.ENTITY_TYPE.getKey(missile.getType()).equals(id(round.entity()))
                     && missile.getPersistentData().getInt("MianbaoQuadRackSlot") == slot, "selected family releases its actual mounting slot");
@@ -510,9 +609,34 @@ public final class MixedAirRackIntegration {
             cleanupMissile(missile);
             REPORT.add("PASS " + (math ? "math" : "entity") + " actual selection/fire input slot=" + slot + " type=" + round.type());
         }
-        require(((Set<?>) invoke(f.computer(), "boundAircraftWeapons")).isEmpty(), "all mixed types removed after depletion");
+        require(((Set<?>) invoke(f.computer(), "boundAircraftWeapons")).equals(Set.of(WeaponType.BOMB)), "all mixed types removed after depletion");
+        checkRocketAndBombAutoSelection(f, bombPos);
         ControllerTracker.remove(f.computer()); ControllerTracker.remove(f.competitor());
-        REPORT.add("PASS " + (math ? "math" : "entity") + " actual next/previous/direct selection inputs with all mixed slots");
+        REPORT.add("PASS " + (math ? "math" : "entity") + " actual manual selection and auto selection after missile, rocket and bomb depletion");
+    }
+
+    private static void checkRocketAndBombAutoSelection(Fixture fixture, BlockPos bombPos) throws Exception {
+        var computer = fixture.computer();
+        var rocketPod = BuiltInRegistries.BLOCK.get(id("rocketpod_1")).defaultBlockState();
+        for (BlockPos pos : List.of(bombPos.south(), bombPos.east())) {
+            level.setBlockAndUpdate(pos, rocketPod);
+            computer.bind(BindingSlot.AIRCRAFT_ROCKET_POD, BindingRef.capture(level, pos));
+        }
+        int action = FireControlWeaponInputs.action(WeaponType.ROCKET_POD);
+        computer.setFrequency(action, true, new ItemStack(Items.REDSTONE));
+        pulse(computer, action);
+        require(computer.getSelectedAircraftWeapon() == WeaponType.ROCKET_POD
+                && computer.getAircraftAmmoCount(WeaponType.ROCKET_POD) == 2, "two loaded pods are available");
+        pulse(computer, 6);
+        require(computer.getSelectedAircraftWeapon() == WeaponType.ROCKET_POD
+                && computer.getAircraftAmmoCount(WeaponType.ROCKET_POD) == 1, "second pod keeps rockets selected");
+        pulse(computer, 6);
+        require(computer.getSelectedAircraftWeapon() == WeaponType.BOMB
+                && computer.getAircraftAmmoCount(WeaponType.ROCKET_POD) == 0
+                && computer.getAircraftAmmoCount(WeaponType.BOMB) == 1, "empty pods switch to the loaded bomb");
+        pulse(computer, 6);
+        require(computer.getSelectedAircraftWeapon() == WeaponType.BOMB
+                && computer.getAircraftAmmoCount(WeaponType.BOMB) == 0, "last bomb leaves selection when all weapons are empty");
     }
 
     private static void pulse(StabilizerControllerBlockEntity computer, int action) throws Exception {
@@ -584,6 +708,10 @@ public final class MixedAirRackIntegration {
                 require(missile.getPersistentData().getUUID("CreateFireControlAircraftRadarTarget").equals(f.radarTarget()), "source radar target copied");
             }
             require(item(f.rack(), slot).isEmpty(), "only fired slot consumed");
+            if (count > 1 || slot == 0) {
+                require(f.computer().getSelectedAircraftWeapon() == expected.type(),
+                        "selection stays when the fired weapon still has ammo or no alternatives remain");
+            }
             for (int i = 0; i < slot; i++) require(ItemStack.matches(item(f.rack(), i), originals.get(i)), "other mixed items/components unchanged");
             require(f.ref().isSameTarget(level), "partial and empty rack binding retained");
             if (expected.type() != WeaponType.FAR) require(MathematicalMissileManager.contains(missile) == math, "instant-ignition math/entity route");

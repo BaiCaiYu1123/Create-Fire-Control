@@ -10,6 +10,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.Vec3;
@@ -27,6 +28,7 @@ public final class ClientWeaponViewState {
     private static final WeaponViewMotion MOTION = new WeaponViewMotion();
     private static Vec3 framePosition = Vec3.ZERO;
     private static Vec3 frameVelocity = Vec3.ZERO;
+    private static CompoundTag viewRelease, frameRelease;
     private static boolean frameReady;
     private static ClientLevel clockLevel;
     private static long clientTick;
@@ -35,6 +37,10 @@ public final class ClientWeaponViewState {
     private static float pitch;
 
     public static void accept(WeaponViewPayload payload) {
+        accept(payload, null);
+    }
+
+    public static void accept(WeaponViewPayload payload, CompoundTag release) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null || !mc.level.dimension().location().equals(payload.dimension())) return;
         ensureClockLevel();
@@ -64,9 +70,11 @@ public final class ClientWeaponViewState {
                     : mc.gameRenderer.getMainCamera().getYRot();
             pitch = 15.0F;
         }
+        if (!MOTION.accept(payload.serverTick(), payload.position(), payload.velocity(), clientTime(
+                mc.getTimer().getGameTimeDeltaPartialTick(true)))) return;
         MianbaoRackScale.apply(visual, payload.scale());
-        if (MOTION.accept(payload.serverTick(), payload.position(), payload.velocity(), clientTime(
-                mc.getTimer().getGameTimeDeltaPartialTick(true)))) receivedTick = clientTick;
+        viewRelease = release;
+        receivedTick = clientTick;
     }
 
     public static boolean isActive() { return visual != null && level == Minecraft.getInstance().level; }
@@ -103,6 +111,15 @@ public final class ClientWeaponViewState {
     private static void prepareFrame(float partial) {
         framePosition = MOTION.sample(clientTime(partial));
         frameVelocity = MOTION.velocity();
+        // The native renderer needs the rack pose even when the observed model moves straight down.
+        // Older servers send it only on the public carrier frame, which can arrive after the view.
+        CompoundTag release = viewRelease;
+        if (release == null && visual != null)
+            release = MathematicalMissileVisuals.rackRelease(visual.getUUID(), MOTION.serverTick());
+        if (release != frameRelease) {
+            MathematicalMissileVisuals.applyRackRelease(visual, release);
+            frameRelease = release;
+        }
         frameReady = true;
     }
 
@@ -189,6 +206,7 @@ public final class ClientWeaponViewState {
         WeaponViewExhaust.endObservation();
         if (visual != null) visual.discard();
         visual = null; level = null;
+        viewRelease = frameRelease = null;
         frameReady = false; MOTION.clear();
     }
     public static float requiredTrailFarDistance() {

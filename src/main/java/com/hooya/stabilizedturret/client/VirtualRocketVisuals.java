@@ -40,6 +40,7 @@ public final class VirtualRocketVisuals {
     private static ClientLevel trackedLevel;
     private static UUID stoppedObservedRocket;
     private static int nextId = -2_000_000;
+    private static long flightTick;
 
     public static void accept(RocketSalvoPayload payload) {
         ClientLevel level = Minecraft.getInstance().level;
@@ -66,11 +67,11 @@ public final class VirtualRocketVisuals {
                 visual = new Visual(proxy);
                 ACTIVE.put(state.id(), visual);
             }
-            visual.state = state;
+            if (!visual.correct(state, flightTick, Mth.clamp(level.getGameTime() - payload.serverTick(), 0L, 5L))) {
+                continue;
+            }
             if (state.id().equals(stoppedObservedRocket)) stoppedObservedRocket = null;
-            visual.receivedAt = level.getGameTime();
-            visual.delay = Mth.clamp(level.getGameTime() - payload.serverTick(), 0L, 5L);
-            visual.update(level.getGameTime());
+            visual.update(flightTick);
         }
     }
 
@@ -79,12 +80,13 @@ public final class VirtualRocketVisuals {
         VirtualRocketParticles.clear();
         ACTIVE.clear(); FADING.clear(); trackedLevel = level;
         stoppedObservedRocket = null;
+        flightTick = 0;
     }
 
-    static Boolean emitting(UUID id, long now) {
+    static Boolean emitting(UUID id) {
         if (id.equals(stoppedObservedRocket)) return false;
         Visual visual = ACTIVE.get(id);
-        return visual == null ? null : visual.emitting(now);
+        return visual == null ? null : visual.emitting(flightTick);
     }
 
     private static void remove(UUID id, long now) {
@@ -103,19 +105,21 @@ public final class VirtualRocketVisuals {
 
     @SubscribeEvent
     public static void tick(ClientTickEvent.Post event) {
-        ClientLevel level = Minecraft.getInstance().level;
+        Minecraft minecraft = Minecraft.getInstance();
+        ClientLevel level = minecraft.level;
         ensureLevel(level);
-        if (level == null) return;
+        if (level == null || minecraft.isPaused()) return;
+        flightTick++;
         VirtualRocketParticles.tick(level);
         long now = level.getGameTime();
         List<UUID> expired = new ArrayList<>();
         for (var entry : ACTIVE.entrySet()) {
             Visual visual = entry.getValue();
-            if (visual.state.age() + visual.elapsed(now) >= MianbaoRocketFlight.LIFETIME_TICKS) {
+            if (visual.state.age() + visual.elapsed(flightTick) >= MianbaoRocketFlight.LIFETIME_TICKS) {
                 expired.add(entry.getKey());
             } else {
-                visual.update(now);
-                visual.updateTrail(entry.getKey(), now);
+                visual.update(flightTick);
+                visual.updateTrail(entry.getKey(), flightTick);
             }
         }
         expired.forEach(id -> remove(id, now));
@@ -134,7 +138,7 @@ public final class VirtualRocketVisuals {
             pose.mulPose(event.getModelViewMatrix());
             var buffers = minecraft.renderBuffers().bufferSource();
             Vec3 camera = event.getCamera().getPosition();
-            float partialTick = Mth.clamp(event.getPartialTick().getGameTimeDeltaTicks(), 0, 1);
+            float partialTick = event.getPartialTick().getGameTimeDeltaPartialTick(true);
             List<Visual> visible = new ArrayList<>(ACTIVE.values());
             // Group native model materials to avoid one draw flush per warhead
             // when ordinary, HE and incendiary rockets share the same salvo.
@@ -146,7 +150,7 @@ public final class VirtualRocketVisuals {
                 Visual visual = visible.get((i + offset) % visible.size());
                 Entity proxy = visual.proxy;
                 if (ClientWeaponViewState.observes(proxy.getUUID())) continue;
-                Vec3 world = visual.position(minecraft.level.getGameTime(), partialTick);
+                Vec3 world = visual.position(flightTick, partialTick);
                 if (world.distanceToSqr(camera) > 20000.0 * 20000.0) continue;
                 long now = minecraft.level.getGameTime();
                 if (!visual.ribbon && visual.lastParticleTick != now) {
@@ -200,17 +204,35 @@ public final class VirtualRocketVisuals {
 
     private record FadingTrail(List<Vec3> points, long stoppedAt) {}
 
-    private static final class Visual {
+    static final class Visual {
         private long lastParticleTick = Long.MIN_VALUE;
         private boolean ribbon;
         final Entity proxy;
         final ArrayDeque<Vec3> trail = new ArrayDeque<>();
         RocketSalvoPayload.State state;
         long receivedAt, delay;
+        private Vec3 correction = Vec3.ZERO;
 
         Visual(Entity proxy) { this.proxy = proxy; }
+        boolean correct(RocketSalvoPayload.State next, long now, long networkDelay) {
+            if (state != null && next.age() <= state.age()) return false;
+            Vec3 previous = state == null ? null : position(now, 0);
+            long displayedAge = state == null ? 0 : state.age() + elapsed(now);
+            delay = Math.max(networkDelay, displayedAge - next.age());
+            state = next;
+            receivedAt = now;
+            // Blend authoritative corrections from the pose already used for the smoke tip.
+            correction = previous == null ? Vec3.ZERO : previous.subtract(predictedPosition(now, 0));
+            return true;
+        }
+
         long elapsed(long now) { return Math.max(0, now - receivedAt + delay); }
         Vec3 position(long now, float partialTick) {
+            double remaining = Mth.clamp(1 - (now - receivedAt + partialTick) / 5.0, 0, 1);
+            return predictedPosition(now, partialTick).add(correction.scale(remaining));
+        }
+
+        private Vec3 predictedPosition(long now, float partialTick) {
             if (MianbaoRocketPodCompat.isVisualGuidedRocket(state.entityType())) {
                 // Guidance is authoritative on the server; interpolate frequent corrections.
                 return state.position().add(state.velocity().scale(elapsed(now) + partialTick));

@@ -4,7 +4,8 @@ package com.hooya.stabilizedturret.client;
 public final class RocketParticleBudget {
     public enum Kind {
         FLAME(24, 96, 5), SMOKE(8, 128, 32), EXPLOSION(12, 192, 50),
-        FLARE_GLOW(32, 256, 12), FLARE_SPARK(24, 48, 3), FLARE_SMOKE(8, 128, 32);
+        FLARE_GLOW(32, 256, 12), FLARE_SPARK(24, 48, 3), FLARE_SMOKE(8, 128, 32),
+        CHAFF_WISP(16, 128, 22);
 
         public final int perTick;
         public final int maxLive;

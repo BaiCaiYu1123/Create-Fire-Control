@@ -1,6 +1,12 @@
 package com.hooya.stabilizedturret.client;
 
+import com.hooya.stabilizedturret.content.controller.MianbaoRocketFlight;
+import com.hooya.stabilizedturret.network.RocketSalvoPayload;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.phys.Vec3;
+
 import java.util.ArrayDeque;
+import java.util.UUID;
 
 /** Sustained salvos and high FPS must not multiply live or per-tick particles. */
 public final class RocketParticleBudgetChecks {
@@ -10,7 +16,26 @@ public final class RocketParticleBudgetChecks {
         for (var kind : RocketParticleBudget.Kind.values()) sustainedSalvo(kind);
         removalAndWorldChange();
         simultaneousRocketAndFlare();
+        rocketSnapshotContinuity();
         System.out.println("Rocket particle budget checks passed");
+    }
+
+    private static void rocketSnapshotContinuity() {
+        var visual = new VirtualRocketVisuals.Visual(null);
+        UUID id = UUID.randomUUID();
+        var type = ResourceLocation.parse("mianbaos_modernwarfare:rocket_visual_guided_tanshe");
+        Vec3 initialVelocity = new Vec3(6, 0, 0);
+        require(visual.correct(new RocketSalvoPayload.State(id, type, Vec3.ZERO, initialVelocity,
+                0, MianbaoRocketFlight.AIR_DRAG, 0), 0, 5), "launch packet was rejected");
+        Vec3 before = visual.position(5, 0);
+        var correction = new RocketSalvoPayload.State(id, type, new Vec3(28, 2, 0), new Vec3(5, 1, 0),
+                5, MianbaoRocketFlight.AIR_DRAG, 0);
+        require(visual.correct(correction, 5, 0), "guidance update was rejected");
+        require(visual.position(5, 0).distanceToSqr(before) < 1e-12, "guidance update jumped the smoke tip");
+        require(!visual.correct(correction, 6, 5), "duplicate snapshot reset the visual clock");
+        require(visual.position(5, 0.5f).x > before.x, "half-tick rendering stepped backwards");
+        require(visual.position(10, 0).distanceToSqr(new Vec3(78, 12, 0)) < 1e-12,
+                "trajectory correction did not settle onto the newer state");
     }
 
     private static void sustainedSalvo(RocketParticleBudget.Kind kind) {

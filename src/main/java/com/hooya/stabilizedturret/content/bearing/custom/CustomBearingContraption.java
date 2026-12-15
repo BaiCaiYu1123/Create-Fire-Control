@@ -33,7 +33,7 @@ public final class CustomBearingContraption extends ControlledContraptionEntity 
 
     private CustomBearingSettings settings = CustomBearingSettings.DEFAULT;
     private Direction face = Direction.UP;
-    @Nullable private CustomBearingSettings renderOverride;
+    @Nullable private volatile CustomBearingSettings renderOverride;
 
     public CustomBearingContraption(EntityType<?> type, Level level) {
         super(type, level);

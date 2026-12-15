@@ -65,7 +65,7 @@ function loader(file) {
         }
     }
     walk(source.outliner,null);
-    assert.equal(bones.reduce((n,b)=>n+(b.cubes?.length??0),0),410);
+    assert.equal(bones.reduce((n,b)=>n+(b.cubes?.length??0),0),source.elements.length);
     assert.equal(new Set(bones.map(b=>b.name)).size,bones.length);
     json('geo/type_10_loader.geo.json', {format_version:'1.12.0', 'minecraft:geometry': [{
         description:{identifier:'geometry.type_10_loader',texture_width:source.resolution.width,
@@ -105,12 +105,29 @@ function loader(file) {
     for(let i=0;i<13;i++) {
         assert.equal(Number(ammo[i].name.match(/\d+$/)[0]),i+1);
     }
-    // Inventory removal is independent of the authored animation. Keep its original
-    // targets and keyframes, including APFSDS-1; do not retarget a stocked round.
     assert.equal(sourceAnim.name,'animation');
     const animations={[sourceAnim.name]:base};
+    const {position, scale}=base.bones[ammo[0].name];
+    const machinery={...base.bones};
+    delete machinery[ammo[0].name];
+    for (const [index,slot] of ammo.entries()) {
+        if (index===0) continue;
+        // GeckoLib negates both the baked X pivot and the X motion on render.
+        const x=ammo[0].pivot[0]-slot.pivot[0];
+        const y=ammo[0].pivot[1]-slot.pivot[1];
+        // Move onto the feed line inside the enclosed magazine. After alignment,
+        // use the source shell's exact rammer stroke and insertion keyframes.
+        const path = {'0.0':[0,0,0], '0.44':[0,0,0], '1.12':[x,y,position['0.44'][2]]};
+        for (const [time,vector] of Object.entries(position)) {
+            if (Number(time) > 1.12) path[time]=[x,y,vector[2]];
+        }
+        animations[`animation_${index+1}`]={
+            ...base,
+            bones:{...machinery,[slot.name]:{position:path,scale}}
+        };
+    }
     json('animations/type_10_loader.animation.json',{format_version:'1.8.0',animations});
-    console.log(`Loader: ${bones.length} bones, 410 cubes, original animation unchanged`);
+    console.log(`Loader: ${bones.length} bones, ${source.elements.length} cubes, ${ammo.length} loading paths`);
 }
 
 function breech(file) {
@@ -173,6 +190,6 @@ function breech(file) {
     json('blockstates/type_10_cannon_breech.json',{variants:{'':{model:'create_fire_control:block/type_10_cannon_breech'}}});
     console.log(`Breech: ${36-movingIds.size} body cubes, ${movingIds.size} sliding group cubes`);
 }
-assert.equal(process.argv.length,4,'Expected loader and breech bbmodel paths');
+assert(process.argv.length===3 || process.argv.length===4,'Expected loader and optional breech bbmodel paths');
 loader(process.argv[2]);
-breech(process.argv[3]);
+if (process.argv[3]) breech(process.argv[3]);

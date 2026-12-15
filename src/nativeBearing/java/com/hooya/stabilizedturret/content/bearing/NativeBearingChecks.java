@@ -194,7 +194,8 @@ public final class NativeBearingChecks {
                     double held = 0, peakOvershoot = 0, previous = 0, landingRemaining = 0;
                     int reversals = 0;
                     for (int i = 0; i < 600; i++) {
-                        double step = motion.advance(BearingServoMath.wrapRadians(destination - held), Math.toRadians(Math.abs(speed)), dt);
+                        double step = motion.advanceAtSpeed(BearingServoMath.wrapRadians(destination - held),
+                                Math.toRadians(Math.abs(speed)), dt);
                         held = BearingServoMath.wrapRadians(held + step);
                         double rate = target.velocity(held, step / dt, dt) + motion.velocity() - step / dt;
                         double measured = s.angle(-1, 1, Y_FRAME);
@@ -258,8 +259,13 @@ public final class NativeBearingChecks {
                         for (int i = 0; i < 1000; i++) {
                             Vector3d correction = new Vector3d(0, Math.toRadians(90), 0).sub(s.angularVelocity(1));
                             Rapier3D.addLinearAngularVelocities(s.id, 1, 0, 0, 0, correction.x, correction.y, correction.z, false);
-                            double step = i >= 120 ? motion.advance(BearingServoMath.wrapRadians(destination - held),
-                                    Math.toRadians(Math.abs(speed)), dt) : 0;
+                            double step = 0;
+                            if (i >= 120) {
+                                double remaining = BearingServoMath.wrapRadians(destination - held);
+                                double maxSpeed = Math.toRadians(Math.abs(speed));
+                                step = production ? motion.advanceAtSpeed(remaining, maxSpeed, dt)
+                                        : motion.advance(remaining, maxSpeed, dt);
+                            }
                             held = BearingServoMath.wrapRadians(held + step);
                             double parentAngle = s.angle(-1, 1, Y_FRAME), measured = s.angle(1, 2, Y_FRAME);
                             double goal = BearingServoMath.wrapRadians(held - parentAngle);

@@ -5,6 +5,7 @@
 package com.hooya.stabilizedturret.copypoly.geometry;
 
 import java.util.*;
+import java.util.function.BiPredicate;
 
 import static com.hooya.stabilizedturret.copypoly.geometry.Polyhedron.Point;
 import static com.hooya.stabilizedturret.copypoly.geometry.Polyhedron.Triangle;
@@ -36,17 +37,34 @@ public final class RegionVertexRemoval {
 
     /** Remove controls with a locally consistent triangle fan, including straight boundaries. */
     public static Simplification simplify(List<Point> points, List<Triangle> faces, Set<Integer> protectedVertices) {
-        List<Triangle> remaining = new ArrayList<>(faces);
+        return simplify(points,faces,protectedVertices,(incident,replacement) -> true);
+    }
+
+    public static Simplification simplify(List<Point> points,List<Triangle> faces,Set<Integer> protectedVertices,
+                                          BiPredicate<List<Triangle>,List<Triangle>> accept) {
+        Set<Triangle> remaining = new LinkedHashSet<>(faces);
+        var adjacent = new ArrayList<Set<Triangle>>(points.size());
+        var pending = new LinkedHashSet<Integer>();
         Set<Integer> removed = new LinkedHashSet<>();
         for (int vertex = 0; vertex < points.size(); vertex++) {
-            if (protectedVertices.contains(vertex)) continue;
-            final int id = vertex;
-            List<Triangle> incident = remaining.stream().filter(t -> t.uses(id)).toList();
-            List<Triangle> replacement = fillRedundantVertex(points,incident,id);
-            if (replacement == null) continue;
-            remaining.removeIf(t -> t.uses(id));
+            adjacent.add(new LinkedHashSet<>());
+            if (!protectedVertices.contains(vertex)) pending.add(vertex);
+        }
+        for (var face : remaining) for (int id : face.indices()) adjacent.get(id).add(face);
+        while (!pending.isEmpty()) {
+            int vertex=pending.removeFirst();
+            var incident=List.copyOf(adjacent.get(vertex));
+            var replacement=fillRedundantVertex(points,incident,vertex);
+            if (replacement==null || replacement.stream().anyMatch(remaining::contains)
+                    || !accept.test(incident,replacement)) continue;
+            removed.add(vertex);
+            remaining.removeAll(incident);
             remaining.addAll(replacement);
-            removed.add(id);
+            for (var face : incident) for (int id : face.indices()) {
+                adjacent.get(id).remove(face);
+                if (!protectedVertices.contains(id) && !removed.contains(id)) pending.add(id);
+            }
+            for (var face : replacement) for (int id : face.indices()) adjacent.get(id).add(face);
         }
         return new Simplification(List.copyOf(remaining),Set.copyOf(removed));
     }

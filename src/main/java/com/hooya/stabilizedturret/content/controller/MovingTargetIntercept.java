@@ -84,7 +84,7 @@ final class MovingTargetIntercept {
                 .subtract(carrierVelocity).length() - muzzleSpeed;
     }
 
-    private static Vec3 requiredVelocity(
+    static Vec3 requiredVelocity(
             Vec3 displacement,
             double time,
             double gravity,

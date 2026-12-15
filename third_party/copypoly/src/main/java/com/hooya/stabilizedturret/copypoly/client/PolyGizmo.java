@@ -44,9 +44,13 @@ final class PolyGizmo {
         return pickVertex(x,y,points,project,exclude,radius,p->true);
     }
     static int pickVertex(double x,double y,List<Point> points,Function<Vec3,Vec3> project,int exclude,double radius,java.util.function.Predicate<Vec3> visible) {
+        return pickVertex(x,y,points,project,exclude,radius,visible,index -> true);
+    }
+    static int pickVertex(double x,double y,List<Point> points,Function<Vec3,Vec3> project,int exclude,double radius,
+                          java.util.function.Predicate<Vec3> visible,java.util.function.IntPredicate selectable) {
         int closest=-1;double best=radius*radius,depth=Double.POSITIVE_INFINITY;
         for(int i=0;i<points.size();i++) {
-            if(i==exclude)continue;Vec3 p=project.apply(position(points.get(i)));if(p==null)continue;
+            if(i==exclude || !selectable.test(i))continue;Vec3 p=project.apply(position(points.get(i)));if(p==null)continue;
             double d=square(p.x-x)+square(p.y-y);
             if(d<=radius*radius && (d<best-1 || d<=best+1 && p.z<depth) && visible.test(p)){closest=i;best=d;depth=p.z;}
         }

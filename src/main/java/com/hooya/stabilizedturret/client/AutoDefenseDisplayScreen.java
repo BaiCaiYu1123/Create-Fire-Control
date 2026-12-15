@@ -1,9 +1,11 @@
 package com.hooya.stabilizedturret.client;
 
+import com.hooya.stabilizedturret.content.display.DisplayTargetCategory;
 import com.hooya.stabilizedturret.network.AutoDefenseSettingsPayload;
 import com.hooya.stabilizedturret.network.OpenAutoDefenseDisplayPayload;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.Checkbox;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.AbstractSliderButton;
 import net.minecraft.client.gui.components.AbstractWidget;
@@ -12,6 +14,10 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.neoforged.neoforge.network.PacketDistributor;
+import org.lwjgl.glfw.GLFW;
+
+import java.util.ArrayList;
+import java.util.List;
 
 public final class AutoDefenseDisplayScreen extends Screen {
     private static final int MAX_PANEL_WIDTH = 380;
@@ -20,11 +26,14 @@ public final class AutoDefenseDisplayScreen extends Screen {
     private static final int PANEL_MARGIN = 8;
     private static final int CONTENT_MARGIN = 18;
     private static final int COLUMN_GAP = 8;
+    private static final int FILTER_OPTION_HEIGHT = 20;
+    private static final String FILTER_KEY = "screen.create_fire_control.auto_defense.filter";
+    private static final String TRAJECTORY_KEY = "screen.create_fire_control.auto_defense.trajectory";
+    private static final int MAP_SETTINGS_Y = 270;
+    private static final int CONTENT_BOTTOM = MAP_SETTINGS_Y + 21;
     private final OpenAutoDefenseDisplayPayload initial;
     private boolean automaticAttack;
-    private boolean scanStructures;
-    private boolean scanLiving;
-    private boolean scanMissiles;
+    private int scanTargetFilters;
     private boolean automaticMissileDefense;
     private double automaticMissileDefenseRange;
     private double missileProximityRange;
@@ -32,6 +41,7 @@ public final class AutoDefenseDisplayScreen extends Screen {
     private double radarRange;
     private double cannonFireRange;
     private int cannonFirePower;
+    private boolean cannonHighArc;
     private int mapUpdateIntervalSeconds;
     private int mapResolution;
     private double yawSpeed, pitchSpeed, depressionLimit, elevationLimit;
@@ -40,16 +50,17 @@ public final class AutoDefenseDisplayScreen extends Screen {
     private DefenseRangeSlider defenseRangeSlider;
     private Button structurePreviewButton;
     private Button doneButton;
-    private final java.util.List<AbstractWidget> contentWidgets = new java.util.ArrayList<>();
+    private Button targetFilterButton;
+    private boolean targetFiltersOpen;
+    private final List<Checkbox> targetFilterOptions = new ArrayList<>();
+    private final List<AbstractWidget> contentWidgets = new ArrayList<>();
     private int scrollOffset;
     private boolean draggingScroll;
 
     public AutoDefenseDisplayScreen(OpenAutoDefenseDisplayPayload initial) {
         super(Component.translatable("screen.create_fire_control.auto_defense.title"));
         this.initial=initial; this.automaticAttack=initial.automaticAttack();
-        this.scanStructures=initial.scanStructures();
-        this.scanLiving=initial.scanLiving();
-        this.scanMissiles=initial.scanMissiles();
+        this.scanTargetFilters=initial.scanTargetFilters();
         this.automaticMissileDefense=initial.automaticMissileDefense();
         this.automaticMissileDefenseRange=initial.automaticMissileDefenseRange();
         this.missileProximityRange=initial.missileProximityRange();
@@ -59,11 +70,14 @@ public final class AutoDefenseDisplayScreen extends Screen {
         this.yawReversed=initial.yawReversed();this.pitchReversed=initial.pitchReversed();
         this.cannonFireRange=initial.cannonFireRange();
         this.cannonFirePower=initial.cannonFirePower();
+        this.cannonHighArc=initial.cannonHighArc();
         this.mapUpdateIntervalSeconds=initial.mapUpdateIntervalSeconds();
         this.mapResolution=initial.mapResolution();
     }
     @Override protected void init() {
         contentWidgets.clear();
+        targetFilterOptions.clear();
+        targetFiltersOpen = false;
         scrollOffset=0;
         int panelWidth=panelWidth(), left=(width-panelWidth)/2, top=panelTop();
         int contentWidth=panelWidth-CONTENT_MARGIN*2;
@@ -84,14 +98,21 @@ public final class AutoDefenseDisplayScreen extends Screen {
                 firstColumn,top+32,columnWidth,20));
         addRenderableWidget(brass(defenseToggleText(), b->{automaticMissileDefense=!automaticMissileDefense;b.setMessage(defenseToggleText());},
                 secondColumn,top+32,columnWidth,20));
-        int filterGap=4;
-        int filterWidth=(contentWidth-filterGap*2)/3;
-        addRenderableWidget(brass(filterText(0), b->{scanStructures=!scanStructures;b.setMessage(filterText(0));},
-                firstColumn,top+76,filterWidth,18));
-        addRenderableWidget(brass(filterText(1), b->{scanLiving=!scanLiving;b.setMessage(filterText(1));},
-                firstColumn+filterWidth+filterGap,top+76,filterWidth,18));
-        addRenderableWidget(brass(filterText(2), b->{scanMissiles=!scanMissiles;b.setMessage(filterText(2));},
-                firstColumn+(filterWidth+filterGap)*2,top+76,contentWidth-filterWidth*2-filterGap*2,18));
+        targetFilterButton = addRenderableWidget(brass(filterText(),
+                b -> setTargetFiltersOpen(!targetFiltersOpen), firstColumn, top+66, contentWidth, 20));
+        targetFilterButton.setTooltip(Tooltip.create(Component.translatable(FILTER_KEY + ".hint")));
+        for (DisplayTargetCategory category : DisplayTargetCategory.values()) {
+            Checkbox option = Checkbox.builder(Component.translatable(category.translationKey()), font)
+                    .pos(firstColumn+8, top+90+targetFilterOptions.size()*FILTER_OPTION_HEIGHT)
+                    .maxWidth(contentWidth-8)
+                    .selected(category.isEnabled(scanTargetFilters))
+                    .onValueChange((checkbox, selected) -> {
+                        if (selected) scanTargetFilters |= category.flag();
+                        else scanTargetFilters &= ~category.flag();
+                        targetFilterButton.setMessage(filterText());
+                    }).build();
+            targetFilterOptions.add(addRenderableWidget(option));
+        }
         rangeBox=numericBox(secondField,top+102,fieldWidth,radarRange,value->radarRange=value);
         defenseRangeSlider=new DefenseRangeSlider(firstColumn,top+126,contentWidth,20,
                 automaticMissileDefenseRange, value->automaticMissileDefenseRange=value);
@@ -114,28 +135,34 @@ public final class AutoDefenseDisplayScreen extends Screen {
         EditBox powerBox=integerBox(secondField,top+222,fieldWidth,cannonFirePower,
                 value->cannonFirePower=value);
         powerBox.setTooltip(Tooltip.create(Component.translatable("screen.create_fire_control.auto_defense.fire_power")));
+        Button trajectory = addRenderableWidget(brass(trajectoryText(), button -> {
+            cannonHighArc = !cannonHighArc;
+            button.setMessage(trajectoryText());
+        }, firstColumn, top+246, contentWidth, 20));
+        trajectory.setTooltip(Tooltip.create(Component.translatable(TRAJECTORY_KEY + ".hint")));
         mapUpdateIntervalBox=integerBox(
-                firstField,top+246,fieldWidth,mapUpdateIntervalSeconds,
+                firstField,top+MAP_SETTINGS_Y,fieldWidth,mapUpdateIntervalSeconds,
                 value->mapUpdateIntervalSeconds=value);
         addRenderableWidget(brass(resolutionText(),button->{
             mapResolution=mapResolution==128?256:mapResolution==256?512:128;
             button.setMessage(resolutionText());
-        },secondColumn,top+246,columnWidth,20));
+        },secondColumn,top+MAP_SETTINGS_Y,columnWidth,20));
         int doneY = compactLayout() ? top + 8 : top + panelHeight() - 30;
         int doneX = compactLayout() ? left + panelWidth - 68 : width / 2 - 60;
         doneButton=addRenderableWidget(StabilizerControllerScreen.createBrassButton(Component.translatable("gui.done"),b->{
             PacketDistributor.sendToServer(new AutoDefenseSettingsPayload(initial.pos(),initial.subLevelId(),automaticAttack,
-                    scanStructures, scanLiving, scanMissiles,
+                    scanTargetFilters,
                     automaticMissileDefense,
                     automaticMissileDefenseRange,
                     missileProximityRange,
                     radarRange,yawSpeed,pitchSpeed,depressionLimit,elevationLimit,
                     yawReversed,pitchReversed,cannonFireRange,
                     cannonFirePower,
+                    trajectoryChange(),
                     mapUpdateIntervalSeconds,mapResolution)); onClose();
         },doneX,doneY,compactLayout() ? 60 : 120,compactLayout()?18:22,true));
         for(var child:children())if(child instanceof AbstractWidget widget && widget!=structurePreviewButton && widget!=doneButton)contentWidgets.add(widget);
-        for(var widget:contentWidgets)widget.visible=widget.getY()+widget.getHeight()>top+29&&widget.getY()<contentBottom();
+        setScroll(0);
     }
 
     private Button brass(Component message,Button.OnPress action,int x,int y,int width,int height){
@@ -177,21 +204,31 @@ public final class AutoDefenseDisplayScreen extends Screen {
     private Component toggleText(){return Component.translatable("screen.create_fire_control.auto_defense.attack",Component.translatable(automaticAttack?"options.on":"options.off"));}
     private Component defenseToggleText(){return Component.translatable("screen.create_fire_control.auto_defense.missile_defense",
             Component.translatable(automaticMissileDefense?"options.on":"options.off"));}
-    private Component filterText(int category){
-        String key = switch (category) {
-            case 0 -> "screen.create_fire_control.auto_defense.filter.structures";
-            case 1 -> "screen.create_fire_control.auto_defense.filter.living";
-            default -> "screen.create_fire_control.auto_defense.filter.missiles";
-        };
-        boolean enabled = switch (category) {
-            case 0 -> scanStructures;
-            case 1 -> scanLiving;
-            default -> scanMissiles;
-        };
-        return Component.literal(enabled ? "[\u221a] " : "[ ] ")
-                .append(Component.translatable(key));
+    private Component filterText(){
+        return Component.translatable(FILTER_KEY)
+                .append(" (" + Integer.bitCount(scanTargetFilters) + "/"
+                        + DisplayTargetCategory.values().length + ") ")
+                .append(targetFiltersOpen ? "\u25B4" : "\u25BE");
+    }
+    private void setTargetFiltersOpen(boolean open) {
+        targetFiltersOpen = open;
+        int offset = targetFilterOptions.size()*FILTER_OPTION_HEIGHT;
+        for (AbstractWidget widget : contentWidgets) {
+            if (widget.getY() > targetFilterButton.getY() && !targetFilterOptions.contains(widget)) {
+                widget.setY(widget.getY() + (open ? offset : -offset));
+            }
+        }
+        targetFilterButton.setMessage(filterText());
+        setScroll(scrollOffset);
     }
     private Component resolutionText(){return Component.translatable("screen.create_fire_control.auto_defense.map_resolution_value",mapResolution,mapResolution);}
+    private Component trajectoryText() {
+        return Component.translatable(TRAJECTORY_KEY + (cannonHighArc ? ".high" : ".low"));
+    }
+    private int trajectoryChange() {
+        if (cannonHighArc == initial.cannonHighArc()) return AutoDefenseSettingsPayload.KEEP_CANNON_TRAJECTORY;
+        return cannonHighArc ? AutoDefenseSettingsPayload.HIGH_ARC : AutoDefenseSettingsPayload.LOW_ARC;
+    }
     private Component reverseText(boolean yaw){
         boolean reversed=yaw?yawReversed:pitchReversed;
         return Component.translatable(yaw?"screen.create_fire_control.auto_defense.yaw_reverse":"screen.create_fire_control.auto_defense.pitch_reverse",
@@ -213,9 +250,7 @@ public final class AutoDefenseDisplayScreen extends Screen {
         }
         g.enableScissor(l+7,t+29,r-7,contentBottom());
         super.render(g,mx,my,pt);
-        t-=scrollOffset;
-        g.drawString(font,Component.translatable("screen.create_fire_control.auto_defense.filter"),
-                firstColumn,t+59,0xFF3D382F,false);
+        t+=expandedFilterHeight()-scrollOffset;
         g.drawString(font,Component.translatable("screen.create_fire_control.auto_defense.range"),firstColumn,t+108,0xFF3D382F,false);
         int labelWidth=columnWidth-Math.min(76,Math.max(58,columnWidth/2))-4;
         fieldLabel(g,"yaw_speed",firstColumn,t+156,labelWidth);
@@ -224,7 +259,7 @@ public final class AutoDefenseDisplayScreen extends Screen {
         g.drawString(font,Component.translatable("screen.create_fire_control.auto_defense.elevation"),secondColumn,t+180,0xFF3D382F,false);
         g.drawString(font,Component.translatable("screen.create_fire_control.auto_defense.fire_range_short"),firstColumn,t+228,0xFF3D382F,false);
         fieldLabel(g,"fire_power",secondColumn,t+228,labelWidth);
-        g.drawString(font,Component.translatable("screen.create_fire_control.auto_defense.map_update_interval_short"),firstColumn,t+252,0xFF3D382F,false);
+        g.drawString(font,Component.translatable("screen.create_fire_control.auto_defense.map_update_interval_short"),firstColumn,t+MAP_SETTINGS_Y+6,0xFF3D382F,false);
         g.disableScissor();
         t=panelTop();
         int titleRight=compactLayout()?(structurePreviewButton!=null?structurePreviewButton.getX()-6:doneButton.getX()-6):r-7;
@@ -240,7 +275,8 @@ public final class AutoDefenseDisplayScreen extends Screen {
         }
     }
     private int contentBottom(){return compactLayout()?panelTop()+panelHeight()-7:doneButton.getY()-6;}
-    private int maxScroll(){return Math.max(0,panelTop()+267-contentBottom());}
+    private int expandedFilterHeight(){return targetFiltersOpen ? targetFilterOptions.size()*FILTER_OPTION_HEIGHT : 0;}
+    private int maxScroll(){return Math.max(0,panelTop()+CONTENT_BOTTOM+expandedFilterHeight()-contentBottom());}
     private void fieldLabel(GuiGraphics graphics,String key,int x,int y,int width){
         Component full=Component.translatable("screen.create_fire_control.auto_defense."+key);
         Component label=font.width(full)<=width?full:Component.translatable("screen.create_fire_control.auto_defense."+key+"_short");
@@ -248,7 +284,11 @@ public final class AutoDefenseDisplayScreen extends Screen {
     }
     private void setScroll(int next){
         next=Math.clamp(next,0,maxScroll());int delta=scrollOffset-next;scrollOffset=next;
-        for(var widget:contentWidgets){widget.setY(widget.getY()+delta);widget.visible=widget.getY()+widget.getHeight()>panelTop()+29&&widget.getY()<contentBottom();}
+        for (AbstractWidget widget : contentWidgets) {
+            widget.setY(widget.getY()+delta);
+            widget.visible = (targetFiltersOpen || !targetFilterOptions.contains(widget))
+                    && widget.getY()+widget.getHeight()>panelTop()+29 && widget.getY()<contentBottom();
+        }
     }
     private void scrollFromMouse(double y){
         int top=panelTop()+32,bottom=contentBottom()-3;
@@ -275,6 +315,14 @@ public final class AutoDefenseDisplayScreen extends Screen {
         if(draggingScroll&&button==0){scrollFromMouse(y);return true;}return super.mouseDragged(x,y,button,dx,dy);
     }
     @Override public boolean mouseReleased(double x,double y,int button){draggingScroll=false;return super.mouseReleased(x,y,button);}
+    @Override public boolean keyPressed(int key, int scan, int modifiers) {
+        if (key == GLFW.GLFW_KEY_ESCAPE && targetFiltersOpen) {
+            setTargetFiltersOpen(false);
+            setFocused(targetFilterButton.visible ? targetFilterButton : null);
+            return true;
+        }
+        return super.keyPressed(key, scan, modifiers);
+    }
     @Override public void renderBackground(GuiGraphics g,int x,int y,float p){}
     @Override public boolean isPauseScreen(){return false;}
 

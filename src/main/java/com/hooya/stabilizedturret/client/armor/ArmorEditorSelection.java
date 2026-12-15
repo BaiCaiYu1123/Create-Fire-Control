@@ -22,6 +22,7 @@ final class ArmorEditorSelection {
     int vertex(double x,double y,Function<Vec3,Vec3> project,Predicate<Vec3> visible,double radius) {
         int hit=-1;double best=radius,depth=Double.POSITIVE_INFINITY;
         for(int i=0;i<mesh.vertices().size();i++) {
+            if(!mesh.editableVertex(i))continue;
             Vec3 p=project.apply(mesh.vertices().get(i));if(p==null)continue;
             double d=Math.hypot(x-p.x,y-p.y);
             if(d<=radius && (hit<0 || d<best-.5 || Math.abs(d-best)<=.5 && p.z<depth) && visible.test(p)){hit=i;best=d;depth=p.z;}
@@ -79,7 +80,7 @@ final class ArmorEditorSelection {
     }
     private static double cross(Vec3 a,Vec3 b,Vec3 c){return (b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);}
     Set<Integer> verticesIn(Box box,Function<Vec3,Vec3> project) {
-        Set<Integer> result=new LinkedHashSet<>();for(int i=0;i<mesh.vertices().size();i++)if(box.contains(project.apply(mesh.vertices().get(i))))result.add(i);return result;
+        Set<Integer> result=new LinkedHashSet<>();for(int i=0;i<mesh.vertices().size();i++)if(mesh.editableVertex(i)&&box.contains(project.apply(mesh.vertices().get(i))))result.add(i);return result;
     }
     Set<EditableArmorMesh.Edge> edgesIn(Box box,Function<Vec3,Vec3> project) {
         Set<EditableArmorMesh.Edge> result=new LinkedHashSet<>();for(var e:edges)if(box.intersects(project.apply(mesh.vertices().get(e.a())),project.apply(mesh.vertices().get(e.b()))))result.add(e);return result;

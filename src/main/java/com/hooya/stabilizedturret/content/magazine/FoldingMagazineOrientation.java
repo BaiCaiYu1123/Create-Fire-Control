@@ -53,10 +53,13 @@ public record FoldingMagazineOrientation(Direction mount, Direction facing) {
     }
 
     Vec3 localPoint(Vec3 world) {
-        Vec3 centered = world.add(-.5, -.5, -.5);
+        return localVector(world.add(-.5, -.5, -.5)).add(.5, .5, .5);
+    }
+
+    public Vec3 localVector(Vec3 centered) {
         return new Vec3(component(right(), centered.x, centered.y, centered.z),
                 component(mount, centered.x, centered.y, centered.z),
-                component(forward().getOpposite(), centered.x, centered.y, centered.z)).add(.5, .5, .5);
+                component(forward().getOpposite(), centered.x, centered.y, centered.z));
     }
 
     private static int component(Direction axis, int x, int y, int z) {

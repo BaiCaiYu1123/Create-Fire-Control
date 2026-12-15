@@ -56,7 +56,7 @@ public final class MianbaoAircraftCompat {
         BOMB, MEDIUM_BOMB, CLUSTER_BOMB, EARTH_PENETRATOR_BOMB,
         FIRE_BOMB, RETARDED_BOMB, LASER_BOMB, JDAM_BOMB,
         NUCLEAR_BOMB, WHITE_PHOSPHORUS_BOMB, GAS_BOMB, GLIDE_BOMB, SMALL_BOMB,
-        ANTI_RADIATION;
+        ANTI_RADIATION, AIM_9X;
 
         public String translationKey() {
             return "weapon.create_fire_control.aircraft." + name().toLowerCase(Locale.ROOT);
@@ -74,7 +74,8 @@ public final class MianbaoAircraftCompat {
         registerVariants(result, WeaponType.MEDIUM,
                 "medium_missile_rack", "medium_ai_mmissile_2rack");
         registerVariants(result, WeaponType.CLOSE,
-                "close_missile_1rack", "close_missile_2rack", "aim_9x_rack");
+                "close_missile_1rack", "close_missile_2rack");
+        registerVariants(result, WeaponType.AIM_9X, "aim_9x_rack");
         registerVariants(result, WeaponType.AIR_TO_GROUND_DIRECT,
                 "agm_missile_1rack", "agm_missile_3rack");
         registerVariants(result, WeaponType.AIR_TO_GROUND_TOP_ATTACK,
@@ -98,7 +99,8 @@ public final class MianbaoAircraftCompat {
         registerVariants(result, WeaponType.MEDIUM,
                 "missile_2tanshe", "medium_aim_missile_2tanshe");
         registerVariants(result, WeaponType.CLOSE,
-                "closemissile_1tanshe", "closemissile_2tanshe", "aim_9x_tanshe");
+                "closemissile_1tanshe", "closemissile_2tanshe");
+        registerVariants(result, WeaponType.AIM_9X, "aim_9x_tanshe");
         registerVariants(result, WeaponType.AIR_TO_GROUND_DIRECT,
                 "agm_1tanshe", "agm_3tanshe", "agmmissile_3");
         registerVariants(result, WeaponType.AIR_TO_GROUND_TOP_ATTACK,
@@ -156,15 +158,26 @@ public final class MianbaoAircraftCompat {
     /** Returns true for every aircraft-launched air-to-ground missile family. */
     public static boolean isAirToGroundMissile(Entity entity) {
         if (entity == null) return false;
-        WeaponType type = typeOf(entity);
+        return isAirToGroundMissileType(typeOf(entity));
+    }
+
+    static boolean isSameWeaponCategory(WeaponType first, WeaponType second) {
+        if (first == second) return true;
+        if (isAirToAir(first)) return isAirToAir(second);
+        if (MianbaoBombCompat.isBomb(first)) return MianbaoBombCompat.isBomb(second);
+        return isAirToGroundMissileType(first) && isAirToGroundMissileType(second);
+    }
+
+    private static boolean isAirToGroundMissileType(WeaponType type) {
         return isAirToGround(type) || isLaserGuided(type) || isOpticalGuided(type) || isAntiRadiation(type);
     }
+
     public static boolean isAirToAir(WeaponType type) {
         return type == WeaponType.FAR || type == WeaponType.MEDIUM
-                || type == WeaponType.CLOSE || type == WeaponType.MICA_EM
+                || isInfrared(type) || type == WeaponType.MICA_EM
                 || type == WeaponType.AIM_120D;
     }
-    public static boolean isInfrared(WeaponType type) { return type == WeaponType.CLOSE; }
+    public static boolean isInfrared(WeaponType type) { return type == WeaponType.CLOSE || type == WeaponType.AIM_9X; }
     public static boolean isRadarGuided(WeaponType type) { return isAirToAir(type) && !isInfrared(type); }
     public static boolean isAirToGround(WeaponType type) {
         return type == WeaponType.AIR_TO_GROUND_DIRECT
@@ -187,7 +200,7 @@ public final class MianbaoAircraftCompat {
         return switch (type) {
             case FAR -> 120 * 20;
             case MEDIUM, MICA_EM, AIM_120D -> 80 * 20;
-            case CLOSE -> 30 * 20;
+            case CLOSE, AIM_9X -> 30 * 20;
             case ANTI_RADIATION -> 400;
             case AIR_TO_GROUND_DIRECT, AIR_TO_GROUND_TOP_ATTACK, LASER_GUIDED -> 300;
             case OPTICAL_GUIDED -> 20 * 20;
@@ -196,7 +209,7 @@ public final class MianbaoAircraftCompat {
         };
     }
     public static int airToAirBurnTicks(WeaponType type) {
-        if (type == WeaponType.CLOSE) return 5 * 20;
+        if (isInfrared(type)) return 5 * 20;
         if (type == WeaponType.MEDIUM || type == WeaponType.MICA_EM || type == WeaponType.AIM_120D) return 8 * 20;
         return type == WeaponType.FAR ? 12 * 20 : 0;
     }
@@ -237,7 +250,7 @@ public final class MianbaoAircraftCompat {
         double baseDegrees = switch (type) {
             case FAR -> 10.0;
             case MEDIUM, MICA_EM, AIM_120D -> 14.0;
-            case CLOSE -> 22.0;
+            case CLOSE, AIM_9X -> 22.0;
             case AIR_TO_GROUND_DIRECT -> 8.0;
             case AIR_TO_GROUND_TOP_ATTACK -> 7.0;
             case LASER_GUIDED, ANTI_RADIATION -> 8.0;
@@ -249,14 +262,14 @@ public final class MianbaoAircraftCompat {
     }
     static double turnRadiusScale(WeaponType type) {
         if (type == WeaponType.MICA_EM || type == WeaponType.AIM_120D) return 0.25;
-        return type == WeaponType.MEDIUM || type == WeaponType.CLOSE ? 0.5 : 1.0;
+        return type == WeaponType.MEDIUM || isInfrared(type) ? 0.5 : 1.0;
     }
 
     public static double maxLateralAcceleration(WeaponType type) {
         double maximumG = switch (type) {
             case FAR -> 400.0;
             case MEDIUM, MICA_EM, AIM_120D -> 450.0;
-            case CLOSE -> 500.0;
+            case CLOSE, AIM_9X -> 500.0;
             case AIR_TO_GROUND_DIRECT, LASER_GUIDED, ANTI_RADIATION -> 45.0;
             case AIR_TO_GROUND_TOP_ATTACK -> 40.0;
             case OPTICAL_GUIDED, ROCKET_POD -> 0.0;
@@ -307,6 +320,10 @@ public final class MianbaoAircraftCompat {
         if (level == null || ref == null || ref.subLevelId() == null) return Vec3.ZERO;
         SubLevel carrier = SubLevelContainer.getContainer(level)
                 .getSubLevel(ref.subLevelId());
+        return carrierVelocityAtPoint(carrier, muzzle);
+    }
+
+    static Vec3 carrierVelocityAtPoint(SubLevel carrier, Vec3 muzzle) {
         if (carrier == null || carrier.isRemoved()) return Vec3.ZERO;
 
         Vector3d localPoint = new Vector3d(muzzle.x, muzzle.y, muzzle.z);
@@ -376,7 +393,7 @@ public final class MianbaoAircraftCompat {
         String name = switch (type) {
             case FAR -> "FarMissile1rackgoProcedure";
             case MEDIUM, MICA_EM, AIM_120D -> "Missile2rackgoProcedure";
-            case CLOSE -> "CloseMissile1rackgoProcedure";
+            case CLOSE, AIM_9X -> "CloseMissile1rackgoProcedure";
             case AIR_TO_GROUND_DIRECT, AIR_TO_GROUND_TOP_ATTACK -> "AgmMissilerackgoProcedure";
             case LASER_GUIDED -> "MissilerackgoProcedure";
             case OPTICAL_GUIDED -> "OpticalguidedmissilerackgoProcedure";

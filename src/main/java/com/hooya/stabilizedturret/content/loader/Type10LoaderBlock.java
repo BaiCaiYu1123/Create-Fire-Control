@@ -73,7 +73,7 @@ public class Type10LoaderBlock extends BaseEntityBlock {
             InteractionHand hand,
             BlockHitResult hit
     ) {
-        if (!LoaderAmmunition.isSupported(stack)) {
+        if (MzAmmo.of(stack) == null) {
             return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
         }
         if (!level.isClientSide && level.getBlockEntity(pos) instanceof Type10LoaderBlockEntity loader) {

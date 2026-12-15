@@ -86,12 +86,33 @@ class FaceIssuesTest {
         assertTrue(MeshOpenings.inspect(points,faces).faces().containsAll(faces));
     }
 
+    @Test void shallowTrianglesThatOnlyTouchAtACornerDoNotCross(){
+        var points = List.of(new Point(7.6,2.1,16),new Point(16,14.5,0),new Point(16,14.5,3.033),
+            new Point(16,14.5,3.083),new Point(8.935,4.071,16),new Point(16,14.5,2.983));
+        var lower = new Triangle(0,1,2);
+        assertFalse(MeshGeometry.crosses(points,lower,new Triangle(3,4,0)));
+        assertTrue(MeshGeometry.crosses(points,lower,new Triangle(5,4,0)));
+    }
+
     @Test void coincidentUnstitchedEdgeStillCountsAsAnIntersection(){
         var points = List.of(new Point(0,8,0),new Point(8,8,0),new Point(0,16,0),
             new Point(0,8,0),new Point(8,8,0),new Point(0,0,0));
         var upper = new Triangle(0,1,2);
         assertFalse(MeshGeometry.crosses(points,upper,new Triangle(1,0,5)));
         assertTrue(MeshGeometry.crosses(points,upper,new Triangle(4,3,5)));
+    }
+
+    @Test void wideTrianglesEvaluateTheRationalPlaneCrossingWithoutOverflow(){
+        var bounds = new ShapeBounds(16384,16384,16384);
+        var points = List.of(bounds.point(1,1,1),bounds.point(16000,1,16000),bounds.point(1,16000,1),
+            bounds.point(14000,9000,11000),bounds.point(2000,3000,5000),bounds.point(14000,9001,11000),
+            bounds.point(2000,8000,5000));
+        var target = new Triangle(0,1,2);
+        var crossing = new Triangle(3,4,5);
+        var beyondEdge = new Triangle(3,6,5);
+        assertTrue(MeshGeometry.crosses(points,target,crossing));
+        assertTrue(MeshGeometry.crosses(points,crossing,target));
+        assertFalse(MeshGeometry.crosses(points,target,beyondEdge));
     }
 
     @Test void middleBlockCollisionUsesTheWholeGroupEvenWhenNoSurfaceFallsInsideIt(){

@@ -17,11 +17,19 @@ public interface CannonAutoLoader {
 
     boolean isRemoved();
 
+    void setChanged();
+
     boolean isBusy();
 
     int getSlotCount();
 
-    int getApfsdsCount();
+    LoaderSelection selection();
+
+    int count(MzAmmo type);
+
+    default int getApfsdsCount() { return getReserveCount(MzAmmo.STANDARD); }
+
+    default int getReserveCount(MzAmmo type) { return count(type); }
 
     ItemStack getNextCartridge();
 

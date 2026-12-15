@@ -1,8 +1,13 @@
 package com.hooya.stabilizedturret.client;
 
 import com.hooya.stabilizedturret.StabilizedTurret;
+import com.hooya.stabilizedturret.content.controller.AircraftRadarMode;
 import com.hooya.stabilizedturret.content.controller.InfraredGeometry;
 import com.hooya.stabilizedturret.content.controller.InfraredTargeting;
+import com.hooya.stabilizedturret.content.controller.MianbaoAircraftCompat;
+import com.hooya.stabilizedturret.network.InfraredStatePayload;
+import com.hooya.stabilizedturret.network.RadarSessionPayload;
+import com.hooya.stabilizedturret.network.TargetLockTelemetry;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.screens.TitleScreen;
@@ -17,6 +22,7 @@ import net.minecraft.world.level.LevelSettings;
 import net.minecraft.world.level.WorldDataConfiguration;
 import net.minecraft.world.level.levelgen.WorldOptions;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.EventPriority;
@@ -27,6 +33,8 @@ import net.neoforged.neoforge.client.event.RenderGuiEvent;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.UUID;
 
 /** Actual GPU HUD render at 2K; only the test background and seeker position are synthetic. */
 @EventBusSubscriber(modid = StabilizedTurret.MOD_ID, value = Dist.CLIENT)
@@ -96,6 +104,10 @@ public final class InfraredHudClientChecks {
             method.setAccessible(true);
             var frame = (InfraredTargeting.Frame) method.invoke(null, mc, 1F);
             if (!frame.valid()) throw new AssertionError("Actual Minecraft camera basis/FOV rejected by server validation: " + frame);
+            if (Boolean.getBoolean("create_fire_control.aim9xHudChecks")) {
+                checkAim9xRadarCircle(event, mc, frame);
+                return;
+            }
             if (Boolean.getBoolean("create_fire_control.infraredHemisphereChecks")) {
                 if (InfraredHemisphereClientChecks.render(event, mc, aircraftId, aircraftPos)) finish(null);
                 return;
@@ -127,6 +139,78 @@ public final class InfraredHudClientChecks {
             if (stage == 6) finish(null);
         } catch (Throwable error) { finish(error); }
     }
+
+    private static void checkAim9xRadarCircle(RenderGuiEvent.Post event, Minecraft mc, InfraredTargeting.Frame frame) throws Exception {
+        var g = event.getGuiGraphics();
+        var mode = stage == 0 ? AircraftRadarMode.SEARCH : AircraftRadarMode.TRACK;
+        float partial = event.getPartialTick().getGameTimeDeltaPartialTick(true);
+        Vec3 center = frame.origin().add(frame.forward().scale(500))
+                .add(frame.right().scale(stage == 0 ? 160 : -145)).add(frame.up().scale(65));
+        UUID id = UUID.randomUUID();
+        var contact = new ClientRadarState.Contact(id, center, new Vec3(5, 2, 0),
+                new AABB(center, center).inflate(3), false, TargetLockTelemetry.measure(frame.origin(), Vec3.ZERO, center, Vec3.ZERO, 0));
+        var boat = new net.minecraft.world.entity.vehicle.Boat(mc.level, mc.player.getX(), mc.player.getY(), mc.player.getZ());
+        if (!mc.player.startRiding(boat, true)) throw new AssertionError("Could not establish a seated HUD session");
+        try {
+            setRadar("active", true);
+            setRadar("aircraftMode", true);
+            setRadar("aircraftRadarMode", mode);
+            setRadar("selectedAircraftWeapon", MianbaoAircraftCompat.WeaponType.AIM_9X.ordinal());
+            setRadar("origin", frame.origin());
+            setRadar("selectedTarget", stage == 0 ? id : null);
+            setRadar("lockedTarget", stage == 1 ? id : null);
+            setRadar("contacts", List.of(contact));
+            InfraredHudRenderer.accept(new InfraredStatePayload(true, 70 + stage, 2, false, Long.MIN_VALUE,
+                    null, Vec3.ZERO, frame.origin(), frame.forward(), true, 2));
+            var start = InfraredHudRenderer.class.getDeclaredField("selectedAt");
+            start.setAccessible(true);
+            start.setLong(null, mc.level.getGameTime() - InfraredGeometry.START_TICKS);
+            RadarHudRenderer.render(event);
+            InfraredHudRenderer.render(event);
+
+            var point = RadarHudRenderer.project(mc, RadarHudRenderer.aircraftFrameTarget(contact, mode, partial),
+                    g.guiWidth(), g.guiHeight(), partial);
+            if (point == null) throw new AssertionError("The test radar contact is outside the camera view");
+            g.flush();
+            try (var screenshot = Screenshot.takeScreenshot(mc.getMainRenderTarget())) {
+                double centerX = (double) point.x() * screenshot.getWidth() / g.guiWidth();
+                double centerY = (double) point.y() * screenshot.getHeight() / g.guiHeight();
+                double radius = InfraredGeometry.SEEKER_RADIUS * screenshot.getHeight() / InfraredGeometry.HEIGHT;
+                int[][] directions = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+                for (int[] direction : directions) {
+                    int x = (int) Math.round(centerX + direction[0] * radius);
+                    int y = (int) Math.round(centerY + direction[1] * radius);
+                    if (!hasGreenSeekerPixels(screenshot, x, y)) {
+                        throw new AssertionError("Missing AIM-9X seeker ring at " + x + ", " + y + " around the " + mode + " radar frame");
+                    }
+                }
+                screenshot.writeToFile(Path.of("infrared-hud-qa", "aim9x-" + (stage == 0 ? "tws" : "track") + ".png"));
+            }
+        } finally {
+            mc.player.stopRiding();
+            ClientRadarState.accept(RadarSessionPayload.from(null));
+            InfraredHudRenderer.accept(InfraredStatePayload.inactive());
+        }
+        if (++stage == 2) finish(null);
+    }
+
+    private static boolean hasGreenSeekerPixels(com.mojang.blaze3d.platform.NativeImage screenshot, int x, int y) {
+        for (int dy = -2; dy <= 2; dy++) {
+            for (int dx = -2; dx <= 2; dx++) {
+                int color = screenshot.getPixelRGBA(x + dx, y + dy);
+                int red = color & 255, green = (color >>> 8) & 255, blue = (color >>> 16) & 255;
+                if (green > 145 && green - Math.max(red, blue) > 100) return true;
+            }
+        }
+        return false;
+    }
+
+    private static void setRadar(String fieldName, Object value) throws ReflectiveOperationException {
+        var field = ClientRadarState.class.getDeclaredField(fieldName);
+        field.setAccessible(true);
+        field.set(null, value);
+    }
+
     private static void mouseFlightRender(RenderGuiEvent.Post event, Minecraft mc, InfraredTargeting.Frame camera) throws Exception {
         var g = event.getGuiGraphics();
         g.fill(0, 0, g.guiWidth(), g.guiHeight(), 0xFF000000);
@@ -221,7 +305,9 @@ public final class InfraredHudClientChecks {
         done = true;
         if (error != null) StabilizedTurret.LOGGER.error("INFRARED CLIENT CHECK FAILED", error);
         try { Files.writeString(Path.of("infrared-hud-client-result.txt"), error == null
-                ? Boolean.getBoolean("create_fire_control.infraredMouseFlightChecks")
+                ? Boolean.getBoolean("create_fire_control.aim9xHudChecks")
+                ? "PASS: AIM-9X outer circle centered on the rendered TWS and locked radar target frames"
+                : Boolean.getBoolean("create_fire_control.infraredMouseFlightChecks")
                 ? "PASS: installed Create Flight Control native target-circle and aircraft-frame Mixins, ordinary/creative terminals, IR/HUD/acquisition alignment, GUI scales 1/4, wide FOV, fixed nose during free-look, actual nose turn, stale/inactive and render-interval guards"
                 : "PASS: native GPU 2560x1440 circles, actual camera basis, GUI scales 1/4, search/lock/loss/hide screenshots" : "FAIL: " + error); }
         catch (Exception failure) { throw new RuntimeException(failure); }

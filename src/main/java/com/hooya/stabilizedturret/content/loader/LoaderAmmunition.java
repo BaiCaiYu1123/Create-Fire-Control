@@ -6,7 +6,7 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
 
-/** Server inventory types, independent of the loaders' original visual slot masks. */
+/** Internal APFSDS classification and legacy two-type inventory format. */
 public final class LoaderAmmunition {
     private static final ResourceLocation STANDARD = ResourceLocation.fromNamespaceAndPath(
             StabilizedTurret.MOD_ID, "apfsds_medium_cannon_cartridge");
@@ -42,6 +42,10 @@ public final class LoaderAmmunition {
     public ItemStack cartridge(int slotBit) {
         if (slotBit == 0) return ItemStack.EMPTY;
         return BuiltInRegistries.ITEM.get((piercingSlots & slotBit) != 0 ? PIERCING : STANDARD).getDefaultInstance();
+    }
+
+    MzAmmo legacyType(int slotBit) {
+        return (piercingSlots & slotBit) != 0 ? MzAmmo.ANNIHILATION : MzAmmo.STANDARD;
     }
 
     public void retain(int occupiedSlots) { piercingSlots &= occupiedSlots; }

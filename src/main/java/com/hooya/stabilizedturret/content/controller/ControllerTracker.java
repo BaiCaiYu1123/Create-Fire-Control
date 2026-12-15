@@ -8,7 +8,6 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.level.Level;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.phys.Vec3;
-import rbasamoyai.createbigcannons.cannon_control.contraption.PitchOrientedContraptionEntity;
 import dev.simulated_team.simulated.content.blocks.swivel_bearing.SwivelBearingBlockEntity;
 import org.jetbrains.annotations.Nullable;
 
@@ -282,7 +281,7 @@ public final class ControllerTracker {
 
     /** A bound mount gives the HMG trigger exclusively to its fire-control computer. */
     public static boolean isMountedMachineGunFireControlBound(
-            PitchOrientedContraptionEntity cannon
+            Entity cannon
     ) {
         if (cannon == null || cannon.level().isClientSide) return false;
         synchronized (LOADED) {

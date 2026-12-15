@@ -33,6 +33,7 @@ public final class FireControlPonderPlugin implements PonderPlugin {
         helper.addToTag(FIRE_CONTROL)
                 .add(ModBlocks.STABILIZER_CONTROLLER.getId())
                 .add(ModBlocks.MZ_LOADER.getId())
+                .add(ModBlocks.MZ_LOADER_NEW.getId())
                 .add(ModBlocks.CONNECTED_DISPLAY.getId());
     }
 }

@@ -2,9 +2,12 @@ package com.hooya.stabilizedturret.client.armor;
 
 import com.hooya.stabilizedturret.copypoly.PolyBlockEntity;
 import com.hooya.stabilizedturret.copypoly.TextureConnections;
+import com.hooya.stabilizedturret.copypoly.api.PolyShape;
+import com.hooya.stabilizedturret.copypoly.api.FaceAppearance;
 import com.hooya.stabilizedturret.copypoly.client.PolyModel;
 import com.hooya.stabilizedturret.copypoly.client.PolyScreen;
 import com.hooya.stabilizedturret.copypoly.geometry.Polyhedron;
+import com.hooya.stabilizedturret.copypoly.geometry.SurfacePlane;
 import com.hooya.stabilizedturret.copypoly.geometry.TextureSurface;
 import com.hooya.stabilizedturret.content.armor.ArmorGroupMenu;
 import com.hooya.stabilizedturret.content.armor.ArmorMesh;
@@ -43,6 +46,7 @@ final class ArmorGroupPreview {
     private final ArmorGroupMenu menu;
     private final Set<BlockPos> cells;
     private Polyhedron cachedDraft;
+    private PolyShape cachedDocument;
     private List<Source> cachedSources=List.of();
     private List<Tile> tiles=List.of();
     private List<PolyScreen.MaterialPreview> table=List.of();
@@ -52,12 +56,12 @@ final class ArmorGroupPreview {
         cells=menu.members().stream().map(m->m.pos().subtract(menu.origin())).collect(Collectors.toUnmodifiableSet());
     }
 
-    List<PolyScreen.MaterialPreview> table(Minecraft mc,Polyhedron draft) {
-        update(mc,draft);
+    List<PolyScreen.MaterialPreview> table(Minecraft mc,Polyhedron draft,PolyShape document) {
+        update(mc,draft,document);
         return table;
     }
 
-    private void update(Minecraft mc,Polyhedron draft) {
+    private void update(Minecraft mc,Polyhedron draft,PolyShape document) {
         var level=mc.level;
         if (level==null) return;
         var sources=new ArrayList<Source>(cells.size());
@@ -68,12 +72,13 @@ final class ArmorGroupPreview {
             sources.add(new Source(pos,pos.subtract(menu.origin()),material,mc.getBlockRenderer().getBlockModel(material),
                 entity==null || entity.connectedTextures()));
         }
-        if (draft==cachedDraft && sources.equals(cachedSources)) return;
+        if (draft==cachedDraft && (document==cachedDocument || document.samePaint(cachedDocument)) && sources.equals(cachedSources)) return;
 
         var surfaces=draft.faces().stream().map(ArmorGroupPreview::surface).toList();
+        var styles=document.appearanceSurfaces(Vec3.ZERO);
         var draftCells = new HashMap<BlockPos,TextureConnections.Cell>();
         for (var source : sources) {
-            var surface = new TextureSurface(inCell(surfaces,source.offset),draft.renderBothSides());
+            var surface = new TextureSurface(inCell(surfaces,source.offset,styles),draft.renderBothSides());
             draftCells.put(source.pos,new TextureConnections.Cell(surface,source.material,source.connected));
         }
         var baked=new ArrayList<Tile>(sources.size());
@@ -81,20 +86,21 @@ final class ArmorGroupPreview {
         for (var source : sources) {
             var cell = draftCells.get(source.pos);
             var neighborhood = new TextureConnections.Neighborhood(level,source.pos,cell,draftCells);
-            var layers = PolyModel.previewLayers(cell,source.model,source.pos,neighborhood,draft.renderBothSides());
+            var layers = PolyModel.previewLayers(cell,source.model,source.pos,neighborhood,draft.renderBothSides(),level);
             baked.add(new Tile(source,layers));
             var quads=layers.values().stream().flatMap(List::stream).toList();
             preview.add(new PolyScreen.MaterialPreview(source.pos,source.material,Vec3.atLowerCornerOf(source.offset),quads));
         }
         cachedDraft=draft;
+        cachedDocument=document;
         cachedSources=List.copyOf(sources);
         tiles=List.copyOf(baked);
         table=List.copyOf(preview);
     }
 
-    void renderWorld(Minecraft mc,Polyhedron draft,Matrix4f view,Matrix4d localToWorld,Vec3 camera) {
+    void renderWorld(Minecraft mc,Polyhedron draft,PolyShape document,Matrix4f view,Matrix4d localToWorld,Vec3 camera) {
         if (mc.level==null) return;
-        update(mc,draft);
+        update(mc,draft,document);
         var relative=new Matrix4d(localToWorld).setTranslation(localToWorld.m30()-camera.x,
             localToWorld.m31()-camera.y,localToWorld.m32()-camera.z);
         var pose=new PoseStack();
@@ -156,9 +162,11 @@ final class ArmorGroupPreview {
         return new Surface(PolyModel.direction(source.plane()),new ArmorMesh.Face(points),new AABB(x0,y0,z0,x1,y1,z1));
     }
 
-    private List<TextureSurface.Face> inCell(List<Surface> surfaces,BlockPos offset) {
+    private List<TextureSurface.Face> inCell(List<Surface> surfaces,BlockPos offset,List<FaceAppearance.Surface> styles) {
         var result=new ArrayList<TextureSurface.Face>();
         var origin=Vec3.atLowerCornerOf(offset);
+        var bounds=new AABB(offset).inflate(SurfacePlane.PIXEL_ROUNDING);
+        var localStyles=styles.stream().filter(style -> style.intersects(bounds)).toList();
         for (var surface : surfaces) {
             var b=surface.bounds;
             if (b.maxX<origin.x || b.minX>origin.x+1 || b.maxY<origin.y || b.minY>origin.y+1
@@ -170,30 +178,16 @@ final class ArmorGroupPreview {
             List<Vec3> polygon=surface.face.vertices();
             for (var dimension : Direction.Axis.values()) {
                 double min=origin.get(dimension);
-                polygon=clip(clip(polygon,dimension,min,true),dimension,min+1,false);
+                polygon=TextureSurface.clip(polygon,dimension,min,true);
+                polygon=TextureSurface.clip(polygon,dimension,min+1,false);
                 if (polygon.size()<3) break;
             }
             if (polygon.size()>=3) {
-                var local=polygon.stream().map(p->p.subtract(origin)).toList();
-                result.add(new TextureSurface.Face(surface.side,surface.face.normal(),local));
+                result.addAll(TextureSurface.paintedFaces(new TextureSurface.Face(surface.side,surface.face.normal(),polygon),
+                    localStyles,origin));
             }
         }
         return result;
     }
 
-    private static List<Vec3> clip(List<Vec3> polygon,Direction.Axis axis,double limit,boolean lower) {
-        if (polygon.isEmpty()) return polygon;
-        var result=new ArrayList<Vec3>(polygon.size()+1);
-        Vec3 prev=polygon.getLast();
-        double prevDistance=prev.get(axis)-limit;
-        for (var point : polygon) {
-            double distance=point.get(axis)-limit;
-            boolean had=lower?prevDistance>=0:prevDistance<=0, has=lower?distance>=0:distance<=0;
-            if (has!=had && prevDistance!=0 && distance!=0) result.add(prev.lerp(point,prevDistance/(prevDistance-distance)));
-            if (has) result.add(point);
-            prev=point;
-            prevDistance=distance;
-        }
-        return result;
-    }
 }

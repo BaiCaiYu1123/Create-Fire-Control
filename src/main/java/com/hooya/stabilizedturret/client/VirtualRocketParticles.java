@@ -1,12 +1,16 @@
 package com.hooya.stabilizedturret.client;
 
 import com.hooya.stabilizedturret.mixin.client.ParticleEngineSpriteAccessor;
+import com.hooya.stabilizedturret.network.CountermeasureSalvoPayload;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.particle.Particle;
 import net.minecraft.client.particle.ParticleRenderType;
 import net.minecraft.client.particle.SpriteSet;
 import net.minecraft.client.particle.TextureSheetParticle;
 import net.minecraft.client.renderer.LightTexture;
+import net.minecraft.core.particles.SimpleParticleType;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.phys.Vec3;
 
@@ -22,12 +26,13 @@ public final class VirtualRocketParticles {
     private static final ResourceLocation FLARE_GLOW = id("countermeasure_trail");
     private static final ResourceLocation FLARE_SPARK = id("countermeasuretrail_1");
     private static final ResourceLocation FLARE_SMOKE = id("newsmoke_5");
+    private static final ResourceLocation CHAFF_WISP = id("chaff_wisp");
     private static final RocketParticleBudget BUDGET = new RocketParticleBudget();
-    private static final List<VisualParticle> PARTICLES = new ArrayList<>();
+    private static final List<ActiveParticle> PARTICLES = new ArrayList<>();
     private static ClientLevel trackedLevel;
 
     public static void clear() {
-        PARTICLES.forEach(VisualParticle::remove);
+        PARTICLES.forEach(ActiveParticle::discard);
         PARTICLES.clear();
         trackedLevel = null;
         BUDGET.clear();
@@ -35,13 +40,12 @@ public final class VirtualRocketParticles {
 
     public static void tick(ClientLevel level) {
         ensureLevel(level);
-        PARTICLES.removeIf(particle -> {
+        PARTICLES.removeIf(active -> {
             // ParticleEngine's full queue can evict without calling remove().
             // Keep a bounded owner list so those reservations also expire.
-            if (level.getGameTime() - particle.createdAt >= particle.getLifetime() + 2L) {
-                particle.remove();
-            }
-            return !particle.isAlive();
+            if (active.particle.isAlive() && level.getGameTime() < active.expiresAt) return false;
+            active.discard();
+            return true;
         });
     }
 
@@ -72,7 +76,7 @@ public final class VirtualRocketParticles {
 
     public static void countermeasure(ClientLevel level, Vec3 position, Vec3 camera) {
         double distance = position.distanceToSqr(camera);
-        if (distance > 20000.0 * 20000.0) return;
+        if (distance > CountermeasureSalvoPayload.VISUAL_RANGE_SQR) return;
         spawn(level, RocketParticleBudget.Kind.FLARE_GLOW, position.x, position.y, position.z, 0, 0, 0);
         if (distance <= 256.0 * 256.0) {
             spawn(level, RocketParticleBudget.Kind.FLARE_SPARK, position.x, position.y, position.z, 0, 0, 0);
@@ -83,6 +87,25 @@ public final class VirtualRocketParticles {
                     (level.random.nextDouble() - 0.5) * 0.03,
                     (level.random.nextDouble() - 0.5) * 0.03);
         }
+    }
+
+    static void chaff(ClientLevel level, Vec3 position, Vec3 velocity, Vec3 camera) {
+        if (position.distanceToSqr(camera) > CountermeasureSalvoPayload.VISUAL_RANGE_SQR) return;
+        var kind = RocketParticleBudget.Kind.CHAFF_WISP;
+        if (!(BuiltInRegistries.PARTICLE_TYPE.get(CHAFF_WISP) instanceof SimpleParticleType wisp)) {
+            // Earlier Mianbao releases have the smoke sprites but no custom provider.
+            spawn(level, kind, position.x, position.y, position.z, 0, -0.017, 0);
+            return;
+        }
+        ensureLevel(level);
+        long tick = level.getGameTime();
+        RocketParticleBudget.Ticket ticket = BUDGET.acquire(kind, tick);
+        if (ticket == null) return;
+        // Use the engine directly so a packet can render outside the loaded chunks.
+        Particle particle = Minecraft.getInstance().particleEngine.createParticle(wisp,
+                position.x, position.y, position.z, velocity.x, velocity.y, velocity.z);
+        if (particle == null) ticket.close();
+        else PARTICLES.add(new ActiveParticle(particle, ticket, tick + particle.getLifetime() + 2L));
     }
 
     private static boolean spawn(ClientLevel level, RocketParticleBudget.Kind kind,
@@ -97,16 +120,18 @@ public final class VirtualRocketParticles {
             case FLARE_GLOW -> FLARE_GLOW;
             case FLARE_SPARK -> FLARE_SPARK;
             case FLARE_SMOKE -> FLARE_SMOKE;
+            case CHAFF_WISP -> SMOKE;
         };
         SpriteSet sprite = sprites.get(type);
         if (sprite == null && kind == RocketParticleBudget.Kind.EXPLOSION) {
             sprite = sprites.get(SMALL_EXPLOSION);
         }
         if (sprite == null) return false;
-        RocketParticleBudget.Ticket ticket = BUDGET.acquire(kind, level.getGameTime());
+        long tick = level.getGameTime();
+        RocketParticleBudget.Ticket ticket = BUDGET.acquire(kind, tick);
         if (ticket == null) return false;
-        VisualParticle particle = new VisualParticle(level, x, y, z, dx, dy, dz, kind, sprite, ticket);
-        PARTICLES.add(particle);
+        VisualParticle particle = new VisualParticle(level, x, y, z, dx, dy, dz, kind, sprite);
+        PARTICLES.add(new ActiveParticle(particle, ticket, tick + particle.getLifetime() + 2L));
         engine.add(particle);
         return true;
     }
@@ -115,20 +140,23 @@ public final class VirtualRocketParticles {
         return ResourceLocation.fromNamespaceAndPath("mianbaos_modernwarfare", path);
     }
 
+    private record ActiveParticle(Particle particle, RocketParticleBudget.Ticket ticket, long expiresAt) {
+        private void discard() {
+            particle.remove();
+            ticket.close();
+        }
+    }
+
     private static final class VisualParticle extends TextureSheetParticle {
         private final SpriteSet sprites;
-        private final RocketParticleBudget.Ticket ticket;
         private final float acceleration;
-        private final long createdAt;
         private final float spin;
 
         private VisualParticle(ClientLevel level, double x, double y, double z,
                                double dx, double dy, double dz, RocketParticleBudget.Kind kind,
-                               SpriteSet sprites, RocketParticleBudget.Ticket ticket) {
+                               SpriteSet sprites) {
             super(level, x, y, z);
             this.sprites = sprites;
-            this.ticket = ticket;
-            createdAt = level.getGameTime();
             hasPhysics = false;
             lifetime = kind == RocketParticleBudget.Kind.SMOKE
                     ? ClientVisualConfig.smokeLifetime(kind.lifetime) : kind.lifetime;
@@ -138,14 +166,17 @@ public final class VirtualRocketParticles {
                 case EXPLOSION -> 22.0F;
                 case FLARE_GLOW, FLARE_SPARK -> 12.0F;
                 case FLARE_SMOKE -> 10.0F;
+                case CHAFF_WISP -> 6.0F;
             };
             acceleration = switch (kind) {
                 case SMOKE, FLARE_SMOKE -> -0.0002F;
                 case EXPLOSION -> 0.0004F;
+                case CHAFF_WISP -> -0.0005F;
                 default -> 0.0F;
             };
             spin = kind == RocketParticleBudget.Kind.FLARE_GLOW ? 0.1F
                     : kind == RocketParticleBudget.Kind.FLARE_SPARK ? 0.5F : 0.0F;
+            if (kind == RocketParticleBudget.Kind.CHAFF_WISP) setColor(0.92F, 0.93F, 0.95F);
             xd = dx;
             yd = dy;
             zd = dz;
@@ -178,12 +209,6 @@ public final class VirtualRocketParticles {
             // Do not call Particle.move: Sable wraps it with structure scans
             // even when hasPhysics is false. These are world-space visuals.
             setPos(x + dx, y + dy, z + dz);
-        }
-
-        @Override
-        public void remove() {
-            super.remove();
-            ticket.close();
         }
 
         @Override

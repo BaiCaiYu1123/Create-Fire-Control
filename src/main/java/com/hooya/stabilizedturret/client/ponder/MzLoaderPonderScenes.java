@@ -15,6 +15,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
@@ -26,17 +27,19 @@ public final class MzLoaderPonderScenes {
     private static final BlockPos LEVER = new BlockPos(1, 1, 2);
 
     public static void register(PonderSceneRegistrationHelper<ResourceLocation> helper) {
-        helper.forComponents(ModBlocks.MZ_LOADER.getId())
-                .addStoryBoard(FireControlPonderScenes.BASE_TEMPLATE,
-                        MzLoaderPonderScenes::ammunition, FireControlPonderPlugin.FIRE_CONTROL)
-                .addStoryBoard(FireControlPonderScenes.BASE_TEMPLATE,
-                        MzLoaderPonderScenes::binding, FireControlPonderPlugin.FIRE_CONTROL)
-                .addStoryBoard(FireControlPonderScenes.BASE_TEMPLATE,
-                        MzLoaderPonderScenes::cycle, FireControlPonderPlugin.FIRE_CONTROL);
+        for (var loader : java.util.List.of(ModBlocks.MZ_LOADER, ModBlocks.MZ_LOADER_NEW)) {
+            helper.forComponents(loader.getId())
+                    .addStoryBoard(FireControlPonderScenes.BASE_TEMPLATE,
+                            (scene, util) -> ammunition(scene, util, loader.get()), FireControlPonderPlugin.FIRE_CONTROL)
+                    .addStoryBoard(FireControlPonderScenes.BASE_TEMPLATE,
+                            (scene, util) -> binding(scene, util, loader.get()), FireControlPonderPlugin.FIRE_CONTROL)
+                    .addStoryBoard(FireControlPonderScenes.BASE_TEMPLATE,
+                            (scene, util) -> cycle(scene, util, loader.get()), FireControlPonderPlugin.FIRE_CONTROL);
+        }
     }
 
-    private static void ammunition(SceneBuilder scene, SceneBuildingUtil util) {
-        begin(scene, util, "mz_loader_ammunition", "Filling the MZ ammunition carousel");
+    private static void ammunition(SceneBuilder scene, SceneBuildingUtil util, Block loader) {
+        begin(scene, util, loader, "mz_loader_ammunition", "Filling the MZ ammunition carousel");
         Vec3 loaderTop = util.vector().topOf(LOADER);
         scene.overlay().showControls(loaderTop, Pointing.DOWN, 55)
                 .rightClick()
@@ -53,12 +56,12 @@ public final class MzLoaderPonderScenes {
                 .pointAt(util.vector().centerOf(LOADER))
                 .placeNearTarget()
                 .attachKeyFrame()
-                .text("Once the first loading cycle starts, the carousel is locked against topping up until all loaded rounds have been used.");
+                .text("Top up the carousel whenever the loader is idle.");
         scene.idle(85);
     }
 
-    private static void binding(SceneBuilder scene, SceneBuildingUtil util) {
-        begin(scene, util, "mz_loader_binding", "Binding the loader to a cannon mount");
+    private static void binding(SceneBuilder scene, SceneBuildingUtil util, Block loader) {
+        begin(scene, util, loader, "mz_loader_binding", "Binding the loader to a cannon mount");
         scene.world().setBlock(MOUNT, cannonMount(), false);
         scene.world().showSection(util.select().position(MOUNT), Direction.DOWN);
         scene.idle(10);
@@ -87,8 +90,8 @@ public final class MzLoaderPonderScenes {
         scene.idle(80);
     }
 
-    private static void cycle(SceneBuilder scene, SceneBuildingUtil util) {
-        begin(scene, util, "mz_loader_cycle", "Automatic and redstone loading cycles");
+    private static void cycle(SceneBuilder scene, SceneBuildingUtil util, Block loader) {
+        begin(scene, util, loader, "mz_loader_cycle", "Automatic and redstone loading cycles");
         scene.world().setBlock(MOUNT, cannonMount(), false);
         scene.world().setBlock(LEVER, Blocks.LEVER.defaultBlockState(), false);
         scene.world().showSection(util.select().position(MOUNT), Direction.DOWN);
@@ -116,14 +119,14 @@ public final class MzLoaderPonderScenes {
         scene.idle(85);
     }
 
-    private static void begin(SceneBuilder scene, SceneBuildingUtil util, String id, String title) {
+    private static void begin(SceneBuilder scene, SceneBuildingUtil util, Block loader, String id, String title) {
         scene.title(id, title);
         scene.configureBasePlate(0, 0, 6);
         scene.scaleSceneView(0.95F);
         scene.world().setBlocks(util.select().fromTo(0, 1, 0, 7, 7, 7),
                 Blocks.AIR.defaultBlockState(), false);
         scene.showBasePlate();
-        scene.world().setBlock(LOADER, ModBlocks.MZ_LOADER.get().defaultBlockState(), false);
+        scene.world().setBlock(LOADER, loader.defaultBlockState(), false);
         scene.world().showSection(util.select().position(LOADER), Direction.DOWN);
         scene.idle(10);
     }

@@ -4,9 +4,12 @@
 
 package com.hooya.stabilizedturret.copypoly.client;
 
+import com.google.common.cache.CacheBuilder;
 import com.hooya.stabilizedturret.content.armor.ArmorMesh;
 import com.hooya.stabilizedturret.content.armor.PolyArmorAccess;
 import com.hooya.stabilizedturret.copypoly.*;
+import com.hooya.stabilizedturret.copypoly.api.PolyShape;
+import com.hooya.stabilizedturret.copypoly.api.FaceAppearance;
 import com.hooya.stabilizedturret.copypoly.geometry.Polyhedron;
 import com.hooya.stabilizedturret.copypoly.geometry.TextureSurface;
 import com.hooya.stabilizedturret.copypoly.geometry.TextureSurface.Patch;
@@ -22,6 +25,8 @@ import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.core.*;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.item.*;
 import net.minecraft.world.level.BlockAndTintGetter;
@@ -40,25 +45,35 @@ public class PolyModel extends BakedModelWrapper<BakedModel> {
     private record Piece(Patch patch, Range u, Range v) {}
     private record Key(List<Piece> pieces, List<BakedQuad> source, boolean twoSided) {}
     private record RawKey(TextureSurface surface, BlockState material, boolean twoSided) {}
+    private record PaintGeometry(TextureSurface base, List<FaceAppearance.Surface> styles, boolean twoSided) {}
+    private record TileKey(BlockState material, Direction side) {}
+    private record PaintedTile(FaceTile tile, int color) {}
     private static final ModelProperty<Mesh> MESH = new ModelProperty<>();
     private final Map<Key,List<BakedQuad>> cache = Collections.synchronizedMap(new LinkedHashMap<>(512,.75f,true) {
         protected boolean removeEldestEntry(Map.Entry<Key,List<BakedQuad>> e) { return size()>512; }
     });
-    private final Map<Polyhedron,PolyModel> itemCache = new LinkedHashMap<>(64,.75f,true) {
-        protected boolean removeEldestEntry(Map.Entry<Polyhedron,PolyModel> e) {return size()>64;}
+    private final Map<PolyShape,PolyModel> itemCache = new LinkedHashMap<>(64,.75f,true) {
+        protected boolean removeEldestEntry(Map.Entry<PolyShape,PolyModel> e) {return size()>64;}
     };
     private final Polyhedron itemShape;
     private final ArmorMesh itemDamage;
+    private final List<FaceAppearance.Surface> itemAppearances;
     private final Map<RawKey,Mesh> rawMeshes=Collections.synchronizedMap(new LinkedHashMap<>(64,.75f,true) {
         protected boolean removeEldestEntry(Map.Entry<RawKey,Mesh> entry){return size()>64;}
     });
+    // Section rebuilds may revisit an entire sublevel. Bound the cache by geometry size as cell detail varies.
+    private final Map<PaintGeometry,TextureSurface> paintedSurfaces = CacheBuilder.newBuilder()
+        .maximumWeight(64 * 1024)
+        .weigher((PaintGeometry key, TextureSurface surface) -> key.styles.size()
+            + surface.patches().stream().mapToInt(patch -> patch.faces().size()).sum())
+        .build().asMap();
     private Mesh itemMesh;
-    public PolyModel(BakedModel base) { this(base,Polyhedron.CUBE,null); }
-    protected PolyModel(BakedModel base,ArmorMesh damage) { this(base,Polyhedron.CUBE,damage); }
-    private PolyModel(BakedModel base,Polyhedron shape,ArmorMesh damage) {
+    public PolyModel(BakedModel base) { this(base,Polyhedron.CUBE,null,List.of()); }
+    protected PolyModel(BakedModel base,Polyhedron shape,ArmorMesh damage,List<FaceAppearance.Surface> appearances) {
         super(base);
         itemShape=shape;
         itemDamage=damage;
+        itemAppearances=appearances;
     }
     public static Direction direction(Polyhedron.Plane p) { return TextureConnections.direction(p); }
 
@@ -67,24 +82,32 @@ public class PolyModel extends BakedModelWrapper<BakedModel> {
         var poly = data.get(PolyBlockEntity.GEOMETRY);
         var damage = data.get(PolyArmorAccess.MESH);
         var settings = data.get(PolyBlockEntity.TEXTURE_SETTINGS);
-        var surface = TextureConnections.surface(poly==null ? Polyhedron.CUBE : poly,damage);
+        boolean twoSided = twoSided(poly,damage);
+        var surface = textured(TextureConnections.surface(poly==null ? Polyhedron.CUBE : poly,damage),appearances(data),twoSided);
         var cell = new TextureConnections.Cell(surface,material,settings!=null && settings.enabled());
         var source = Minecraft.getInstance().getBlockRenderer().getBlockModel(material);
         var neighborhood = new TextureConnections.Neighborhood(world,pos,cell,Map.of());
-        var snapshot = bake(surface,material,source,material.getSeed(pos),twoSided(poly,damage),pos,neighborhood,cache);
+        var snapshot = bake(surface,material,source,material.getSeed(pos),twoSided,pos,neighborhood,cache,world);
         return data.derive().with(MESH,snapshot).build();
     }
 
     public static Map<RenderType,List<BakedQuad>> previewLayers(TextureConnections.Cell cell, BakedModel source,
             BlockPos pos, TextureConnections.Neighborhood neighborhood, boolean twoSided) {
+        return previewLayers(cell,source,pos,neighborhood,twoSided,null);
+    }
+
+    public static Map<RenderType,List<BakedQuad>> previewLayers(TextureConnections.Cell cell, BakedModel source,
+            BlockPos pos, TextureConnections.Neighborhood neighborhood, boolean twoSided, BlockAndTintGetter world) {
         var material = cell.material();
-        return bake(cell.surface(),material,source,material.getSeed(pos),twoSided,pos,neighborhood,null).layers;
+        return bake(cell.surface(),material,source,material.getSeed(pos),twoSided,pos,neighborhood,null,world).layers;
     }
 
     private static Mesh bake(TextureSurface surface, BlockState material, BakedModel source, long seed,
-            boolean twoSided, BlockPos pos, TextureConnections.Neighborhood neighborhood, Map<Key,List<BakedQuad>> cache) {
+            boolean twoSided, BlockPos pos, TextureConnections.Neighborhood neighborhood, Map<Key,List<BakedQuad>> cache,
+            BlockAndTintGetter world) {
         var groups = new LinkedHashMap<TextureConnections.Context,Map<Direction,List<Piece>>>();
         for (var patch : surface.patches()) {
+            if (!patch.hasBaseFaces()) continue;
             var regions = neighborhood==null ? List.of(TextureConnections.Region.ISOLATED) : neighborhood.regions(patch);
             for (var region : regions) {
                 var piece = new Piece(patch,region.u(),region.v());
@@ -121,6 +144,24 @@ public class PolyModel extends BakedModelWrapper<BakedModel> {
                 }
             }
         }
+        var paintedMaterials = new HashMap<ResourceLocation,BlockState>();
+        var paintedTiles = new HashMap<TileKey,PaintedTile>();
+        for (var patch : surface.patches()) for (var face : patch.faces()) {
+            if (face.texture()==null) continue;
+            var painted = paintedMaterials.computeIfAbsent(face.texture().material(),id -> faceMaterial(id,material));
+            var resolved = paintedTiles.computeIfAbsent(new TileKey(painted,face.direction()),key -> {
+                var tile = faceTile(key.material,key.side,seed);
+                int color = tile.tint()<0 ? 0xffffff
+                    : Minecraft.getInstance().getBlockColors().getColor(key.material,world,pos,tile.tint());
+                return new PaintedTile(tile,color);
+            });
+            var result = layers.computeIfAbsent(resolved.tile.layer(),ignored -> new ArrayList<>());
+            for (int i=1; i<face.vertices().size()-1; i++) {
+                var quad = paintedQuad(face,resolved.tile.sprite(),resolved.color,i);
+                result.add(quad);
+                if (twoSided) result.add(reverseQuad(quad));
+            }
+        }
         layers.replaceAll((type, quads) -> List.copyOf(quads));
         return new Mesh(Collections.unmodifiableMap(layers),particle==null ? source.getParticleIcon(ModelData.EMPTY) : particle);
     }
@@ -128,13 +169,123 @@ public class PolyModel extends BakedModelWrapper<BakedModel> {
     private static List<BakedQuad> project(Key key, Direction side) {
         var quads = new ArrayList<BakedQuad>();
         for (var piece : key.pieces) for (var face : piece.patch().faces())
-            for (var src : key.source) projectFace(quads,face,src,side,piece.u(),piece.v());
+            if (face.texture()==null) for (var src : key.source) projectFace(quads,face,src,side,piece.u(),piece.v());
         if (key.twoSided) for (var quad : List.copyOf(quads)) quads.add(reverseQuad(quad));
         return List.copyOf(quads);
     }
 
     private static boolean twoSided(Polyhedron poly, ArmorMesh damage) {
         return damage!=null || poly!=null && poly.renderBothSides();
+    }
+
+    private static List<FaceAppearance.Surface> appearances(ModelData data) {
+        var styles=data.get(PolyArmorAccess.MESH_APPEARANCES);
+        if (styles!=null) return styles;
+        var document=data.get(PolyBlockEntity.SURFACE_DOCUMENT);
+        return document==null?List.of():document.appearanceSurfaces(Vec3.ZERO);
+    }
+
+    private TextureSurface textured(TextureSurface surface, List<FaceAppearance.Surface> styles, boolean twoSided) {
+        if (styles.isEmpty()) return surface;
+        var key = new PaintGeometry(surface,styles,twoSided);
+        var cached = paintedSurfaces.get(key);
+        if (cached != null) return cached;
+        // Guava's asMap().computeIfAbsent holds a segment lock while clipping faces.
+        // Chunk workers and the render thread also need unrelated entries in that segment.
+        var faces = surface.patches().stream().flatMap(patch -> patch.faces().stream())
+            .flatMap(face -> TextureSurface.paintedFaces(face,styles,Vec3.ZERO).stream()).toList();
+        var built = new TextureSurface(faces,twoSided);
+        var existing = paintedSurfaces.putIfAbsent(key,built);
+        return existing == null ? built : existing;
+    }
+
+    static BlockState faceMaterial(ResourceLocation id, BlockState fallback) {
+        if (id==null) return fallback;
+        var block = BuiltInRegistries.BLOCK.get(id);
+        return block.defaultBlockState().isAir() ? fallback : block.defaultBlockState();
+    }
+
+    record FaceTile(TextureAtlasSprite sprite, RenderType layer, int tint, BakedQuad quad) {
+        FaceAppearance.Uv uv(Vec3 point, Direction side) {
+            if (quad!=null) {
+                int[] data=quad.getVertices();
+                int stride=data.length/4;
+                Vec3 origin=vertex(data,stride,0);
+                Vec3 first=vertex(data,stride,1).subtract(origin);
+                Vec3 second=vertex(data,stride,3).subtract(origin);
+                Vec3 delta=point.subtract(origin);
+                double determinant=a(first,side)*b(second,side)-a(second,side)*b(first,side);
+                if (Math.abs(determinant)>1e-9) {
+                    double s=(a(delta,side)*b(second,side)-a(second,side)*b(delta,side))/determinant;
+                    double t=(a(first,side)*b(delta,side)-a(delta,side)*b(first,side))/determinant;
+                    double u=interpolateUv(data,stride,4,s,t);
+                    double v=interpolateUv(data,stride,5,s,t);
+                    return uvPixels((u-sprite.getU0())/(sprite.getU1()-sprite.getU0()),
+                        (v-sprite.getV0())/(sprite.getV1()-sprite.getV0()));
+                }
+            }
+            double u=switch (side) {
+                case NORTH -> 1-point.x;
+                case EAST -> 1-point.z;
+                default -> a(point,side);
+            };
+            double v=switch (side) {
+                case UP -> point.z;
+                case DOWN -> 1-point.z;
+                default -> 1-point.y;
+            };
+            return uvPixels(u,v);
+        }
+
+        private static FaceAppearance.Uv uvPixels(double u, double v) {
+            return new FaceAppearance.Uv(Math.clamp(u*16,0,16),Math.clamp(v*16,0,16));
+        }
+
+        private static double interpolateUv(int[] data, int stride, int channel, double s, double t) {
+            double start=Float.intBitsToFloat(data[channel]);
+            return start+s*(Float.intBitsToFloat(data[stride+channel])-start)
+                +t*(Float.intBitsToFloat(data[3*stride+channel])-start);
+        }
+    }
+
+    static FaceTile faceTile(BlockState material, Direction side, long seed) {
+        var model = Minecraft.getInstance().getBlockRenderer().getBlockModel(material);
+        var random = RandomSource.create(seed);
+        var types = model.getRenderTypes(material,random,ModelData.EMPTY);
+        for (var type : types) {
+            random.setSeed(seed);
+            var sided = model.getQuads(material,side,random,ModelData.EMPTY,type);
+            if (!sided.isEmpty()) {
+                var quad=sided.getFirst();
+                return new FaceTile(quad.getSprite(),type,quad.getTintIndex(),quad);
+            }
+            random.setSeed(seed);
+            for (var quad : model.getQuads(material,null,random,ModelData.EMPTY,type)) {
+                if (quad.getDirection()==side) return new FaceTile(quad.getSprite(),type,quad.getTintIndex(),quad);
+            }
+        }
+        return new FaceTile(model.getParticleIcon(ModelData.EMPTY),RenderType.solid(),-1,null);
+    }
+
+    private static BakedQuad paintedQuad(TextureSurface.Face face, TextureAtlasSprite sprite, int color, int corner) {
+        int[] data = new int[32];
+        int[] indices = {0,corner,corner+1,corner+1};
+        var n = face.normal();
+        int normal = ((byte)Math.round(n.x*127)&255)|(((byte)Math.round(n.y*127)&255)<<8)|(((byte)Math.round(n.z*127)&255)<<16);
+        int abgr = 0xff000000 | (color&255)<<16 | color&0xff00 | (color>>>16)&255;
+        for (int i=0; i<indices.length; i++) {
+            int offset = i*8;
+            var p = face.vertices().get(indices[i]);
+            var uv = face.texture().vertices().get(indices[i]);
+            data[offset] = Float.floatToIntBits((float)p.x);
+            data[offset+1] = Float.floatToIntBits((float)p.y);
+            data[offset+2] = Float.floatToIntBits((float)p.z);
+            data[offset+3] = abgr;
+            data[offset+4] = Float.floatToIntBits(sprite.getU((float)(uv.u()/16)));
+            data[offset+5] = Float.floatToIntBits(sprite.getV((float)(uv.v()/16)));
+            data[offset+7] = normal;
+        }
+        return new BakedQuad(data,-1,face.direction(),sprite,true,false);
     }
     public static BakedQuad reverseQuad(BakedQuad quad) {
         int[] source=quad.getVertices(),reversed=source.clone();
@@ -153,37 +304,42 @@ public class PolyModel extends BakedModelWrapper<BakedModel> {
     private Mesh itemMesh() {
         if(itemMesh==null) {
             BlockState mat=AllBlocks.COPYCAT_BASE.getDefaultState();
-            itemMesh=standalone(itemShape,itemDamage,mat);
+            itemMesh=standalone(itemShape,itemDamage,mat,itemAppearances);
         }
         return itemMesh;
     }
     private Mesh meshData(ModelData data) {
         Mesh baked=data.get(MESH);if(baked!=null)return baked;
         Polyhedron poly=data.get(PolyBlockEntity.GEOMETRY);if(poly==null)return itemMesh();
-        return standalone(poly,data.get(PolyArmorAccess.MESH),CopycatModel.getMaterial(data));
+        return standalone(poly,data.get(PolyArmorAccess.MESH),CopycatModel.getMaterial(data),appearances(data));
     }
 
-    private Mesh standalone(Polyhedron poly, ArmorMesh damage, BlockState material) {
-        var surface = TextureConnections.surface(poly,damage);
+    private Mesh standalone(Polyhedron poly, ArmorMesh damage, BlockState material,List<FaceAppearance.Surface> appearances) {
+        var surface = textured(TextureConnections.surface(poly,damage),appearances,twoSided(poly,damage));
         var key = new RawKey(surface,material,twoSided(poly,damage));
         var known = rawMeshes.get(key);
         if (known!=null) return known;
         var source = Minecraft.getInstance().getBlockRenderer().getBlockModel(material);
-        var built = bake(surface,material,source,42,key.twoSided,BlockPos.ZERO,null,cache);
+        var built = bake(surface,material,source,42,key.twoSided,BlockPos.ZERO,null,cache,null);
         rawMeshes.put(key,built);
         return built;
     }
     public List<BakedQuad> preview(Polyhedron poly, BlockState material) {
-        Mesh m=standalone(poly,null,material);
+        Mesh m=standalone(poly,null,material,List.of());
         return m.layers.values().stream().flatMap(Collection::stream).toList();
     }
     public List<BakedQuad> preview(Polyhedron poly,BlockState material,BlockAndTintGetter world,BlockPos pos,boolean connected) {
-        if (world==null) return preview(poly,material);
-        var surface = TextureConnections.surface(poly,null);
+        return preview(poly,material,world,pos,connected,null);
+    }
+
+    public List<BakedQuad> preview(Polyhedron poly,BlockState material,BlockAndTintGetter world,BlockPos pos,boolean connected,PolyShape document) {
+        var styles=document==null?List.<FaceAppearance.Surface>of():document.appearanceSurfaces(Vec3.ZERO);
+        if (world==null) return standalone(poly,null,material,styles).layers.values().stream().flatMap(Collection::stream).toList();
+        var surface = textured(TextureConnections.surface(poly,null),styles,poly.renderBothSides());
         var cell = new TextureConnections.Cell(surface,material,connected);
         var vicinity = new TextureConnections.Neighborhood(world,pos,cell,Map.of());
         var source = Minecraft.getInstance().getBlockRenderer().getBlockModel(material);
-        var mesh = bake(surface,material,source,material.getSeed(pos),poly.renderBothSides(),pos,vicinity,cache);
+        var mesh = bake(surface,material,source,material.getSeed(pos),poly.renderBothSides(),pos,vicinity,cache,world);
         return mesh.layers.values().stream().flatMap(Collection::stream).toList();
     }
     @Override public List<BakedQuad> getQuads(BlockState state,Direction side,RandomSource rand) {
@@ -212,8 +368,9 @@ public class PolyModel extends BakedModelWrapper<BakedModel> {
         return new ItemOverrides() {
             @Override public BakedModel resolve(BakedModel model,ItemStack stack,ClientLevel level,LivingEntity entity,int seed) {
                 Polyhedron shape=PolyItem.readShape(stack);
-                if(shape==itemShape) return PolyModel.this;
-                return itemCache.computeIfAbsent(shape,s->new PolyModel(originalModel,s,null));
+                var document=PolyItem.readDocument(stack);
+                if(shape==itemShape && !document.hasFaceAppearances()) return PolyModel.this;
+                return itemCache.computeIfAbsent(document,s->new PolyModel(originalModel,shape,null,s.appearanceSurfaces(Vec3.ZERO)));
             }
         };
     }
@@ -222,20 +379,8 @@ public class PolyModel extends BakedModelWrapper<BakedModel> {
     private static Vec3 vertex(int[] data,int stride,int i) {
         return new Vec3(Float.intBitsToFloat(data[i*stride]),Float.intBitsToFloat(data[i*stride+1]),Float.intBitsToFloat(data[i*stride+2]));
     }
-    private static List<Vec3> clip(List<Vec3> poly,Direction dir,boolean axis,double boundary,boolean greater) {
-        List<Vec3> out=new ArrayList<>(); if(poly.isEmpty())return out;
-        Vec3 prev=poly.getLast(); double pd=(axis?a(prev,dir):b(prev,dir))-boundary;
-        for(Vec3 next:poly) {
-            double nd=(axis?a(next,dir):b(next,dir))-boundary;
-            boolean pin=greater?pd>=-1e-7:pd<=1e-7, nin=greater?nd>=-1e-7:nd<=1e-7;
-            if(pin!=nin) out.add(prev.lerp(next,pd/(pd-nd)));
-            if(nin)out.add(next);
-            prev=next;pd=nd;
-        }
-        return out;
-    }
-    private static void projectFace(List<BakedQuad> output, TextureSurface.Face face, BakedQuad source, Direction dir,
-                                    Range uRange, Range vRange) {
+    static void projectFace(List<BakedQuad> output, TextureSurface.Face face, BakedQuad source, Direction dir,
+                            Range uRange, Range vRange) {
         int[] src=source.getVertices();int stride=src.length/4;
         Vec3 p0=vertex(src,stride,0),p1=vertex(src,stride,1),p3=vertex(src,stride,3);
         double a0=a(p0,dir),b0=b(p0,dir), da1=a(p1,dir)-a0,db1=b(p1,dir)-b0,da3=a(p3,dir)-a0,db3=b(p3,dir)-b0;
@@ -247,7 +392,12 @@ public class PolyModel extends BakedModelWrapper<BakedModel> {
         bmin=Math.max(bmin,vRange.start()); bmax=Math.min(bmax,vRange.end());
         if(amin>=amax || bmin>=bmax)return;
         List<Vec3> polygon=face.vertices();
-        polygon=clip(clip(clip(clip(polygon,dir,true,amin,true),dir,true,amax,false),dir,false,bmin,true),dir,false,bmax,false);
+        var uAxis=TextureSurface.uAxis(dir);
+        var vAxis=TextureSurface.vAxis(dir);
+        polygon=TextureSurface.clip(polygon,uAxis,amin,true);
+        polygon=TextureSurface.clip(polygon,uAxis,amax,false);
+        polygon=TextureSurface.clip(polygon,vAxis,bmin,true);
+        polygon=TextureSurface.clip(polygon,vAxis,bmax,false);
         double u0=Float.intBitsToFloat(src[4]),v0=Float.intBitsToFloat(src[5]);
         double u1=Float.intBitsToFloat(src[stride+4])-u0,v1=Float.intBitsToFloat(src[stride+5])-v0;
         double u3=Float.intBitsToFloat(src[3*stride+4])-u0,v3=Float.intBitsToFloat(src[3*stride+5])-v0;
@@ -256,7 +406,7 @@ public class PolyModel extends BakedModelWrapper<BakedModel> {
         for(int t=1;t<polygon.size()-1;t++) {
             Vec3 first=polygon.getFirst(), second=polygon.get(t), third=polygon.get(t+1);
             var cross = second.subtract(first).cross(third.subtract(first));
-            if(cross.lengthSqr()<1e-16)continue;
+            if(cross.lengthSqr()==0)continue;
             if(cross.dot(n)<0) {var swap=second;second=third;third=swap;}
             Vec3[] triangle={first,second,third,third};
             int[] out=new int[src.length];

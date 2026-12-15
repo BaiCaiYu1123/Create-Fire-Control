@@ -15,7 +15,7 @@ import java.util.UUID;
 
 /** Redundant animation start for loaders in moving Sable plots. */
 public record Type10LoaderAnimationPayload(BlockPos pos, UUID subLevelId,
-                                           long playUntilTick, int slots, int cycleSlot)
+                                           long playUntilTick, byte[] visuals, int cycleSlot)
         implements CustomPacketPayload {
     public static final Type<Type10LoaderAnimationPayload> TYPE = new Type<>(
             ResourceLocation.fromNamespaceAndPath(StabilizedTurret.MOD_ID, "type_10_loader_animation"));
@@ -27,7 +27,7 @@ public record Type10LoaderAnimationPayload(BlockPos pos, UUID subLevelId,
         buffer.writeBoolean(payload.subLevelId != null);
         if (payload.subLevelId != null) buffer.writeUUID(payload.subLevelId);
         buffer.writeVarLong(payload.playUntilTick);
-        buffer.writeVarInt(payload.slots);
+        buffer.writeByteArray(payload.visuals);
         buffer.writeVarInt(payload.cycleSlot);
     }
 
@@ -35,7 +35,7 @@ public record Type10LoaderAnimationPayload(BlockPos pos, UUID subLevelId,
         BlockPos pos = buffer.readBlockPos();
         UUID subLevelId = buffer.readBoolean() ? buffer.readUUID() : null;
         return new Type10LoaderAnimationPayload(pos, subLevelId,
-                buffer.readVarLong(), buffer.readVarInt(), buffer.readVarInt());
+                buffer.readVarLong(), buffer.readByteArray(13), buffer.readVarInt());
     }
 
     public static void handle(Type10LoaderAnimationPayload payload, IPayloadContext context) {

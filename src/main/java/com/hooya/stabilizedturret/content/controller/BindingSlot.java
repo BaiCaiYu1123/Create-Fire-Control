@@ -24,7 +24,7 @@ public enum BindingSlot {
     TWEAKED_CONTROLLER_HUB("advanced controller terminal", "\u9ad8\u7ea7\u9065\u63a7\u5668\u7ec8\u7aef"),
     AIRCRAFT_ROCKET_POD("aircraft rocket pod", "\u673a\u8f7d\u706b\u7bad\u5de2"),
     CANNON_TURRET_POD("aircraft cannon pod", "\u673a\u70ae\u540a\u8231"),
-    COUNTERMEASURE_LAUNCHER("countermeasure launcher", "\u70ed\u8bf1\u5f39\u53d1\u5c04\u5668"),
+    COUNTERMEASURE_LAUNCHER("countermeasure launcher", "\u5e72\u6270\u5f39\u53d1\u5c04\u5668"),
     REMOTE_WEAPON_STATION("remote weapon station", "\u9065\u63a7\u6b66\u5668\u7ad9"),
     BALLISTIC_MISSILE_LAUNCHER("ballistic missile launcher", "\u5f39\u9053\u5bfc\u5f39\u53d1\u5c04\u67b6"),
     IFF_TRANSPONDER("IFF transponder", "\u654c\u6211\u8bc6\u522b\u5e94\u7b54\u673a"),

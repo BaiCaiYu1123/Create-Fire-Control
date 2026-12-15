@@ -1,5 +1,6 @@
 package com.hooya.stabilizedturret.mixin;
 
+import com.hooya.stabilizedturret.content.loader.MzLoaderBlock;
 import com.hooya.stabilizedturret.content.loader.MzLoaderDetonation;
 import com.hooya.stabilizedturret.registry.ModBlocks;
 import net.minecraft.core.BlockPos;
@@ -23,7 +24,7 @@ public abstract class TerminalBallisticsMzLoaderDetonationMixin {
             Direction hitFace,
             CallbackInfoReturnable<Boolean> cir
     ) {
-        if (state.is(ModBlocks.MZ_LOADER.get()) || state.is(ModBlocks.AZ_LOADER.get())
+        if (state.getBlock() instanceof MzLoaderBlock || state.is(ModBlocks.AZ_LOADER.get())
                 || state.is(ModBlocks.TYPE_10_LOADER.get())) {
             // Armed racks continue through CTB's native tag + block-event path so it can
             // clear impact marks normally. Empty racks must not be treated as explosives.

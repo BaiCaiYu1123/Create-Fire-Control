@@ -1,7 +1,6 @@
 package com.hooya.stabilizedturret.client.renderer;
 
 import com.hooya.stabilizedturret.client.AzCannonBreechClient;
-import com.hooya.stabilizedturret.compat.yuushya.YuushyaCannonRecoilAnimation;
 import com.hooya.stabilizedturret.content.cannon.AzCannonBreechBlockEntity;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
@@ -51,12 +50,7 @@ public final class AzCannonBreechRenderer
 
         // group/group and co recoil together; co also slides left by eight pixels.
         poseStack.pushPose();
-        YuushyaCannonRecoilAnimation recoilAnimation = blockEntity;
-        Direction recoilDirection = recoilAnimation.stabilizedTurret$getRecoilDirection();
-        float recoil = recoilAnimation.stabilizedTurret$getRecoilOffset(partialTicks);
-        poseStack.translate(-recoilDirection.getStepX() * recoil,
-                -recoilDirection.getStepY() * recoil,
-                -recoilDirection.getStepZ() * recoil);
+        MediumCannonBarrelRenderer.applyRecoil(blockEntity, partialTicks, poseStack, vertices, light);
         orientModel(poseStack, facing);
         render(AzCannonBreechClient.RECOIL_BODY, state, poseStack, vertices, light);
         render(AzCannonBreechClient.CO_FRAMES[frame], state, poseStack, vertices, light);

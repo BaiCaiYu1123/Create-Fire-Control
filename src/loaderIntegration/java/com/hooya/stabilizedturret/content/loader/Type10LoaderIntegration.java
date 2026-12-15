@@ -44,7 +44,7 @@ public final class Type10LoaderIntegration {
         try {
             check(event.getServer().overworld());
             result = "PASS: empty placement; 13-round capacity; dedicated breech; 13 automatic insertions; "
-                    + "descending inventory; reload before/after insertion; blocked insertion; redstone; payload codec";
+                    + "slot-specific inventory; reload before/after insertion; blocked insertion; redstone; payload codec";
         } catch (Throwable error) {
             result = "FAIL: " + error;
             StabilizedTurret.LOGGER.error("TYPE 10 LOADER CHECK FAILED", error);
@@ -92,7 +92,7 @@ public final class Type10LoaderIntegration {
                 tick(level, loader, cannon, 1);
                 if (shot == 0 && (t == 25 || t == 54)) loader = reload(level, loader);
                 int expected = before - (t >= Type10LoaderBlockEntity.INSERT_TICKS ? 1 : 0);
-                require(loader.getSlots() == (1 << expected) - 1, "Consume highest slot once at insertion, shot=" + shot + ",t=" + t);
+                require(loader.getSlotCount() == expected, "Consume one slot at insertion, shot=" + shot + ",t=" + t);
                 if (t >= Type10LoaderBlockEntity.INSERT_TICKS) {
                     require(cannon.breech.getInputBuffer().is(ModCbcContent.APFSDS_MEDIUM_CANNON_CARTRIDGE.get()),
                             "Chamber receives the actual APFSDS cartridge");
@@ -126,12 +126,17 @@ public final class Type10LoaderIntegration {
         tick(level, loader, cannon, 90);
         require(loader.getSlotCount() == 0 && !loader.isBusy(), "Redstone consumes exactly one round");
 
+        byte[] types = new byte[13];
+        types[12] = 1;
         var payload = new Type10LoaderAnimationPayload(LOADER_POS, UUID.randomUUID(),
-                (long) Integer.MAX_VALUE + 1000, 8191, 13);
+                (long) Integer.MAX_VALUE + 1000, types, 13);
         var buffer = new RegistryFriendlyByteBuf(Unpooled.buffer(), level.registryAccess());
         try {
             Type10LoaderAnimationPayload.STREAM_CODEC.encode(buffer, payload);
-            require(payload.equals(Type10LoaderAnimationPayload.STREAM_CODEC.decode(buffer)), "Animation payload round trip");
+            var decoded = Type10LoaderAnimationPayload.STREAM_CODEC.decode(buffer);
+            require(decoded.pos().equals(payload.pos()) && decoded.subLevelId().equals(payload.subLevelId())
+                    && decoded.playUntilTick() == payload.playUntilTick() && decoded.cycleSlot() == 13
+                    && java.util.Arrays.equals(decoded.visuals(), types), "Animation payload round trip");
         } finally { buffer.release(); }
     }
 

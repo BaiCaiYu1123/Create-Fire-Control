@@ -48,6 +48,17 @@ public final class TargetLockHudChecks {
         var turnedView = TargetLockFrame.motionIndicator(new Vec3(5, 0, 0), new Vec3(1000, 0, 0));
         close(-1.0, turnedView.y(), "heading follows observer-to-target bearing");
 
+        Vec3 velocity = new Vec3(5, 0, 0);
+        var radarRightDown = TargetLockFrame.radarMotionIndicator(velocity, 3.0, 4.0);
+        close(0.6, radarRightDown.x(), "aircraft frame follows rightward motion on the radar plot");
+        close(0.8, radarRightDown.y(), "aircraft frame follows downward motion on the radar plot");
+        var radarLeftUp = TargetLockFrame.radarMotionIndicator(velocity, -3.0, -4.0);
+        close(-0.6, radarLeftUp.x(), "aircraft frame follows leftward motion on the radar plot");
+        close(-0.8, radarLeftUp.y(), "aircraft frame follows upward motion on the radar plot");
+        close(right.extension(), radarRightDown.extension(), "radar tick length still follows target speed");
+        close(0.0, TargetLockFrame.radarMotionIndicator(velocity, 0.0, 0.0).extension(),
+                "aircraft frame has no speed tick when the plot has no direction");
+
         close(72.0, TargetLockFrame.REFERENCE_SIDE, "reference frame side at 2K");
         for (int guiScale = 1; guiScale <= 6; guiScale++) {
             double poseScale = (1440.0 / guiScale) / TargetLockFrame.REFERENCE_HEIGHT;

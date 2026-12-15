@@ -3,7 +3,15 @@ package com.hooya.stabilizedturret.client.compat;
 import com.hooya.stabilizedturret.StabilizedTurret;
 import com.hooya.stabilizedturret.content.controller.CannonProjectileFlight;
 import com.hooya.stabilizedturret.content.controller.MianbaoRocketFlight;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.LiquidBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.Nullable;
@@ -11,6 +19,7 @@ import org.jetbrains.annotations.Nullable;
 import java.lang.reflect.Method;
 import java.lang.reflect.Field;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
@@ -63,6 +72,7 @@ public final class VoxyLodRaycaster {
             query.maxSectionAcquisitions = sectionBudget;
             query.radarLevel = level;
             query.radar = true;
+            query.generated = SeedGenColumns.begin(engine);
             query.residentSection = engine.getClass().getMethod("acquireIfCached",
                     int.class, int.class, int.class, int.class);
             query.mapper = engine.getClass().getMethod("getMapper").invoke(engine);
@@ -80,8 +90,9 @@ public final class VoxyLodRaycaster {
     public static final class RadarBatch implements AutoCloseable {
         private final Query query;
         private @Nullable RayHit obstruction;
+        private long started, timeLimit = Long.MAX_VALUE;
         private RadarBatch(Query query) { this.query = query; }
-        /** null means the budget ran out; unchecked targets must wait. */
+        /** null is indeterminate. Only a spent shared budget stops the whole batch. */
         public @Nullable Boolean clear(Vec3 origin, Vec3 target) {
             obstruction = null;
             query.radarMissingRefinement = false;
@@ -103,6 +114,17 @@ public final class VoxyLodRaycaster {
             }
         }
         public int voxelTests() { return query.voxelTests; }
+        public void limitTime(long nanos) {
+            timeLimit = nanos;
+            started = System.nanoTime();
+        }
+        public boolean timeSpent() {
+            return timeLimit <= 0 || (timeLimit != Long.MAX_VALUE && query.voxelTests > 0
+                    && System.nanoTime() - started >= timeLimit);
+        }
+        public boolean exhausted() {
+            return query.voxelTests >= query.maxVoxelTests || query.sectionAcquisitions >= query.maxSectionAcquisitions;
+        }
         public @Nullable RayHit obstruction() { return obstruction; }
         public int sectionAcquisitions() { return query.sectionAcquisitions; }
         @Override public void close() { query.close(); }
@@ -513,21 +535,74 @@ public final class VoxyLodRaycaster {
         boolean hadKnownData = false;
         while (distance <= maximumDistance + DDA_EPSILON) {
             SampleState state = query.sample(levelOfDetail, cellX, cellY, cellZ);
+            if (query.radar && levelOfDetail == MAX_LOD && state != SampleState.SOLID) {
+                // A resident page can contain terrain far below the line. Skip
+                // its empty row only up to the next change of row or height.
+                boolean alongX = Math.abs(direction.x) >= Math.abs(direction.z);
+                boolean page = state == SampleState.UNKNOWN || query.page.uniformAir();
+                boolean row = !page && query.page.emptyRow(cellX, cellY, cellZ, alongX);
+                double width = cellSize * SECTION_EDGE;
+                double exit = !page && !row ? distance : Math.min(
+                        page || alongX ? boundaryDistance(origin.x, direction.x, cellX >> 5, stepX, width) : nextX,
+                        Math.min(page ? boundaryDistance(origin.y, direction.y, cellY >> 5, stepY, width) : nextY,
+                                page || !alongX ? boundaryDistance(origin.z, direction.z, cellZ >> 5, stepZ, width) : nextZ));
+                hadKnownData |= state == SampleState.AIR;
+                if (exit >= maximumDistance - DDA_EPSILON) break;
+                if (exit > distance + DDA_EPSILON) {
+                    distance = exit;
+                    double at = exit + DDA_EPSILON;
+                    cellX = floorToLong((origin.x + direction.x * at) / cellSize);
+                    cellY = floorToLong((origin.y + direction.y * at) / cellSize);
+                    cellZ = floorToLong((origin.z + direction.z * at) / cellSize);
+                    nextX = boundaryDistance(origin.x, direction.x, cellX, stepX, cellSize);
+                    nextY = boundaryDistance(origin.y, direction.y, cellY, stepY, cellSize);
+                    nextZ = boundaryDistance(origin.z, direction.z, cellZ, stepZ, cellSize);
+                    continue;
+                }
+            }
             hadKnownData |= state != SampleState.UNKNOWN;
 
             double exitDistance = Math.min(
                     maximumDistance,
                     Math.min(nextX, Math.min(nextY, nextZ))
             );
-            if (state == SampleState.SOLID) {
-                if (levelOfDetail == 0 || !query.shouldRefine(levelOfDetail, cellX, cellY, cellZ)) {
+            // A LOD cell represents a sample, not a completely filled cube. Camera
+            // projection is relevant to optical picks only. Missing intermediate
+            // levels can still have resident children after a mesh upload.
+            if (query.radar && levelOfDetail == 0 && state == SampleState.SOLID) {
+                SearchResult hit = query.clipBlock(origin, direction, cellX, cellY, cellZ, distance, exitDistance);
+                if (hit != null) return hit;
+            } else if (query.radar && levelOfDetail == 0 && state == SampleState.UNKNOWN) {
+                SearchResult generated = query.clipGenerated(cellX, cellY, cellZ, distance);
+                if (generated != null) return generated;
+            } else if (state == SampleState.SOLID) {
+                if (levelOfDetail == 0 || (!query.radar && !query.shouldRefine(levelOfDetail, cellX, cellY, cellZ))) {
                     return solidHit(distance, cellSize, cellX, cellY, cellZ);
                 }
-                SearchResult child = traceLevel(
+                int childLod = levelOfDetail - 1;
+                int parentBlock = query.lastBlock;
+                if (query.radar) {
+                    // The whole parent fits inside one aligned 32-cell page at
+                    // every finer resolution. Probe missing pages once per parent.
+                    while (childLod >= 0) {
+                        int shift = levelOfDetail - childLod;
+                        if (query.sample(childLod, cellX << shift, cellY << shift, cellZ << shift) != SampleState.UNKNOWN)
+                            break;
+                        childLod--;
+                    }
+                    if (childLod < 0) {
+                        if (query.generated != null && query.generated.hasSamples(cellX << levelOfDetail, cellZ << levelOfDetail)) {
+                            childLod = 0;
+                        } else if (query.interior(parentBlock, levelOfDetail, cellX, cellY, cellZ)) {
+                            return solidHit(distance, cellSize, cellX, cellY, cellZ);
+                        }
+                    }
+                }
+                SearchResult child = childLod < 0 ? SearchResult.MISS_UNKNOWN : traceLevel(
                         query,
                         origin,
                         direction,
-                        levelOfDetail - 1,
+                        childLod,
                         Math.max(minimumDistance, distance),
                         Math.min(maximumDistance, exitDistance)
                 );
@@ -535,12 +610,11 @@ public final class VoxyLodRaycaster {
                 if (!child.hadKnownData()) {
                     // Only this coarse voxel exists in the database. Match the
                     // geometry Voxy actually renders instead of discarding it.
-                    if (query.radar && query.view != null) {
-                        // The renderer wants children here. Their CPU data may have been
-                        // released after mesh upload; the parent is not proof of a wall.
+                    if (query.radar) {
                         query.radarMissingRefinement = true;
                     } else return solidHit(distance, cellSize, cellX, cellY, cellZ);
                 }
+                hadKnownData |= child.hadKnownData();
             }
 
             if (exitDistance >= maximumDistance - DDA_EPSILON) break;
@@ -658,6 +732,21 @@ public final class VoxyLodRaycaster {
         private final Object section;
         private final long[] data;
         private final long uniformValue;
+        private int lastRow = -1;
+        private boolean lastEmpty;
+
+        boolean uniformAir() { return data == null && (uniformValue & BLOCK_ID_MASK) == 0; }
+        boolean emptyRow(long x, long y, long z, boolean alongX) {
+            if (data == null) return false;
+            int row = ((int) y & 31) << 10 | (alongX ? ((int) z & 31) << 5 : (int) x & 31);
+            int key = alongX ? row : row | 32768;
+            if (key == lastRow) return lastEmpty;
+            lastRow = key;
+            int step = alongX ? 1 : 32;
+            for (int i = 0; i < 32; i++, row += step)
+                if ((data[row] & BLOCK_ID_MASK) != 0) return lastEmpty = false;
+            return lastEmpty = true;
+        }
 
         private SectionView(Object section, long[] data) {
             this.section = section;
@@ -674,12 +763,13 @@ public final class VoxyLodRaycaster {
 
     private static final class Query implements AutoCloseable {
         private static final SectionView EMPTY = new SectionView(null, null);
+        private SectionView page = EMPTY;
 
         private final Access access;
         private final Object engine;
         private final @Nullable VoxyLodView view;
         private final Map<Long, Boolean> refinements = new HashMap<>();
-        private final Map<Long, SectionView> sections = new HashMap<>();
+        private final Long2ObjectOpenHashMap<SectionView> sections = new Long2ObjectOpenHashMap<>();
         private int sectionAcquisitions;
         private int voxelTests;
         private int maxSectionAcquisitions = MAX_SECTION_ACQUISITIONS;
@@ -687,10 +777,13 @@ public final class VoxyLodRaycaster {
         private @Nullable Level radarLevel;
         private boolean radar;
         private boolean radarMissingRefinement;
+        private @Nullable SeedGenColumns generated;
         private Method residentSection, blockStateForId;
         private Object mapper;
-        private final Map<Integer, Boolean> radarBlockers = new HashMap<>();
-        private final Map<Long, Boolean> loadedRadarChunks = new HashMap<>();
+        private final Int2ObjectOpenHashMap<BlockState> radarBlocks = new Int2ObjectOpenHashMap<>();
+        private final Int2ObjectOpenHashMap<List<AABB>> radarShapes = new Int2ObjectOpenHashMap<>();
+        private int lastBlock;
+        private final Long2ByteOpenHashMap loadedRadarChunks = new Long2ByteOpenHashMap();
 
         private Query(Access access, Object engine) {
             this(access, engine, null);
@@ -714,6 +807,106 @@ public final class VoxyLodRaycaster {
             });
         }
 
+        private boolean loaded(int x, int z) {
+            if (radarLevel == null) return false;
+            long key = net.minecraft.world.level.ChunkPos.asLong(x >> 4, z >> 4);
+            byte state = loadedRadarChunks.get(key);
+            if (state == 0) {
+                state = (byte) (radarLevel.hasChunk(x >> 4, z >> 4) ? 1 : -1);
+                loadedRadarChunks.put(key, state);
+            }
+            return state > 0;
+        }
+
+        // Pre-generated LOD may have no fine data or SeedGen spans. Only use
+        // a buried cell surrounded on all six faces by full cubes. The outer
+        // shell (including isolated coarse silhouettes) remains indeterminate.
+        private boolean interior(int id, int lod, long x, long y, long z) throws ReflectiveOperationException {
+            if (!fullCube(id)) return false;
+            return fullAt(lod, x, y + 1, z) && fullAt(lod, x, y - 1, z)
+                    && fullAt(lod, x + 1, y, z) && fullAt(lod, x - 1, y, z)
+                    && fullAt(lod, x, y, z + 1) && fullAt(lod, x, y, z - 1);
+        }
+
+        private boolean fullAt(int lod, long x, long y, long z) throws ReflectiveOperationException {
+            return sample(lod, x, y, z) == SampleState.SOLID && fullCube(lastBlock);
+        }
+        private boolean fullCube(int id) throws ReflectiveOperationException {
+            BlockState block = block(id);
+            return block != null && !block.isAir() && !(block.getBlock() instanceof LiquidBlock)
+                    && !block.getBlock().hasDynamicShape()
+                    && block.getCollisionShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO) == Shapes.block();
+        }
+        private @Nullable BlockState block(int id) throws ReflectiveOperationException {
+            BlockState block = radarBlocks.get(id);
+            if (block == null && blockStateForId.invoke(mapper, id) instanceof BlockState state)
+                radarBlocks.put(id, block = state);
+            return block;
+        }
+
+        // Only reached inside an occupied LOD parent with no resident L0 data.
+        // A coarse SeedGen sample alone is not proof for the entire stride.
+        // Require an overlapping full-cube interval at all four grid corners.
+        private @Nullable SearchResult clipGenerated(long x, long y, long z, double distance) {
+            if (generated == null || loaded((int) x, (int) z)) return null;
+            for (int stride = 1; stride <= 16; stride <<= 1) {
+                int sx = ((int) x) & -stride, sz = ((int) z) & -stride;
+                var span = generated.lookup(sx, sz, stride);
+                if (span == null) continue;
+                if (!contains(span, y)) return null;
+                if (stride > 1 && (!contains(generated.lookup(sx + stride, sz, stride), y)
+                        || !contains(generated.lookup(sx, sz + stride, stride), y)
+                        || !contains(generated.lookup(sx + stride, sz + stride, stride), y))) return null;
+                return solidHit(distance, 1, x, y, z);
+            }
+            return null;
+        }
+
+        private static boolean contains(@Nullable SeedGenColumns.Span span, long y) {
+            return span != null && span.bottom() <= y && y < span.top();
+        }
+
+        private @Nullable SearchResult clipBlock(Vec3 origin, Vec3 direction, long x, long y, long z,
+                                                 double start, double end) {
+            if (end <= start) return null;
+            List<AABB> boxes = radarShapes.get(lastBlock);
+            if (boxes == null) {
+                BlockState block = radarBlocks.get(lastBlock);
+                // No neighbour/block entity information is available in a LOD snapshot.
+                if (block.getBlock().hasDynamicShape()) return null;
+                var shape = block.getCollisionShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
+                boxes = shape == Shapes.block() ? List.of(UNIT) : shape.toAabbs();
+                radarShapes.put(lastBlock, boxes);
+            }
+            if (boxes.size() == 1 && boxes.getFirst() == UNIT) return solidHit(start, 1, x, y, z);
+            SearchResult nearest = null;
+            for (AABB part : boxes) {
+                AABB box = part.move(x, y, z);
+                double hit = entry(box, origin, direction, start, end);
+                if (hit < end && (nearest == null || hit < nearest.hitDistance())) nearest = new SearchResult(hit, true, box);
+            }
+            return nearest;
+        }
+
+        private static final AABB UNIT = new AABB(0, 0, 0, 1, 1, 1);
+
+        private static double entry(AABB box, Vec3 origin, Vec3 direction, double start, double end) {
+            for (int axis = 0; axis < 3; axis++) {
+                double p = axis == 0 ? origin.x : axis == 1 ? origin.y : origin.z;
+                double d = axis == 0 ? direction.x : axis == 1 ? direction.y : direction.z;
+                double low = axis == 0 ? box.minX : axis == 1 ? box.minY : box.minZ;
+                double high = axis == 0 ? box.maxX : axis == 1 ? box.maxY : box.maxZ;
+                if (Math.abs(d) < 1e-12) {
+                    if (p < low || p >= high) return Double.POSITIVE_INFINITY;
+                } else {
+                    double a = (low - p) / d, b = (high - p) / d;
+                    start = Math.max(start, Math.min(a, b));
+                    end = Math.min(end, Math.max(a, b));
+                }
+            }
+            return start < end ? start : Double.POSITIVE_INFINITY;
+        }
+
         private SampleState sample(
                 int levelOfDetail,
                 long voxelX,
@@ -721,20 +914,13 @@ public final class VoxyLodRaycaster {
                 long voxelZ
         ) throws ReflectiveOperationException {
             if (++voxelTests > maxVoxelTests) throw QueryBudgetExceeded.INSTANCE;
-            // The authoritative server checks real chunks, including moved structures.
-            // Old LOD copies of those chunks must not mask a live opening or the radar itself.
-            if (radarLevel != null) {
-                int x = (int) Math.floorDiv(voxelX << levelOfDetail, 16);
-                int z = (int) Math.floorDiv(voxelZ << levelOfDetail, 16);
-                if (loadedRadarChunks.computeIfAbsent(net.minecraft.world.level.ChunkPos.asLong(x, z),
-                        ignored -> radarLevel.hasChunk(x, z))) return SampleState.AIR;
-            }
             int sectionX = checkedSectionCoordinate(Math.floorDiv(voxelX, SECTION_EDGE));
             int sectionY = checkedSectionCoordinate(Math.floorDiv(voxelY, SECTION_EDGE));
             int sectionZ = checkedSectionCoordinate(Math.floorDiv(voxelZ, SECTION_EDGE));
             long key = sectionKey(levelOfDetail, sectionX, sectionY, sectionZ);
             SectionView view = sections.get(key);
             if (view == null) {
+                if (generated != null && levelOfDetail == MAX_LOD) generated.request(sectionX, sectionZ);
                 if (++sectionAcquisitions > maxSectionAcquisitions) {
                     throw QueryBudgetExceeded.INSTANCE;
                 }
@@ -769,6 +955,7 @@ public final class VoxyLodRaycaster {
                 }
                 sections.put(key, view);
             }
+            if (radar && levelOfDetail == MAX_LOD) page = view;
             if (view == EMPTY) return SampleState.UNKNOWN;
 
             int localX = Math.floorMod(voxelX, SECTION_EDGE);
@@ -778,14 +965,13 @@ public final class VoxyLodRaycaster {
             long voxel = view.data == null ? view.uniformValue : view.data[index];
             if (radar && (voxel & BLOCK_ID_MASK) != 0L) {
                 int id = (int) ((voxel & BLOCK_ID_MASK) >>> 27);
-                Boolean blocker = radarBlockers.get(id);
-                if (blocker == null) {
-                    Object state = blockStateForId.invoke(mapper, id);
-                    blocker = state instanceof net.minecraft.world.level.block.state.BlockState block
-                            && !block.isAir() && !(block.getBlock() instanceof net.minecraft.world.level.block.LiquidBlock);
-                    radarBlockers.put(id, blocker);
-                }
-                return blocker ? SampleState.SOLID : SampleState.AIR;
+                // Do not mask live chunks with stale LOD copies.
+                if (loaded((int) (voxelX << levelOfDetail), (int) (voxelZ << levelOfDetail))) return SampleState.AIR;
+                lastBlock = id;
+                if (levelOfDetail > 0) return SampleState.SOLID;
+                BlockState block = block(id);
+                if (block == null) return SampleState.UNKNOWN;
+                return block.isAir() || block.getBlock() instanceof LiquidBlock ? SampleState.AIR : SampleState.SOLID;
             }
             return (voxel & BLOCK_ID_MASK) == 0L
                     ? SampleState.AIR

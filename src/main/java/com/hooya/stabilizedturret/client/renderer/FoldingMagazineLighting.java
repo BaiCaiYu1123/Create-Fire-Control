@@ -30,7 +30,9 @@ final class FoldingMagazineLighting {
     private final Pose3dc renderPose;
     private final boolean shadeFaces;
     private final boolean scaleSkyLight;
-    private final Long2IntOpenHashMap light = new Long2IntOpenHashMap();
+    private Long2IntOpenHashMap movingLights;
+    private long lastCell = Long.MIN_VALUE;
+    private int lastLight;
 
     private FoldingMagazineLighting(Level level, BlockPos origin, ClientSubLevel structure, float partialTick,
                                     BlockState material) {
@@ -64,14 +66,37 @@ final class FoldingMagazineLighting {
         return translucent ? NeoForgeRenderTypes.getUnlitTranslucent(TextureAtlas.LOCATION_BLOCKS) : Layers.CUTOUT;
     }
 
-    int sample(Vec3 vertex, Vec3 faceCenter, Vec3 normal) {
-        // Move into the face at tile edges and sample on its exposed side.
-        Vec3 surface = vertex.lerp(faceCenter, .005).add(normal.scale(.002));
-        BlockPos pos = BlockPos.containing(surface.x, surface.y, surface.z).offset(origin);
-        return light.computeIfAbsent(pos.asLong(), key -> {
-            int packed = LevelRenderer.getLightColor(level, pos);
-            return scaleSkyLight ? structure.scaleLightColor(packed) : packed;
-        });
+    static BlockPos sampleOffset(Vec3 vertex, Vec3 faceCenter, Vec3 normal) {
+        // Inset each corner independently. A tilted or moving face can span several cells.
+        return BlockPos.containing(vertex.lerp(faceCenter, .005).add(normal.scale(.002)));
+    }
+
+    private int read(BlockPos offset) {
+        int packed = LevelRenderer.getLightColor(level, origin.offset(offset));
+        return scaleSkyLight ? structure.scaleLightColor(packed) : packed;
+    }
+
+    int[] sampleCells(BlockPos[] offsets) {
+        int[] colors = new int[offsets.length];
+        for (int i = 0; i < offsets.length; i++) colors[i] = read(offsets[i]);
+        return colors;
+    }
+
+    int sampleMoving(Vec3 vertex, Vec3 faceCenter, Vec3 normal) {
+        BlockPos offset = sampleOffset(vertex, faceCenter, normal);
+        long cell = offset.asLong();
+        if (cell == lastCell) return lastLight;
+        if (movingLights == null) {
+            movingLights = new Long2IntOpenHashMap();
+            movingLights.defaultReturnValue(-1);
+        }
+        int packed = movingLights.get(cell);
+        if (packed == -1) {
+            packed = read(offset);
+            movingLights.put(cell, packed);
+        }
+        lastCell = cell;
+        return lastLight = packed;
     }
 
     int shade(int tint, Vec3 normal, boolean shaded) {

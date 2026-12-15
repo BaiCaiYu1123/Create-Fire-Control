@@ -282,6 +282,13 @@ public final class CannonBallisticsCompat {
         return refineLaunchDirection(profile, target, analytical);
     }
 
+    public static @Nullable MovingTargetSolution solveHighArc(
+            @Nullable ShotProfile profile, Vec3 target, Vec3 targetVelocity
+    ) {
+        return profile == null ? null : CannonHighArcIntercept.solve(
+                profile, target, targetVelocity, Math.min(profile.maxFlightTicks, MAX_FLIGHT_TICKS));
+    }
+
     /**
      * Solves the first reachable intercept of a linearly moving world-space
      * target.  Solving time and position together is important for fast

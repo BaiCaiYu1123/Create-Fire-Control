@@ -4,6 +4,8 @@
 
 package com.hooya.stabilizedturret.copypoly.geometry;
 
+import net.minecraft.world.phys.Vec3;
+
 import java.math.BigInteger;
 import java.util.*;
 
@@ -12,13 +14,14 @@ public final class Polyhedron {
     public static final int MAX_POINTS = 256;
     public static final int MAX_BOXES = 64;
     public static final int MAX_TRIANGLES = 1344;
+    public static final int MAX_MESH_POINTS = MAX_POINTS + MAX_TRIANGLES;
     private static final int EXHAUSTIVE_HULL_LIMIT = 64;
     public static final int PIXEL_SCALE = 1000;
-    public static final int MAX_PACKED_POINTS = 1 + 3 * MAX_POINTS;
+    public static final int MAX_PACKED_POINTS = 1 + 3 * MAX_MESH_POINTS;
     private static final int PRECISE_POINTS = -1;
 
-    public static final class Point implements Comparable<Point> {
-        private final double x, y, z;
+    public static final class Point implements Comparable<Point>, MeshOpenings.Position {
+        private final int tx, ty, tz;
 
         public Point(double x, double y, double z) {
             this(x, y, z, ShapeBounds.BLOCK);
@@ -29,34 +32,42 @@ public final class Polyhedron {
         }
 
         private Point(double x, double y, double z, ShapeBounds bounds) {
-            this.x = coordinate(x, bounds.x());
-            this.y = coordinate(y, bounds.y());
-            this.z = coordinate(z, bounds.z());
+            this(coordinate(x, bounds.x()), coordinate(y, bounds.y()), coordinate(z, bounds.z()), bounds);
         }
 
-        private static double coordinate(double value, int extent) {
+        Point(int tx, int ty, int tz, ShapeBounds bounds) {
+            if (tx < 0 || tx > bounds.x()*PIXEL_SCALE || ty < 0 || ty > bounds.y()*PIXEL_SCALE
+                    || tz < 0 || tz > bounds.z()*PIXEL_SCALE) throw new IllegalArgumentException("range");
+            this.tx = tx;
+            this.ty = ty;
+            this.tz = tz;
+        }
+
+        private static int coordinate(double value, int extent) {
             double ticks = value * PIXEL_SCALE;
             if (!Double.isFinite(value) || value < 0 || value > extent || Math.abs(ticks - Math.rint(ticks)) > 1e-7)
                 throw new IllegalArgumentException("range");
-            return Math.round(ticks) / (double) PIXEL_SCALE;
+            return (int)Math.round(ticks);
         }
 
-        public double x() { return x; }
-        public double y() { return y; }
-        public double z() { return z; }
-        public int tx() { return (int) Math.round(x * PIXEL_SCALE); }
-        public int ty() { return (int) Math.round(y * PIXEL_SCALE); }
-        public int tz() { return (int) Math.round(z * PIXEL_SCALE); }
+        public double x() { return tx / (double)PIXEL_SCALE; }
+        public double y() { return ty / (double)PIXEL_SCALE; }
+        public double z() { return tz / (double)PIXEL_SCALE; }
+        public int tx() { return tx; }
+        public int ty() { return ty; }
+        public int tz() { return tz; }
+        public int tick(int axis) { return axis == 0 ? tx : axis == 1 ? ty : tz; }
 
         public boolean legacyPackable() {
-            return x <= 16 && y <= 16 && z <= 16 && tx() % 100 == 0 && ty() % 100 == 0 && tz() % 100 == 0;
+            return tx <= 16*PIXEL_SCALE && ty <= 16*PIXEL_SCALE && tz <= 16*PIXEL_SCALE
+                && tx % 100 == 0 && ty % 100 == 0 && tz % 100 == 0;
         }
 
         /** Legacy point encoding. Use the document or geometry codec for three-decimal coordinates. */
         public int packed() {
             if (!legacyPackable()) throw new IllegalArgumentException("range");
             if (tx() % PIXEL_SCALE == 0 && ty() % PIXEL_SCALE == 0 && tz() % PIXEL_SCALE == 0)
-                return (int) x << 10 | (int) y << 5 | (int) z;
+                return (tx / PIXEL_SCALE) << 10 | (ty / PIXEL_SCALE) << 5 | (tz / PIXEL_SCALE);
             return 1 << 24 | (tx() / 100) << 16 | (ty() / 100) << 8 | (tz() / 100);
         }
 
@@ -70,21 +81,21 @@ public final class Polyhedron {
         }
 
         @Override public int compareTo(Point other) {
-            int c = Double.compare(x, other.x);
-            if (c == 0) c = Double.compare(y, other.y);
-            return c == 0 ? Double.compare(z, other.z) : c;
+            int c = Integer.compare(tx, other.tx);
+            if (c == 0) c = Integer.compare(ty, other.ty);
+            return c == 0 ? Integer.compare(tz, other.tz) : c;
         }
 
         @Override public boolean equals(Object other) {
-            return other instanceof Point p && x == p.x && y == p.y && z == p.z;
+            return other instanceof Point p && tx == p.tx && ty == p.ty && tz == p.tz;
         }
 
         @Override public int hashCode() {
-            return (Double.hashCode(x) * 31 + Double.hashCode(y)) * 31 + Double.hashCode(z);
+            return (tx * 31 + ty) * 31 + tz;
         }
 
-        @Override public String toString() { return "Point[x=" + x + ", y=" + y + ", z=" + z + "]"; }
-        public double axis(int axis) { return axis == 0 ? x : axis == 1 ? y : z; }
+        @Override public String toString() { return "Point[x=" + x() + ", y=" + y() + ", z=" + z() + "]"; }
+        public double axis(int axis) { return tick(axis) / (double)PIXEL_SCALE; }
         public Point withAxis(int axis, double value) { return ShapeBounds.BLOCK.withAxis(this, axis, value); }
     }
 
@@ -114,6 +125,10 @@ public final class Polyhedron {
 
         BigInteger sideValue(long px, long py, long pz) {
             return exactDot(px, py, pz, x, y, z).subtract(offset);
+        }
+
+        long sideValueLong(Point point) {
+            return Math.subtractExact(dot(point.tx(), point.ty(), point.tz(), x, y, z), d());
         }
 
         boolean positiveAtAverage(List<Point> points) {
@@ -191,20 +206,20 @@ public final class Polyhedron {
         return data;
     }
 
-    private static List<Point> unpackPoints(int[] data) {
+    private static List<Point> unpackPoints(int[] data, int limit) {
         if (data.length > 0 && data[0] == PRECISE_POINTS) {
-            if (data.length > MAX_PACKED_POINTS || (data.length - 1) % 3 != 0) throw new IllegalArgumentException("count");
+            if (data.length > 1 + 3 * limit || (data.length - 1) % 3 != 0) throw new IllegalArgumentException("count");
             List<Point> points = new ArrayList<>();
             for (int i = 1; i < data.length; i += 3)
-                points.add(new Point(data[i] / (double) PIXEL_SCALE, data[i + 1] / (double) PIXEL_SCALE, data[i + 2] / (double) PIXEL_SCALE));
+                points.add(ShapeBounds.BLOCK.pointTicks(data[i],data[i+1],data[i+2]));
             return points;
         }
-        if (data.length > MAX_POINTS) throw new IllegalArgumentException("count");
+        if (data.length > limit) throw new IllegalArgumentException("count");
         return Arrays.stream(data).mapToObj(Point::unpack).toList();
     }
 
     public static Polyhedron fromPacked(int[] data) {
-        return of(unpackPoints(data));
+        return of(unpackPoints(data, MAX_POINTS));
     }
 
     public static Polyhedron fromPacked(int[] data,int[] triangles) {
@@ -212,11 +227,11 @@ public final class Polyhedron {
         if(triangles.length>MAX_TRIANGLES*3 || triangles.length%3!=0)throw new IllegalArgumentException("mesh");
         List<Triangle> faces=new ArrayList<>();
         for(int i=0;i<triangles.length;i+=3)faces.add(new Triangle(triangles[i],triangles[i+1],triangles[i+2]));
-        return mesh(unpackPoints(data),faces);
+        return mesh(unpackPoints(data, MAX_MESH_POINTS),faces);
     }
 
     private static void checkBounds(List<Point> points, List<Triangle> triangles, ShapeBounds bounds) {
-        if (points.size() > bounds.maxPoints() || triangles.size() > bounds.maxTriangles()) throw new IllegalArgumentException("count");
+        if (points.size() > bounds.maxMeshPoints() || triangles.size() > bounds.maxTriangles()) throw new IllegalArgumentException("count");
         points.forEach(bounds::require);
     }
 
@@ -387,21 +402,14 @@ public final class Polyhedron {
         x/=g;y/=g;z/=g;return new Plane(x,y,z,Plane.exactDot(a.tx(),a.ty(),a.tz(),x,y,z));
     }
     public List<Edge> edges() {
-        if(edges!=null)return edges;
-        record Pair(Point a,Point b) {}
-        Map<Pair,List<Plane>> planes=new LinkedHashMap<>();
-        for(var face:faces)for(int i=0;i<face.vertices.size();i++) {
-            var a=face.vertices.get(i);var b=face.vertices.get((i+1)%face.vertices.size());
-            var key=a.compareTo(b)<0?new Pair(a,b):new Pair(b,a);
-            planes.computeIfAbsent(key,k->new ArrayList<>()).add(face.plane);
-        }
-        List<Edge> result=new ArrayList<>();
-        for(var entry:planes.entrySet()) {
-            var adjacent=entry.getValue();
-            if(adjacent.size()==2 && adjacent.getFirst().equals(adjacent.getLast()))continue;
-            result.add(new Edge(entry.getKey().a,entry.getKey().b));
-        }
-        return edges=List.copyOf(result);
+        if (edges!=null) return edges;
+        var planes = faces.stream().map(face -> SurfacePlane.of(face.vertices.stream()
+            .map(point -> new Vec3(point.x()/16,point.y()/16,point.z()/16)).toList())).toList();
+        return edges = SurfaceOutline.build(planes,SurfacePlane.PIXEL_ROUNDING).stream().map(line -> {
+            Point a = editBounds.point(line.a().x*16,line.a().y*16,line.a().z*16);
+            Point b = editBounds.point(line.b().x*16,line.b().y*16,line.b().z*16);
+            return a.compareTo(b)<0 ? new Edge(a,b) : new Edge(b,a);
+        }).toList();
     }
     private static long gcd(long a,long b) { while(b!=0) {long t=a%b;a=b;b=t;} return a; }
     public static int dominant(Plane p) {
@@ -506,6 +514,14 @@ public final class Polyhedron {
         return parse(text, ShapeBounds.BLOCK);
     }
     public static List<Point> parse(String text,ShapeBounds bounds) {
+        return parse(text,bounds,bounds.maxPoints());
+    }
+
+    public static List<Point> parseMeshPoints(String text, ShapeBounds bounds) {
+        return parse(text,bounds,bounds.maxMeshPoints());
+    }
+
+    private static List<Point> parse(String text,ShapeBounds bounds,int limit) {
         List<Point> result=new ArrayList<>();
         for(String line:text.strip().split("\\R|;")) {
             if(line.isBlank()) continue;
@@ -513,7 +529,7 @@ public final class Polyhedron {
             if(xyz.length!=3) throw new IllegalArgumentException("format");
             try {result.add(bounds.point(Double.parseDouble(xyz[0]),Double.parseDouble(xyz[1]),Double.parseDouble(xyz[2])));}
             catch(NumberFormatException e) {throw new IllegalArgumentException("format");}
-            if(result.size()>bounds.maxPoints()) throw new IllegalArgumentException("count");
+            if(result.size()>limit) throw new IllegalArgumentException("count");
         }
         return result;
     }

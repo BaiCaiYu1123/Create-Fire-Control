@@ -1,5 +1,6 @@
 package com.hooya.stabilizedturret.content.armor;
 
+import com.hooya.stabilizedturret.copypoly.geometry.SurfacePlane;
 import it.unimi.dsi.fastutil.doubles.DoubleArrayList;
 import it.unimi.dsi.fastutil.doubles.DoubleList;
 import it.unimi.dsi.fastutil.doubles.DoubleLists;
@@ -105,7 +106,7 @@ final class ArmorSelectionShape extends VoxelShape {
             remaining -= face.vertices().size();
             if (remaining < 0) return List.of();
         }
-        var lines = ArmorMeshOutline.build(mesh);
+        var lines = ArmorMeshOutline.build(mesh,SurfacePlane.PIXEL_ROUNDING);
         return lines.size() > MAX_OUTLINE_LINES ? List.of() : lines;
     }
 }

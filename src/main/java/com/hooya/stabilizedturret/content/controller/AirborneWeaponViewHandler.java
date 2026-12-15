@@ -22,7 +22,7 @@ public final class AirborneWeaponViewHandler {
     public record Pose(ResourceLocation type, Vec3 position, Vec3 velocity, float scale) {
         public Pose(ResourceLocation type, Vec3 position, Vec3 velocity) { this(type, position, velocity, 1F); }
     }
-    private record Shot(UUID id, Supplier<Pose> pose) {}
+    private record Shot(UUID id, Supplier<Pose> pose, Entity source) {}
     private static final class State {
         final WeaponViewSelection<Shot> selection = new WeaponViewSelection<>();
         ServerPlayer viewer;
@@ -47,15 +47,19 @@ public final class AirborneWeaponViewHandler {
     }
 
     static void launched(StabilizerControllerBlockEntity controller, UUID id, Supplier<Pose> pose) {
+        launched(controller, new Shot(id, pose, null));
+    }
+
+    private static void launched(StabilizerControllerBlockEntity controller, Shot shot) {
         if (controller == null || controller.getLevel() == null || controller.getLevel().isClientSide) return;
-        STATES.computeIfAbsent(controller, ignored -> new State()).selection.launched(new Shot(id, pose));
+        STATES.computeIfAbsent(controller, ignored -> new State()).selection.launched(shot);
     }
 
     static void launched(StabilizerControllerBlockEntity controller, Entity missile) {
-        launched(controller, missile.getUUID(), () -> missile.isRemoved() ? null : new Pose(
+        launched(controller, new Shot(missile.getUUID(), () -> missile.isRemoved() ? null : new Pose(
                 BuiltInRegistries.ENTITY_TYPE.getKey(missile.getType()),
                 MianbaoMissileCompat.getWorldPosition(missile), MianbaoMissileCompat.getWorldVelocity(missile),
-                MianbaoRackScale.get(missile)));
+                MianbaoRackScale.get(missile)), missile));
     }
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
@@ -79,8 +83,14 @@ public final class AirborneWeaponViewHandler {
             Pose pose = shot == null ? null : shot.pose.get();
             if (shot != null && pose == null) state.selection.removed(shot);
             if (viewer != null && pose != null) {
-                PacketDistributor.sendToPlayer(viewer, new WeaponViewPayload(viewer.level().dimension().location(),
-                        shot.id, pose.type, pose.position, pose.velocity, viewer.level().getGameTime(), pose.scale));
+                var view = new WeaponViewPayload(viewer.level().dimension().location(), shot.id, pose.type,
+                        pose.position, pose.velocity, viewer.level().getGameTime(), pose.scale);
+                var release = shot.source != null && shot.source.getPersistentData().contains(FarMissileIgnitionHeading.RELEASE_TAG)
+                        ? MathematicalMissileManager.rackReleasePose(shot.source, AirToAirMissileFlight.poweredAge(shot.source), false)
+                        : null;
+                if (release != null && viewer.connection.hasChannel(WeaponViewPayload.WithRelease.TYPE))
+                    PacketDistributor.sendToPlayer(viewer, new WeaponViewPayload.WithRelease(view, release));
+                else PacketDistributor.sendToPlayer(viewer, view);
                 state.sentId = shot.id;
             } else if (state.sentId != null) leave(state);
             if (controller.isRemoved() || controller.getLevel() == null

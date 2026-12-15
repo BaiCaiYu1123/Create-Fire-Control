@@ -14,7 +14,6 @@ import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
-import net.neoforged.neoforge.event.entity.EntityJoinLevelEvent;
 import net.neoforged.neoforge.event.level.ChunkEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 
@@ -42,14 +41,6 @@ public final class MissileTicketIntegration {
     private static int steps;
     private static boolean checkImpactChunks;
     private static boolean impactChunkLoaded;
-
-    @SubscribeEvent
-    public static void collectFlare(EntityJoinLevelEvent event) {
-        if (event.getLevel() == level && phase == 2
-                && MianbaoCountermeasureCompat.isCountermeasure(event.getEntity())) {
-            flares.add(event.getEntity());
-        }
-    }
 
     @SubscribeEvent
     public static void onChunkLoad(ChunkEvent.Load event) {
@@ -171,10 +162,12 @@ public final class MissileTicketIntegration {
                 missile.discard();
                 phase = 2;
                 steps = 0;
-                level.getChunk(256, 256);
                 Vec3 flarePosition = new Vec3(4096.5, 300, 4096.5);
                 require(MianbaoCountermeasureCompat.spawnBurst(level, flarePosition, 5) == 5,
-                        "five native flares must spawn");
+                        "five detached flares must spawn");
+                MianbaoCountermeasureManager.snapshotTracked().stream()
+                        .filter(shot -> !shot.chaff() && shot.entity().position().equals(flarePosition))
+                        .forEach(shot -> flares.add(shot.entity()));
                 require(flares.size() == 5, "flare fixture count mismatch");
             } else if (phase == 2) {
                 steps++;
@@ -186,13 +179,16 @@ public final class MissileTicketIntegration {
                                 flare.isRemoved(), flare.position(), level.isPositionEntityTicking(flare.blockPosition()));
                     }
                 }
-                if (steps == 60) require(flares.stream().allMatch(f -> f.tickCount > 0), "remote flares did not tick");
+                if (steps == 60) {
+                    require(flares.stream().allMatch(f -> f.tickCount > 0), "remote flares did not tick");
+                    require(level.getChunkSource().getChunkNow(256, 256) == null, "flare flight loaded the remote launch chunk");
+                }
                 if (steps < 300) return;
                 require(flares.stream().allMatch(Entity::isRemoved), "flare lifetime did not release entities");
                 require(!level.isPositionEntityTicking(missile.blockPosition()), "missile ticket leaked after release");
                 require(flares.stream().noneMatch(f -> level.isPositionEntityTicking(f.blockPosition())),
-                        "shared flare ticket leaked after removal");
-                StabilizedTurret.LOGGER.info("TICKET CHECK: PASS five remote flares expired and tickets released");
+                        "detached flare caused remote entity ticking");
+                StabilizedTurret.LOGGER.info("TICKET CHECK: PASS five remote flares expired without loading chunks");
                 finish(null);
             }
         } catch (Throwable failure) { finish(failure); }

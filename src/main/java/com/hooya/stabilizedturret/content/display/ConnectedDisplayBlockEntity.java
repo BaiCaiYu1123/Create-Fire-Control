@@ -5,6 +5,8 @@ import com.hooya.stabilizedturret.StabilizedTurret;
 import com.hooya.stabilizedturret.compat.synaxis.SynaxisWeldCompat;
 import com.hooya.stabilizedturret.config.FireControlSettings;
 import com.hooya.stabilizedturret.content.bearing.BearingStabilizer;
+import com.hooya.stabilizedturret.content.bearing.FiniteAimTarget;
+import com.hooya.stabilizedturret.content.bearing.StabilizerAxis;
 import com.hooya.stabilizedturret.content.bearing.custom.CustomBearingFireControl;
 import com.hooya.stabilizedturret.content.controller.BindingRef;
 import com.hooya.stabilizedturret.content.controller.BindingSlot;
@@ -17,6 +19,7 @@ import com.hooya.stabilizedturret.content.controller.MianbaoAircraftCompat;
 import com.hooya.stabilizedturret.content.controller.MianbaoBallisticMissileCompat;
 import com.hooya.stabilizedturret.content.controller.MianbaoCruiseMissileCompat;
 import com.hooya.stabilizedturret.content.controller.MianbaoMissileCompat;
+import com.hooya.stabilizedturret.content.controller.OpticalVisibilityRaycast;
 import com.hooya.stabilizedturret.content.controller.RwrThreat;
 import com.hooya.stabilizedturret.content.controller.RadarVisibility;
 import com.hooya.stabilizedturret.content.controller.SableMissileFuze;
@@ -52,10 +55,6 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.AABB;
-import net.minecraft.world.phys.BlockHitResult;
-import net.minecraft.world.phys.HitResult;
-import net.minecraft.world.level.ClipContext;
-import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Vector3d;
@@ -146,9 +145,10 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
             MianbaoBallisticMissileCompat.Type.NATIVE;
     private @Nullable Vec3 manualAimPoint;
     private boolean automaticAttack;
-    private boolean scanStructureContacts = true;
-    private boolean scanLivingContacts = true;
-    private boolean scanMissileContacts = true;
+    private int scanTargetFilters = DisplayTargetCategory.ALL;
+    private boolean cannonHighArc;
+    private long highArcCacheTick = Long.MIN_VALUE;
+    private final Map<HighArcRequest, AimSolution> highArcSolutions = new HashMap<>();
     private boolean automaticMissileDefense;
     private double automaticMissileDefenseRange = UNLIMITED_MISSILE_DEFENSE_RANGE;
     private double missileProximityRange = DEFAULT_MISSILE_PROXIMITY_RANGE;
@@ -304,6 +304,7 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
             AutoDefenseMissileGuidance.releaseDisplay(this);
             manualFireTarget = null;
             manualFireUntil = Long.MIN_VALUE;
+            automaticStructureFireStartedAt = Long.MIN_VALUE;
             returnBearingsToNeutral();
             return;
         }
@@ -311,18 +312,21 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
             scan(now);
             lastScan = now;
         }
-        Contact missileThreat = automaticMissileDefense ? nextMissileThreat() : null;
+        boolean defendMissiles = automaticMissileDefense
+                && DisplayTargetCategory.MISSILE.isEnabled(scanTargetFilters);
+        Contact missileThreat = defendMissiles ? nextMissileThreat() : null;
         if (missileThreat != null) {
             if (!missileThreat.key().equals(selectedTarget)) {
                 selectedTarget = missileThreat.key();
                 manualAimPoint = null;
+                automaticStructureFireStartedAt = Long.MIN_VALUE;
                 sync();
             }
             engage(missileThreat, now, false, true);
             return;
         }
         Contact target = selectedContact();
-        if (automaticMissileDefense) {
+        if (defendMissiles) {
             Contact trackedThreat = target != null && target.missile()
                     && AutoDefenseMissileGuidance.hasLaunched(this, target)
                     ? target : nextTrackedMissileThreat();
@@ -330,6 +334,7 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
                 if (!trackedThreat.key().equals(selectedTarget)) {
                     selectedTarget = trackedThreat.key();
                     manualAimPoint = null;
+                    automaticStructureFireStartedAt = Long.MIN_VALUE;
                     sync();
                 }
                 // Keep the bearings on an already-engaged threat. The launch
@@ -504,14 +509,23 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
         sync();
     }
 
-    public void setScanFilters(boolean structures, boolean living, boolean missiles) {
-        if (scanStructureContacts == structures
-                && scanLivingContacts == living
-                && scanMissileContacts == missiles) return;
-        boolean missileFilterDisabled = scanMissileContacts && !missiles;
-        scanStructureContacts = structures;
-        scanLivingContacts = living;
-        scanMissileContacts = missiles;
+    public void setCannonHighArc(boolean highArc) {
+        if (cannonHighArc == highArc) return;
+        cannonHighArc = highArc;
+        if (level != null && !level.isClientSide) {
+            setCannonFire(false);
+            cannonPulseTicks = 0;
+        }
+        sync();
+    }
+
+    public void setScanFilters(int filters) {
+        filters &= DisplayTargetCategory.ALL;
+        if (scanTargetFilters == filters) return;
+        boolean missileFilterDisabled = DisplayTargetCategory.MISSILE.isEnabled(scanTargetFilters)
+                && !DisplayTargetCategory.MISSILE.isEnabled(filters);
+        scanTargetFilters = filters;
+        lastScan = Long.MIN_VALUE;
         trackedContacts.entrySet().removeIf(entry -> !isContactTypeEnabled(entry.getValue()));
         contactLastSeen.keySet().retainAll(trackedContacts.keySet());
         previousCenters.keySet().retainAll(trackedContacts.keySet());
@@ -1104,9 +1118,8 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
     }
 
     public boolean isAutomaticAttack() { return automaticAttack; }
-    public boolean isScanningStructures() { return scanStructureContacts; }
-    public boolean isScanningLiving() { return scanLivingContacts; }
-    public boolean isScanningMissiles() { return scanMissileContacts; }
+    public int getScanTargetFilters() { return scanTargetFilters; }
+    public boolean isCannonHighArc() { return cannonHighArc; }
     public boolean isAutomaticMissileDefense() { return automaticMissileDefense; }
     public double getAutomaticMissileDefenseRange() { return automaticMissileDefenseRange; }
     public double getMissileProximityRange() { return missileProximityRange; }
@@ -1284,9 +1297,8 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
                 || !previewBearingSettings.isEmpty()
                 || automaticMissileDefenseRange != UNLIMITED_MISSILE_DEFENSE_RANGE
                 || missileProximityRange != DEFAULT_MISSILE_PROXIMITY_RANGE
-                || !scanStructureContacts
-                || !scanLivingContacts
-                || !scanMissileContacts
+                || scanTargetFilters != DisplayTargetCategory.ALL
+                || cannonHighArc
                 || Math.abs(radarRange - 2_000.0) >= 0.01
                 || Math.abs(cannonFireRange - MAX_CANNON_FIRE_RANGE) >= 0.01
                 || Math.abs(yawSpeed - 120.0) >= 0.01
@@ -1431,7 +1443,7 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
             if (key == null) continue;
             Vec3 center = physicalClusterCenter(members, bounds.getCenter());
             addContact(found, new TargetKey(key, false), members,
-                    center, bounds, origin, now);
+                    center, bounds, origin, now, DisplayTargetCategory.STRUCTURE);
         }
         // A display embedded in a connected physical cluster is otherwise
         // swallowed by the own-structure filter above. Expose other fire
@@ -1457,7 +1469,7 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
             addContact(found,
                     new TargetKey(otherSubLevel.getUniqueId(), false),
                     Set.of(otherSubLevel.getUniqueId()),
-                    otherCenter, otherBounds, origin, now);
+                    otherCenter, otherBounds, origin, now, DisplayTargetCategory.STRUCTURE);
         }
         Set<UUID> livingVisited = new HashSet<>();
         Set<UUID> friendlyPlayers = new HashSet<>();
@@ -1470,6 +1482,8 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
             for (Entity entity : root.getAllEntities()) {
                 if (!(entity instanceof LivingEntity living)
                         || !living.isAlive() || living.isSpectator()) continue;
+                DisplayTargetCategory category = DisplayTargetCategory.ofLiving(living);
+                if (!category.isEnabled(scanTargetFilters)) continue;
                 SubLevel containing = Sable.HELPER.getContaining(living);
                 if (containing != null && own.contains(containing.getUniqueId())) continue;
                 if (!livingVisited.add(living.getUUID())) continue;
@@ -1484,9 +1498,11 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
                     continue;
                 }
                 addContact(found, new TargetKey(living.getUUID(), true), Set.of(),
-                        worldBounds.getCenter(), worldBounds, origin, now);
+                        worldBounds.getCenter(), worldBounds, origin, now, category);
             }
-            scanMissiles(found, root, origin, new HashSet<>(), now, iffChannels);
+            if (DisplayTargetCategory.MISSILE.isEnabled(scanTargetFilters)) {
+                scanMissiles(found, root, origin, new HashSet<>(), now, iffChannels);
+            }
         }
         Set<UUID> visible = radarVisibility.scan(level, origin, own, found.stream()
                 .map(contact -> new RadarVisibility.Target(contact.key().id(), contact.center(),
@@ -1503,14 +1519,9 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
     }
 
     private void addContact(List<Contact> found, TargetKey key, Set<UUID> members,
-                            Vec3 center, AABB bounds, Vec3 origin, long now) {
-        addContact(found, key, members, center, bounds, origin, now, false);
-    }
-
-    private void addContact(List<Contact> found, TargetKey key, Set<UUID> members,
                             Vec3 center, AABB bounds, Vec3 origin, long now,
-                            boolean missile) {
-        if (!isContactTypeEnabled(key, missile)) return;
+                            DisplayTargetCategory category) {
+        if (!category.isEnabled(scanTargetFilters)) return;
         if (!Double.isFinite(center.x) || !Double.isFinite(center.y)
                 || !Double.isFinite(center.z)
                 || !Double.isFinite(bounds.minX) || !Double.isFinite(bounds.minY)
@@ -1522,7 +1533,7 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
         Vec3 velocity = previous == null ? Vec3.ZERO : center.subtract(previous).scale(1.0 / SCAN_INTERVAL);
         Vec3 los = center.subtract(origin).normalize();
         double closing = -(velocity.subtract(radarVelocity)).dot(los) * 20.0;
-        found.add(new Contact(key, members, center, velocity, bounds, distance, closing, missile));
+        found.add(new Contact(key, members, center, velocity, bounds, distance, closing, category));
     }
 
     /**
@@ -1618,13 +1629,8 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
                 : List.copyOf(stable));
     }
 
-    private boolean isContactTypeEnabled(Contact contact) {
-        return contact != null && isContactTypeEnabled(contact.key(), contact.missile());
-    }
-
-    private boolean isContactTypeEnabled(TargetKey key, boolean missile) {
-        if (missile) return scanMissileContacts;
-        return key != null && key.living() ? scanLivingContacts : scanStructureContacts;
+    public boolean isContactTypeEnabled(@Nullable Contact contact) {
+        return contact != null && contact.matchesFilters(scanTargetFilters);
     }
 
     private void scanMissiles(List<Contact> found, ServerLevel source,
@@ -1648,23 +1654,32 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
                     ? missile.getBoundingBox() : projectBounds(source, missile.getBoundingBox());
             Vec3 center = bounds.getCenter();
             addContact(found, new TargetKey(missile.getUUID(), false), Set.of(),
-                    center, bounds, worldOrigin, now, true);
+                    center, bounds, worldOrigin, now, DisplayTargetCategory.MISSILE);
         }
     }
 
     private void engage(Contact contact, long now, boolean fire, boolean missileDefense) {
+        if (!isContactTypeEnabled(contact)) {
+            setCannonFire(false);
+            return;
+        }
         double cannonReferenceDistance = cannonReferenceDistance(contact.center());
         boolean cannonInRange = cannonReferenceDistance <= cannonFireRange;
-        boolean cannonEligible = canAnyCannonAttack(contact);
+        boolean cannonEligible = missileDefense && canAnyCannonAttack(contact);
         boolean missileInRange = isWithinMissileDefenseRange(contact);
         boolean cannonFire = (fire && selectedWeapon == WeaponCategory.CANNON)
                 || (missileDefense && contact.missile() && cannonEligible);
         boolean airDefenseFire = (fire && selectedWeapon == WeaponCategory.AIR_DEFENSE)
                 || (missileDefense && contact.missile()
-                && !cannonInRange && missileInRange);
+                && (!cannonInRange || cannonHighArc && !cannonEligible) && missileInRange);
         boolean useCannonLead = !cannonMounts.isEmpty()
-                && (!missileDefense || cannonInRange);
-        aimTurretGroups(contact, useCannonLead);
+                && (!missileDefense || (cannonHighArc ? cannonEligible : cannonInRange));
+        aimTurretGroups(contact, null, useCannonLead,
+                cannonHighArc && (missileDefense || selectedWeapon == WeaponCategory.CANNON),
+                automaticAttack || missileDefense);
+        Runnable onStructureShot = automaticAttack && !missileDefense && !contact.key().living()
+                && automaticStructureFireStartedAt == Long.MIN_VALUE
+                ? () -> noteAutomaticStructureShot(contact.key()) : null;
 
         if (!cannonMounts.isEmpty()) {
             for (BindingRef mount : cannonMounts) {
@@ -1673,7 +1688,7 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
                     continue;
                 }
                 CannonBallisticsCompat.ShotProfile profile = CannonBallisticsCompat.analyze(level, mount);
-                AimSolution mountSolution = solveAim(contact, profile);
+                AimSolution mountSolution = solveAim(contact, profile, cannonHighArc);
                 Vec3 predicted = mountSolution.target();
                 Vec3 requiredDirection =
                         mountSolution.launchDirection() == null
@@ -1685,7 +1700,7 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
                 // physical bearings are the sole aiming actuators.
                 Vec3 muzzle = CannonBallisticsCompat.getMuzzlePosition(level, mount);
                 Vec3 direction = CannonMountCompat.getAssembledCannonDirection(level, mount);
-                if (muzzle != null && requiredDirection == null
+                if (!cannonHighArc && muzzle != null && requiredDirection == null
                         && predicted.distanceToSqr(muzzle) > 1.0e-8) {
                     requiredDirection = predicted.subtract(muzzle).normalize();
                 }
@@ -1707,6 +1722,7 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
                 boolean safe = cannonFire && muzzle != null
                         && normalizedDirection != null
                         && requiredDirection != null
+                        && (!cannonHighArc || canReachPitch(requiredDirection, mount))
                         // Fire range belongs to the connected display/vehicle,
                         // not to an individual mount. All bound turrets enter
                         // and leave firing range together; muzzle position is
@@ -1726,13 +1742,7 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
                 // CBC remains authoritative for the projectile's real block
                 // and entity collision after it leaves the muzzle.
                 boolean queued = CannonMountCompat.setAutomaticFire(
-                        level, mount, safe, cannonFirePower);
-                if (safe
-                        && automaticAttack
-                        && !contact.key().living()
-                        && automaticStructureFireStartedAt == Long.MIN_VALUE) {
-                    automaticStructureFireStartedAt = now;
-                }
+                        level, mount, safe, cannonFirePower, onStructureShot);
                 long lastDiagnostic = lastCannonFireDiagnostics.getOrDefault(
                         mount, Long.MIN_VALUE);
                 if (cannonFire && (lastDiagnostic == Long.MIN_VALUE
@@ -1783,27 +1793,22 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
                     }
                     lastMissileFire = now;
                     if (missileDefense) AutoDefenseMissileGuidance.noteLaunch(this, contact);
-                    if (automaticAttack
-                            && !contact.key().living()
-                            && automaticStructureFireStartedAt == Long.MIN_VALUE) {
-                        automaticStructureFireStartedAt = now;
-                    }
+                    else if (!contact.key().living()) noteAutomaticStructureShot(contact.key());
                     break;
                 }
             }
         }
     }
 
-    private void aimTurretGroups(Contact contact, boolean useCannonLead) {
-        aimTurretGroups(contact, null, useCannonLead);
-    }
-
-    private void aimTurretGroups(Vec3 fixedTarget) {
-        aimTurretGroups(null, fixedTarget, true);
+    private void noteAutomaticStructureShot(TargetKey target) {
+        if (automaticAttack && target.equals(selectedTarget)
+                && automaticStructureFireStartedAt == Long.MIN_VALUE) {
+            automaticStructureFireStartedAt = level.getGameTime();
+        }
     }
 
     private void engageFixedCannonPoint(Vec3 target, boolean fire) {
-        aimTurretGroups(target);
+        aimTurretGroups(null, target, true, cannonHighArc, false);
         if (!fire) return;
         boolean targetInRange = isCannonPointInRange(target);
         for (BindingRef mount : cannonMounts) {
@@ -1813,10 +1818,10 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
             }
             CannonBallisticsCompat.ShotProfile profile =
                     CannonBallisticsCompat.analyze(level, mount);
-            AimSolution solution = solveFixedAim(target, profile);
+            AimSolution solution = solveFixedAim(target, profile, cannonHighArc);
             Vec3 requiredDirection = solution.launchDirection();
             Vec3 muzzle = CannonBallisticsCompat.getMuzzlePosition(level, mount);
-            if (requiredDirection == null && muzzle != null
+            if (!cannonHighArc && requiredDirection == null && muzzle != null
                     && target.distanceToSqr(muzzle) > 1.0e-8) {
                 requiredDirection = target.subtract(muzzle).normalize();
             }
@@ -1835,6 +1840,7 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
             boolean safe = muzzle != null
                     && normalizedMeasured != null
                     && normalizedRequired != null
+                    && (!cannonHighArc || canReachPitch(normalizedRequired, mount))
                     && targetInRange
                     && alignmentDot > Math.cos(Math.toRadians(3.0));
             boolean queued = CannonMountCompat.setAutomaticFire(level, mount, safe, cannonFirePower);
@@ -1854,7 +1860,9 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
     private void aimTurretGroups(
             @Nullable Contact contact,
             @Nullable Vec3 fixedTarget,
-            boolean useCannonLead
+            boolean useCannonLead,
+            boolean highArc,
+            boolean automaticTraverse
     ) {
         if (contact == null && fixedTarget == null) return;
         List<TurretGroup> groups = turretGroups();
@@ -1865,7 +1873,7 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
             List<GroupAimRequest> requests = new ArrayList<>();
             for (TurretGroup group : cluster) {
                 GroupAimRequest request = groupAimRequest(
-                        group, contact, fixedTarget, useCannonLead);
+                        group, contact, fixedTarget, useCannonLead, highArc);
                 if (request != null) requests.add(request);
             }
             if (requests.isEmpty()) continue;
@@ -1874,19 +1882,30 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
                     requests.stream().map(request -> request.measured().direction()).toList());
             Vec3 requestedYaw = averageDirections(
                     requests.stream().map(GroupAimRequest::requested).toList());
+            List<FiniteAimTarget> yawTargets = List.of();
+            if (requests.stream().anyMatch(GroupAimRequest::nearMuzzleSweep)) {
+                List<FiniteAimTarget> finiteTargets = requests.stream()
+                        .map(request -> request.finiteTarget(level))
+                        .filter(java.util.Objects::nonNull).toList();
+                // Preserve the equal weight of every pitch group on a shared yaw.
+                if (finiteTargets.size() == requests.size()) yawTargets = finiteTargets;
+            }
             if (measuredYaw != null && requestedYaw != null) {
                 Set<BindingRef> commandedYaw = new HashSet<>();
                 for (TurretGroup group : cluster) {
                     if (group.yaw() != null && commandedYaw.add(group.yaw())) {
-                        commandBearing(group.yaw(), true, measuredYaw, requestedYaw);
+                        commandBearing(group.yaw(), true, measuredYaw, requestedYaw, yawTargets,
+                                automaticTraverse && requests.stream().noneMatch(GroupAimRequest::nearMuzzleSweep));
                     }
                 }
             }
             // Each elevation bearing still receives its own request, based on
             // the references attached to that bearing.
             for (GroupAimRequest request : requests) {
+                FiniteAimTarget target = request.nearMuzzleSweep() ? request.finiteTarget(level) : null;
                 commandBearing(request.group().pitch(), false,
-                        request.measured().direction(), request.requested());
+                        request.measured().direction(), request.requested(),
+                        target == null ? List.of() : List.of(target), automaticTraverse && !request.nearMuzzleSweep());
             }
         }
     }
@@ -1895,7 +1914,8 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
             TurretGroup group,
             @Nullable Contact contact,
             @Nullable Vec3 fixedTarget,
-            boolean useCannonLead
+            boolean useCannonLead,
+            boolean highArc
     ) {
         Vec3 target = contact == null ? fixedTarget : contact.center();
         if (target == null) return null;
@@ -1907,20 +1927,48 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
                 .filter(ref -> CannonMountCompat.hasAssembledCannon(level, ref))
                 .min(bindingOrder()).orElse(null);
         Vec3 requested;
+        CannonBallisticsCompat.ShotProfile profile = null;
         if (useCannonLead && referenceMount != null) {
-            CannonBallisticsCompat.ShotProfile profile =
-                    CannonBallisticsCompat.analyze(level, referenceMount);
+            profile = CannonBallisticsCompat.analyze(level, referenceMount);
             AimSolution solution = contact == null
-                    ? solveFixedAim(target, profile)
-                    : solveAim(contact, profile);
+                    ? solveFixedAim(target, profile, highArc)
+                    : solveAim(contact, profile, highArc);
+            if (highArc && !canReachPitch(solution.launchDirection(), referenceMount)) return null;
             requested = solution.launchDirection() == null
                     ? solution.target().subtract(aimOrigin)
                     : solution.launchDirection();
+            target = solution.target();
         } else {
             requested = target.subtract(aimOrigin);
         }
-        if (requested.lengthSqr() < 1.0e-8) return null;
-        return new GroupAimRequest(group, measured, requested.normalize());
+        Vec3 muzzle = profile == null ? aimOrigin : profile.muzzle();
+        // The finite bearing inverse uses the normal trajectory.
+        boolean near = !(highArc && useCannonLead) && referenceMount != null
+                && (nearMuzzleSweep(group.yaw(), muzzle, target)
+                || nearMuzzleSweep(group.pitch(), muzzle, target));
+        if (requested.lengthSqr() < 1.0e-8) {
+            if (!near) return null;
+            requested = measured.direction();
+        }
+        return new GroupAimRequest(group, measured, requested.normalize(), referenceMount, profile, target, near);
+    }
+
+    private boolean nearMuzzleSweep(@Nullable BindingRef ref, Vec3 muzzle, Vec3 target) {
+        if (ref == null) return false;
+        var custom = ref.resolveCustomBearing(level);
+        Vec3 pivot;
+        if (custom != null) {
+            pivot = custom.fireControl().worldPivot();
+        } else if (ref.resolve(level) instanceof SwivelBearingBlockEntity bearing) {
+            var facing = bearing.getBlockState().getValue(dev.simulated_team.simulated.content.blocks.swivel_bearing.SwivelBearingBlock.FACING);
+            pivot = Sable.HELPER.projectOutOfSubLevel(bearing.getLevel(),
+                    bearing.getBlockPos().relative(facing).getCenter());
+        } else {
+            return false;
+        }
+        // Inside twice the swing radius, a small turn can move the muzzle
+        // as much as it changes the aim ray. Use the finite pivot inverse here.
+        return target.distanceToSqr(pivot) <= 4.0 * muzzle.distanceToSqr(pivot);
     }
 
     private Vec3 resolveCannonMapAimPoint(Vec3 point) {
@@ -2127,13 +2175,13 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
     }
 
     private boolean canAutomaticallyAttack(Contact contact) {
-        if (contact == null || contact.missile() || !isLivingContactAlive(contact)
+        if (!isContactTypeEnabled(contact) || contact.missile() || !isLivingContactAlive(contact)
                 || isCreativePlayerContact(contact)) return false;
         return switch (selectedWeapon) {
             case CANNON -> canAnyCannonAttack(contact);
             case AIR_DEFENSE -> !aaLaunchers.isEmpty()
                     && canReachPitch((cannonMounts.isEmpty()
-                    ? directAim(contact) : solveAim(contact)).launchDirection())
+                    ? directAim(contact) : solveLowAim(contact)).launchDirection())
                     && clearLineToContact(measuredWeaponOrigin(), contact);
             case CRUISE, BALLISTIC -> false;
         };
@@ -2175,12 +2223,13 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
             if (!CannonMountCompat.hasAssembledCannon(level, mount)) continue;
             CannonBallisticsCompat.ShotProfile profile = CannonBallisticsCompat.analyze(level, mount);
             if (profile == null) continue;
-            AimSolution solution = solveAim(contact, profile);
+            AimSolution solution = solveAim(contact, profile, cannonHighArc);
             Vec3 muzzle = CannonBallisticsCompat.getMuzzlePosition(level, mount);
             Vec3 direction = solution.launchDirection();
             if (muzzle != null && direction != null && direction.lengthSqr() > 1.0e-8
                     && canReachPitch(direction, mount)
-                    && clearLineToContact(muzzle.add(direction.normalize().scale(0.75)), contact)) {
+                    && (cannonHighArc
+                    || clearLineToContact(muzzle.add(direction.normalize().scale(0.75)), contact))) {
                 return true;
             }
         }
@@ -2394,30 +2443,20 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
 
     private boolean clearLineToContact(@Nullable Vec3 start, Contact contact) {
         if (level == null || start == null || contact == null) return false;
-        Vec3 end = contact.center();
-        if (start.distanceToSqr(end) < 1.0e-8) return true;
         SubLevelContainer container = SubLevelContainer.getContainer(level);
-        if (!(container.getLevel() instanceof ServerLevel root)
-                || !isSegmentLoaded(root, start, end)) return false;
-        double targetEntryDistance = contact.bounds().clip(start, end)
-                .map(start::distanceTo).orElse(start.distanceTo(end));
-        BlockHitResult terrain = root.clip(new ClipContext(start, end,
-                ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, CollisionContext.empty()));
-        if (terrain.getType() != HitResult.Type.MISS
-                && start.distanceTo(terrain.getLocation()) + 0.5 < targetEntryDistance) return false;
-        SableMissileFuze.Contact structureHit = SableMissileFuze.firstBlockContact(root, start, end);
-        if (structureHit == null || contact.members().contains(structureHit.subLevelId())) return true;
-        return start.distanceTo(structureHit.position()) + 0.5 >= targetEntryDistance;
+        return container.getLevel() instanceof ServerLevel root
+                && OpticalVisibilityRaycast.isDisplayTargetClear(root, start, contact.center(),
+                contact.bounds(), contact.members());
     }
 
-    private AimSolution solveAim(Contact contact) {
+    private AimSolution solveLowAim(Contact contact) {
         CannonBallisticsCompat.ShotProfile profile = cannonMounts.stream()
                 .filter(ref -> CannonMountCompat.hasAssembledCannon(level, ref))
                 .map(ref -> CannonBallisticsCompat.analyze(level, ref))
                 .filter(java.util.Objects::nonNull)
                 .findFirst()
                 .orElse(null);
-        return solveAim(contact, profile);
+        return solveAim(contact, profile, false);
     }
 
     private AimSolution directAim(Contact contact) {
@@ -2433,8 +2472,10 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
 
     private AimSolution solveFixedAim(
             Vec3 target,
-            @Nullable CannonBallisticsCompat.ShotProfile profile
+            @Nullable CannonBallisticsCompat.ShotProfile profile,
+            boolean highArc
     ) {
+        if (highArc) return solveHighArc(profile, target, Vec3.ZERO);
         Vec3 direction = profile == null
                 ? null
                 : CannonBallisticsCompat.solveLaunchDirection(profile, target);
@@ -2450,9 +2491,11 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
      */
     private AimSolution solveAim(
             Contact contact,
-            @Nullable CannonBallisticsCompat.ShotProfile profile
+            @Nullable CannonBallisticsCompat.ShotProfile profile,
+            boolean highArc
     ) {
         Vec3 target = contact.center();
+        if (highArc) return solveHighArc(profile, target, contact.velocity());
         if (profile == null) {
             double ticks = Math.min(200.0,
                     contact.distance() / 8.0);
@@ -2482,20 +2525,43 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
         return new AimSolution(target, direction);
     }
 
-    private void commandBearing(BindingRef ref, boolean yaw, Vec3 measured, Vec3 requested) {
+    private AimSolution solveHighArc(
+            @Nullable CannonBallisticsCompat.ShotProfile profile, Vec3 target, Vec3 targetVelocity
+    ) {
+        if (profile == null) return new AimSolution(target, null);
+        long now = level.getGameTime();
+        if (highArcCacheTick != now) {
+            highArcSolutions.clear();
+            highArcCacheTick = now;
+        }
+        return highArcSolutions.computeIfAbsent(new HighArcRequest(profile, target, targetVelocity), key -> {
+            CannonBallisticsCompat.MovingTargetSolution solution =
+                    CannonBallisticsCompat.solveHighArc(key.profile(), key.target(), key.targetVelocity());
+            return solution == null ? new AimSolution(key.target(), null)
+                    : new AimSolution(solution.target(), solution.launchDirection());
+        });
+    }
+
+    private void commandBearing(BindingRef ref, boolean yaw, Vec3 measured, Vec3 requested,
+                                List<FiniteAimTarget> targets, boolean automaticTraverse) {
         var custom = ref == null ? null : ref.resolveCustomBearing(level);
         if (custom != null) {
             var s = getPreviewBearingSettings(yaw ? BindingSlot.YAW : BindingSlot.PITCH, ref);
             custom.fireControl().aim(this, customStabilizerSettings(yaw, s), measured, requested,
-                    s.reversed() ? -1 : 1, List.of(), null);
+                    s.reversed() ? -1 : 1, targets, null, automaticTraverse);
             return;
         }
         if (ref != null && ref.resolve(level) instanceof SwivelBearingBlockEntity bearing && bearing.isAssembled()) {
             var s = getPreviewBearingSettings(yaw ? BindingSlot.YAW : BindingSlot.PITCH, ref);
             maintainBearing(ref, yaw);
             Vec3 target = s.reversed() ? reversedBearingRequest(bearing, measured, requested) : requested;
-            BearingStabilizer.commandFiniteAim(bearing, measured, target, yaw, s.speed(),
-                    s.depression(), s.elevation(), s.offset(), List.of(), null, false);
+            if (automaticTraverse) {
+                BearingStabilizer.commandAutomaticAim(StabilizerAxis.of(bearing), measured, target, yaw, s.speed(),
+                        s.depression(), s.elevation(), s.offset());
+            } else {
+                BearingStabilizer.commandFiniteAim(bearing, measured, target, yaw, s.speed(),
+                        s.depression(), s.elevation(), s.offset(), s.reversed() ? List.of() : targets, null, false);
+            }
         }
     }
 
@@ -2795,35 +2861,15 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
     }
 
     private boolean clearOfOwnStructure(Vec3 start, Vec3 end) {
-        if (level == null || start == null || end == null) return false;
+        if (level == null || start == null || end == null || !Double.isFinite(start.distanceToSqr(end))) return false;
+        SubLevelContainer container = SubLevelContainer.getContainer(level);
+        if (!(container.getLevel() instanceof ServerLevel root)) return false;
         Vec3 limitedEnd = limitSegment(
                 start, end, OWN_STRUCTURE_CLEARANCE_DISTANCE);
-        for (UUID id : ownStructureIds(subLevelTopology(level == null ? 0L : level.getGameTime()))) {
-            SubLevel sub = SubLevelContainer.getContainer(level).getSubLevel(id);
+        for (UUID id : ownStructureIds(subLevelTopology(level.getGameTime()))) {
+            SubLevel sub = container.getSubLevel(id);
             if (sub == null || sub.isRemoved()) continue;
-            Vector3d localStart = new Vector3d(start.x, start.y, start.z);
-            Vector3d localEnd = new Vector3d(
-                    limitedEnd.x, limitedEnd.y, limitedEnd.z);
-            sub.logicalPose().transformPositionInverse(localStart);
-            sub.logicalPose().transformPositionInverse(localEnd);
-            Vec3 localStartVec = new Vec3(
-                    localStart.x, localStart.y, localStart.z);
-            Vec3 localEndVec = new Vec3(
-                    localEnd.x, localEnd.y, localEnd.z);
-            // Level.clip obtains block states along the complete segment.
-            // On C2ME, touching an unloaded chunk can synchronously wait for
-            // that chunk on the server thread and reduce TPS to zero. This
-            // safety check only needs the vehicle immediately in front of the
-            // muzzle, so never request or wait for missing chunks.
-            if (!isSegmentLoaded(sub.getLevel(), localStartVec, localEndVec)) {
-                return false;
-            }
-            ClipContext context = new ClipContext(
-                    localStartVec, localEndVec,
-                    ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE,
-                    CollisionContext.empty());
-            BlockHitResult hit = sub.getLevel().clip(context);
-            if (hit.getType() != HitResult.Type.MISS) return false;
+            if (!OpticalVisibilityRaycast.isStructureClear(root, sub, start, limitedEnd)) return false;
         }
         return true;
     }
@@ -2840,30 +2886,6 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
         }
         if (lengthSqr <= maximum * maximum) return end;
         return start.add(delta.scale(maximum / Math.sqrt(lengthSqr)));
-    }
-
-    private static boolean isSegmentLoaded(
-            Level level, Vec3 start, Vec3 end) {
-        if (level == null
-                || !Double.isFinite(start.x)
-                || !Double.isFinite(start.y)
-                || !Double.isFinite(start.z)
-                || !Double.isFinite(end.x)
-                || !Double.isFinite(end.y)
-                || !Double.isFinite(end.z)) {
-            return false;
-        }
-        Vec3 delta = end.subtract(start);
-        int samples = Math.max(1, Mth.ceil(delta.length() / 4.0));
-        for (int index = 0; index <= samples; index++) {
-            double fraction = (double) index / samples;
-            double x = Mth.lerp(fraction, start.x, end.x);
-            double z = Mth.lerp(fraction, start.z, end.z);
-            int chunkX = Mth.floor(x) >> 4;
-            int chunkZ = Mth.floor(z) >> 4;
-            if (!level.hasChunk(chunkX, chunkZ)) return false;
-        }
-        return true;
     }
 
     private Set<UUID> ownStructureIds(List<Set<UUID>> topology) {
@@ -3095,12 +3117,28 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
                 Math.max(a.maxX, b.maxX), Math.max(a.maxY, b.maxY), Math.max(a.maxZ, b.maxZ));
     }
 
+    static int readScanTargetFilters(CompoundTag tag) {
+        if (tag.contains("ScanTargetFilters", Tag.TAG_INT)) {
+            return tag.getInt("ScanTargetFilters") & DisplayTargetCategory.ALL;
+        }
+        int filters = DisplayTargetCategory.ALL;
+        if (tag.contains("ScanStructureContacts") && !tag.getBoolean("ScanStructureContacts")) {
+            filters &= ~DisplayTargetCategory.STRUCTURE.flag();
+        }
+        if (tag.contains("ScanLivingContacts") && !tag.getBoolean("ScanLivingContacts")) {
+            filters &= ~DisplayTargetCategory.LIVING;
+        }
+        if (tag.contains("ScanMissileContacts") && !tag.getBoolean("ScanMissileContacts")) {
+            filters &= ~DisplayTargetCategory.MISSILE.flag();
+        }
+        return filters;
+    }
+
     @Override protected void saveAdditional(CompoundTag tag, HolderLookup.Provider registries) {
         super.saveAdditional(tag, registries);
         tag.putBoolean("AutomaticAttack", automaticAttack);
-        tag.putBoolean("ScanStructureContacts", scanStructureContacts);
-        tag.putBoolean("ScanLivingContacts", scanLivingContacts);
-        tag.putBoolean("ScanMissileContacts", scanMissileContacts);
+        tag.putInt("ScanTargetFilters", scanTargetFilters);
+        tag.putBoolean("CannonHighArc", cannonHighArc);
         tag.putBoolean("AutomaticMissileDefense", automaticMissileDefense);
         tag.putDouble("AutomaticMissileDefenseRange", automaticMissileDefenseRange);
         tag.putDouble("MissileProximityRange", missileProximityRange);
@@ -3194,12 +3232,12 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
     @Override protected void loadAdditional(CompoundTag tag, HolderLookup.Provider registries) {
         super.loadAdditional(tag, registries);
         automaticAttack = tag.getBoolean("AutomaticAttack");
-        scanStructureContacts = !tag.contains("ScanStructureContacts")
-                || tag.getBoolean("ScanStructureContacts");
-        scanLivingContacts = !tag.contains("ScanLivingContacts")
-                || tag.getBoolean("ScanLivingContacts");
-        scanMissileContacts = !tag.contains("ScanMissileContacts")
-                || tag.getBoolean("ScanMissileContacts");
+        cannonHighArc = tag.getBoolean("CannonHighArc");
+        int previousFilters = scanTargetFilters;
+        scanTargetFilters = readScanTargetFilters(tag);
+        if (previousFilters != scanTargetFilters && level != null && level.isClientSide) {
+            com.hooya.stabilizedturret.client.ClientRadarMemory.applyDisplayFilters(this);
+        }
         automaticMissileDefense = tag.getBoolean("AutomaticMissileDefense");
         automaticMissileDefenseRange = normalizeMissileDefenseRange(
                 tag.contains("AutomaticMissileDefenseRange")
@@ -3461,21 +3499,52 @@ public final class ConnectedDisplayBlockEntity extends BlockEntity {
                                        Vec3 initialTarget) {}
     public record TargetKey(UUID id, boolean living) {}
     private record AimSolution(Vec3 target, @Nullable Vec3 launchDirection) {}
+    private record HighArcRequest(CannonBallisticsCompat.ShotProfile profile, Vec3 target, Vec3 targetVelocity) {}
     private record AimReference(Vec3 origin, Vec3 direction, UUID bodyId) {}
-    private record GroupAimRequest(TurretGroup group, AimReference measured,
-                                   Vec3 requested) {}
+    private record GroupAimRequest(TurretGroup group, AimReference measured, Vec3 requested,
+                                   @Nullable BindingRef mount, @Nullable CannonBallisticsCompat.ShotProfile profile,
+                                   Vec3 target, boolean nearMuzzleSweep) {
+        @Nullable FiniteAimTarget finiteTarget(Level level) {
+            return mount == null ? null : FiniteAimTarget.from(level, mount, profile, target);
+        }
+    }
     public record Contact(TargetKey key, Set<UUID> members, Vec3 center, Vec3 velocity,
                            AABB bounds, double distance, double closingRate,
-                           boolean missile) {
-        CompoundTag save() { CompoundTag t=new CompoundTag(); t.putUUID("Id",key.id); t.putBoolean("Living",key.living); t.putBoolean("Missile",missile);
+                           @Nullable DisplayTargetCategory category) {
+        public Contact(TargetKey key, Set<UUID> members, Vec3 center, Vec3 velocity,
+                       AABB bounds, double distance, double closingRate, boolean missile) {
+            this(key, members, center, velocity, bounds, distance, closingRate,
+                    legacyCategory(key, missile));
+        }
+
+        public boolean missile() { return category == DisplayTargetCategory.MISSILE; }
+
+        boolean matchesFilters(int filters) {
+            // Old living plots carry no subtype. A fresh scan will classify them.
+            return category == null ? (filters & DisplayTargetCategory.LIVING) == DisplayTargetCategory.LIVING
+                    : category.isEnabled(filters);
+        }
+
+        private static @Nullable DisplayTargetCategory legacyCategory(TargetKey key, boolean missile) {
+            if (missile) return DisplayTargetCategory.MISSILE;
+            return key.living() ? null : DisplayTargetCategory.STRUCTURE;
+        }
+
+        CompoundTag save() { CompoundTag t=new CompoundTag(); t.putUUID("Id",key.id); t.putBoolean("Living",key.living); t.putBoolean("Missile",missile());
+            if (category != null) t.putInt("TargetCategory", category.flag());
             t.putDouble("X",center.x);t.putDouble("Y",center.y);t.putDouble("Z",center.z);
             t.putDouble("VX",velocity.x);t.putDouble("VY",velocity.y);t.putDouble("VZ",velocity.z);
             t.putDouble("MinX",bounds.minX);t.putDouble("MinY",bounds.minY);t.putDouble("MinZ",bounds.minZ);
             t.putDouble("MaxX",bounds.maxX);t.putDouble("MaxY",bounds.maxY);t.putDouble("MaxZ",bounds.maxZ);
             t.putDouble("Distance",distance);t.putDouble("Closing",closingRate); return t; }
-        static Contact load(CompoundTag t) { return new Contact(new TargetKey(t.getUUID("Id"),t.getBoolean("Living")),Set.of(),
+        static Contact load(CompoundTag t) {
+            TargetKey key = new TargetKey(t.getUUID("Id"), t.getBoolean("Living"));
+            DisplayTargetCategory category = DisplayTargetCategory.fromFlag(t.getInt("TargetCategory"));
+            if (category == null) category = legacyCategory(key, t.getBoolean("Missile"));
+            return new Contact(key,Set.of(),
                 new Vec3(t.getDouble("X"),t.getDouble("Y"),t.getDouble("Z")),new Vec3(t.getDouble("VX"),t.getDouble("VY"),t.getDouble("VZ")),
                 new AABB(t.getDouble("MinX"),t.getDouble("MinY"),t.getDouble("MinZ"),t.getDouble("MaxX"),t.getDouble("MaxY"),t.getDouble("MaxZ")),
-                t.getDouble("Distance"),t.getDouble("Closing"),t.getBoolean("Missile")); }
+                t.getDouble("Distance"),t.getDouble("Closing"),category);
+        }
     }
 }

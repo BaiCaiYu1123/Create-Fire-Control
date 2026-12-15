@@ -7,7 +7,7 @@ package com.hooya.stabilizedturret.copypoly.geometry;
 /** Editable pixel coordinates relative to the minimum corner of a block or a group. */
 public record ShapeBounds(int x, int y, int z) {
     public static final int MAX_BLOCK_SPAN = 1024;
-    public static final int MAX_GROUP_POINTS = 1024;
+    public static final int MAX_GROUP_POINTS = 8192;
     private static final int MAX_GROUP_TRIANGLES = 2048;
     public static final ShapeBounds BLOCK = new ShapeBounds(16, 16, 16);
 
@@ -21,6 +21,7 @@ public record ShapeBounds(int x, int y, int z) {
     public int axis(int axis) { return axis == 0 ? x : axis == 1 ? y : z; }
     public boolean multiBlock() { return x > 16 || y > 16 || z > 16; }
     public int maxPoints() { return multiBlock() ? MAX_GROUP_POINTS : Polyhedron.MAX_POINTS; }
+    public int maxMeshPoints() { return multiBlock() ? MAX_GROUP_POINTS : Polyhedron.MAX_MESH_POINTS; }
     public int maxTriangles() { return multiBlock() ? MAX_GROUP_TRIANGLES : Polyhedron.MAX_TRIANGLES; }
     public int maxLinks() { return multiBlock() ? 4096 : 4032; }
 
@@ -28,8 +29,13 @@ public record ShapeBounds(int x, int y, int z) {
         return Polyhedron.Point.inBounds(px, py, pz, this);
     }
 
+    public Polyhedron.Point pointTicks(int x, int y, int z) {
+        return new Polyhedron.Point(x, y, z, this);
+    }
+
     public void require(Polyhedron.Point point) {
-        if (point.x() > x || point.y() > y || point.z() > z) throw new IllegalArgumentException("range");
+        if (point.tx() > x*Polyhedron.PIXEL_SCALE || point.ty() > y*Polyhedron.PIXEL_SCALE
+                || point.tz() > z*Polyhedron.PIXEL_SCALE) throw new IllegalArgumentException("range");
     }
 
     public Polyhedron.Point withAxis(Polyhedron.Point p, int axis, double value) {

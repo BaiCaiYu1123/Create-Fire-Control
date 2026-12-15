@@ -20,6 +20,9 @@ public final class ClientRadarVisibility {
     private static java.lang.ref.WeakReference<ClientLevel> world = new java.lang.ref.WeakReference<>(null);
     private static long budgetTick = Long.MIN_VALUE;
     private static int voxels, sections;
+    // Stop between contacts, so a single distant contact always gets a turn.
+    private static final long QUERY_NANOS = 75_000;
+    private static long remainingNanos;
 
     public static List<ClientRadarState.Contact> controller(Vec3 origin, List<ClientRadarState.Contact> contacts) {
         return filter(CONTROLLER, origin, contacts, ClientRadarState.Contact::id, ClientRadarState.Contact::center);
@@ -53,7 +56,7 @@ public final class ClientRadarVisibility {
         if (level == null || contacts.isEmpty()) return contacts;
         if (world.get() != level) { world = new java.lang.ref.WeakReference<>(level); CACHES.clear(); budgetTick = Long.MIN_VALUE; }
         long now = level.getGameTime();
-        if (budgetTick != now) { budgetTick = now; voxels = 16_384; sections = 384; }
+        if (budgetTick != now) { budgetTick = now; voxels = 16_384; sections = 384; remainingNanos = QUERY_NANOS; }
         Cache cache = CACHES.computeIfAbsent(owner, ignored -> new Cache());
         if (cache.tick == now && cache.input == contacts && origin.equals(cache.origin))
             return (List<T>) cache.output;
@@ -68,16 +71,18 @@ public final class ClientRadarVisibility {
         cache.samples.keySet().retainAll(present);
         if (present.isEmpty()) return contacts;
         List<T> result;
-        try (var batch = VoxyLodRaycaster.radarBatch(level, ClientAimState.lodView(Minecraft.getInstance()),
+        long start = System.nanoTime();
+        try (var batch = VoxyLodRaycaster.radarBatch(level, null,
                 Math.max(0, voxels), Math.max(0, sections))) {
             if (batch == null) {
                 cache.tick = now; cache.input = contacts; cache.origin = origin; cache.output = contacts;
                 return contacts;
             }
+            batch.limitTime(remainingNanos);
             result = visibleInBatch(cache, origin, contacts, id, center, requiresVisibility, now, ttl, batch);
             voxels -= batch.voxelTests();
             sections -= batch.sectionAcquisitions();
-        }
+        } finally { remainingNanos -= System.nanoTime() - start; }
         cache.tick = now; cache.input = contacts; cache.origin = origin; cache.output = result;
         return result;
     }
@@ -90,6 +95,7 @@ public final class ClientRadarVisibility {
         int count = contacts.size();
         cache.cursor = Math.floorMod(cache.cursor, count);
         for (int i = 0; i < count; i++) {
+            if (batch.timeSpent()) break;
             T contact = contacts.get(cache.cursor);
             cache.cursor = (cache.cursor + 1) % count;
             if (!requiresVisibility.test(contact)) continue;
@@ -98,7 +104,11 @@ public final class ClientRadarVisibility {
             Sample old = cache.samples.get(key);
             if (old != null && old.matches(origin, point, now, ttl)) continue;
             Boolean clear = batch.clear(origin, point);
-            if (clear == null) break;
+            if (clear == null) {
+                if (batch.exhausted()) break;
+                // A missing child belongs to this contact, not the rest of the batch.
+                continue;
+            }
             cache.samples.put(key, new Sample(origin, point, now, clear, batch.obstruction()));
         }
         List<T> result = new ArrayList<>();

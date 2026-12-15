@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 package com.hooya.stabilizedturret.copypoly.geometry;
 
+import com.hooya.stabilizedturret.copypoly.api.FaceAppearance;
 import net.minecraft.core.Direction;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
@@ -20,7 +22,53 @@ public final class TextureSurface {
     private static final Direction[] DIRECTIONS = Direction.values();
     public static final TextureSurface EMPTY = new TextureSurface(List.of());
 
-    public record Face(Direction direction, Vec3 normal, List<Vec3> vertices) {}
+    public record FaceTexture(ResourceLocation material, List<FaceAppearance.Uv> vertices) {}
+    public record Face(Direction direction, Vec3 normal, List<Vec3> vertices, FaceTexture texture) {
+        public Face(Direction direction, Vec3 normal, List<Vec3> vertices) { this(direction,normal,vertices,null); }
+    }
+
+    public static FaceTexture texture(List<FaceAppearance.Surface> styles, List<Vec3> points, Vec3 normal) {
+        for (var style : styles) {
+            if (Math.abs(normal.dot(style.normal())) < .999) continue;
+            var uv = points.stream().map(style::uv).toList();
+            if (!uv.contains(null)) return new FaceTexture(style.appearance().material(),uv);
+        }
+        return null;
+    }
+
+    public static List<Face> paintedFaces(Face face, List<FaceAppearance.Surface> styles, Vec3 origin) {
+        if (styles.isEmpty() && origin.equals(Vec3.ZERO)) return List.of(face);
+        return FaceAppearance.partition(face.vertices(),face.normal(),styles).stream().map(fragment -> {
+            var vertices=fragment.vertices();
+            var paint=fragment.paint();
+            var texture=paint==null ? face.texture() : new FaceTexture(paint.appearance().material(),
+                vertices.stream().map(paint::projectedUv).toList());
+            return new Face(face.direction(),face.normal(),vertices.stream().map(point -> point.subtract(origin)).toList(),texture);
+        }).toList();
+    }
+
+    /** Clip a render polygon at a cell or texture boundary, sharing the same intersection in either winding. */
+    public static List<Vec3> clip(List<Vec3> polygon, Direction.Axis axis, double boundary, boolean greater) {
+        if (polygon.isEmpty()) return polygon;
+        var result=new ArrayList<Vec3>(polygon.size()+1);
+        Vec3 previous=polygon.getLast();
+        double before=previous.get(axis)-boundary;
+        for (var point : polygon) {
+            double after=point.get(axis)-boundary;
+            if (before<0 && after>0 || before>0 && after<0) {
+                boolean ascending=before<0;
+                var low=ascending ? previous : point;
+                var high=ascending ? point : previous;
+                double below=ascending ? before : after;
+                double above=ascending ? after : before;
+                result.add(low.lerp(high,-below/(above-below)).with(axis,boundary));
+            }
+            if (greater ? after>=0 : after<=0) result.add(point);
+            previous=point;
+            before=after;
+        }
+        return result;
+    }
 
     public record Range(double start, double end) {
         public static final Range UNIT = new Range(0,1);
@@ -89,9 +137,11 @@ public final class TextureSurface {
         private final List<Face> faces;
         private final Map<Direction,List<Segment>> seams;
         private final boolean outerFace;
+        private final boolean hasBaseFaces;
 
         private Patch(List<Face> faces) {
             this.faces = List.copyOf(faces);
+            hasBaseFaces = faces.stream().anyMatch(face -> face.texture()==null);
             direction = faces.getFirst().direction();
             normal = faces.getFirst().normal();
             var axis = direction.getAxis();
@@ -113,6 +163,7 @@ public final class TextureSurface {
 
         public Direction direction() { return direction; }
         public List<Face> faces() { return faces; }
+        public boolean hasBaseFaces() { return hasBaseFaces; }
         public boolean outerFace() { return outerFace; }
         public boolean touches(Direction side) { return seams.containsKey(side); }
 

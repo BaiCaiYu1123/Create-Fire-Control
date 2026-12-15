@@ -73,7 +73,7 @@ public class AzLoaderBlock extends BaseEntityBlock {
             InteractionHand hand,
             BlockHitResult hit
     ) {
-        if (!LoaderAmmunition.isSupported(stack)) {
+        if (MzAmmo.of(stack) == null) {
             return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
         }
         if (!level.isClientSide && level.getBlockEntity(pos) instanceof AzLoaderBlockEntity loader) {

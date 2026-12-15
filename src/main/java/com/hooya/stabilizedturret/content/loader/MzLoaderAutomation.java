@@ -5,6 +5,7 @@ import com.hooya.stabilizedturret.content.controller.BindingRef;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
@@ -14,6 +15,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Map;
 import java.util.Set;
@@ -35,11 +37,47 @@ public final class MzLoaderAutomation {
     );
     private static final Map<CannonAutoLoader, Boolean> TRACKED_LOADERS =
             Collections.synchronizedMap(new WeakHashMap<>());
-    private static final Map<Entity, Boolean> APFSDS_SCOPE_CANNONS =
+    private static final Map<Entity, MzAmmo> LAST_SCOPE_AMMO =
             Collections.synchronizedMap(new WeakHashMap<>());
 
     static void track(CannonAutoLoader loader) {
         TRACKED_LOADERS.put(loader, Boolean.TRUE);
+    }
+
+    private static final ResourceLocation MW_CASING =
+            ResourceLocation.parse("cbcmodernwarfare:empty_mediumcannon_cartridge");
+
+    private static boolean spentCase(ItemStack stack) {
+        if (stack.isEmpty()) return false;
+        var id = BuiltInRegistries.ITEM.getKey(stack.getItem());
+        return AUTOMATIC_CASING.equals(id) || MW_CASING.equals(id);
+    }
+
+    private static void forProcessor(Level level, BlockPos pos, java.util.function.Consumer<LoaderSelection> action) {
+        CannonAutoLoader[] snapshot;
+        synchronized (TRACKED_LOADERS) {
+            snapshot = TRACKED_LOADERS.keySet().toArray(CannonAutoLoader[]::new);
+        }
+        for (var loader : snapshot) {
+            if (loader.getLevel() == level && !loader.isRemoved()
+                    && level.hasChunkAt(loader.getBlockPos()) && level.getBlockEntity(loader.getBlockPos()) == loader
+                    && loader.selection().usesProcessor(pos)) action.accept(loader.selection());
+        }
+    }
+
+    public static void collectKeys(Level level, BlockPos pos, Set<String> channels) {
+        forProcessor(level, pos, mz -> {
+            for (var row : mz.shortcuts()) if (!row.keyboard().isEmpty()) channels.add(row.keyboard());
+        });
+    }
+
+    public static void keyboardInput(Level level, BlockPos pos, Set<String> before, Set<String> after) {
+        keyboardInput(level, pos, before, after, null);
+    }
+
+    public static void keyboardInput(Level level, BlockPos pos, Set<String> before, Set<String> after,
+                                     @Nullable ServerPlayer player) {
+        forProcessor(level, pos, selection -> selection.keyboardInput(before, after, player));
     }
 
     public static boolean isSupportedMount(Level level, BlockPos pos) {
@@ -47,45 +85,73 @@ public final class MzLoaderAutomation {
         return SUPPORTED_MOUNTS.contains(id) && level.getBlockEntity(pos) != null;
     }
 
-    /** Total APFSDS in this cannon's loaders and chamber, retained through its reload cycle. */
-    public static int getScopeApfsdsReserve(Level level, BindingRef binding) {
-        if (level == null || level.isClientSide || binding == null) return -1;
+    public record ScopeAmmo(@Nullable MzAmmo type, int remaining) {
+        public static final ScopeAmmo EMPTY = new ScopeAmmo(null, 0);
+
+        public ScopeAmmo {
+            if (remaining < 0 || (type == null && remaining != 0))
+                throw new IllegalArgumentException("Invalid selected ammunition count");
+        }
+    }
+
+    /** Live rounds of the selected type in the cannon's linked loaders and chamber. */
+    public static ScopeAmmo getScopeAmmo(Level level, BindingRef binding) {
+        if (level == null || level.isClientSide || binding == null) return ScopeAmmo.EMPTY;
         Entity cannon = mountedCannon(binding.resolve(level));
-        if (cannon == null || cannon.isRemoved()) return -1;
+        if (cannon == null || cannon.isRemoved()) return ScopeAmmo.EMPTY;
         Object contraption = invokeNoArg(cannon, "getContraption");
-        if (contraption == null || !MEDIUM_CONTRAPTION.equals(contraption.getClass().getName())) return -1;
+        if (contraption == null || !MEDIUM_CONTRAPTION.equals(contraption.getClass().getName())) return ScopeAmmo.EMPTY;
         BlockEntity breech = getBreech(contraption);
         ItemStack chamber = itemStackResult(breech, "getInputBuffer");
-        if (chamber == null) return -1;
-        boolean chamberedApfsds = LoaderAmmunition.isStandard(chamber);
-        boolean spentCasing = !chamber.isEmpty()
-                && AUTOMATIC_CASING.equals(BuiltInRegistries.ITEM.getKey(chamber.getItem()));
-        if (!chamber.isEmpty() && !chamberedApfsds && !spentCasing) {
-            APFSDS_SCOPE_CANNONS.remove(cannon);
-            return -1;
-        }
+        if (chamber == null) return ScopeAmmo.EMPTY;
+        MzAmmo chambered = MzAmmo.of(chamber);
         ResourceLocation breechId = BuiltInRegistries.BLOCK.getKey(breech.getBlockState().getBlock());
         CannonAutoLoader[] snapshot;
         synchronized (TRACKED_LOADERS) {
             snapshot = TRACKED_LOADERS.keySet().toArray(CannonAutoLoader[]::new);
         }
-        int rounds = 0;
-        boolean nextApfsds = false;
+        var supplies = new ArrayList<CannonAutoLoader>();
+        MzAmmo requested = null, feeding = null, next = null, previous = null;
+        long newestRequest = Long.MIN_VALUE;
         for (CannonAutoLoader loader : snapshot) {
             if (loader == null || loader.isRemoved() || loader.getLevel() == null
                     || loader.getLevel().isClientSide || loader.getLevel().getServer() != level.getServer()
                     || !loader.requiredBreechId().equals(breechId)) continue;
             BindingRef supply = loader.getCannonMountBinding();
-            if (supply != null && mountedCannon(supply.resolve(loader.getLevel())) == cannon) {
-                rounds += loader.getApfsdsCount();
-                nextApfsds |= LoaderAmmunition.isStandard(loader.getNextCartridge());
+            if (supply == null || mountedCannon(supply.resolve(loader.getLevel())) != cannon) continue;
+            supplies.add(loader);
+            var selection = loader.selection();
+            var rack = selection.rack();
+            MzAmmo pending = rack.requested();
+            if (pending != null && rack.count(pending) > 0
+                    && (requested == null || selection.lastRequestTick() > newestRequest)) {
+                requested = pending;
+                newestRequest = selection.lastRequestTick();
             }
+            if (feeding == null && rack.active() >= 0) feeding = rack.type(rack.active());
+            if (next == null) {
+                int slot = rack.next();
+                if (slot >= 0) next = rack.type(slot);
+            }
+            if (previous == null) previous = rack.previous();
         }
-        if (chamberedApfsds || nextApfsds) {
-            APFSDS_SCOPE_CANNONS.put(cannon, Boolean.TRUE);
+
+        // A player's queued change takes effect on the HUD immediately, even mid-cycle.
+        MzAmmo selected = requested;
+        if (selected == null) selected = feeding;
+        if (selected == null) selected = chambered;
+        if (selected == null) selected = next;
+        if (selected == null && (chamber.isEmpty() || spentCase(chamber))) {
+            selected = previous != null && previous.isAvailable() ? previous : LAST_SCOPE_AMMO.get(cannon);
         }
-        if (!APFSDS_SCOPE_CANNONS.containsKey(cannon)) return -1;
-        return rounds + (chamberedApfsds ? 1 : 0);
+        if (selected == null) {
+            LAST_SCOPE_AMMO.remove(cannon);
+            return ScopeAmmo.EMPTY;
+        }
+        LAST_SCOPE_AMMO.put(cannon, selected);
+        int rounds = chambered == selected ? 1 : 0;
+        for (CannonAutoLoader loader : supplies) rounds += loader.getReserveCount(selected);
+        return new ScopeAmmo(selected, rounds);
     }
 
     /** Called immediately after CBC has replaced the fired cartridge with its casing. */
@@ -96,13 +162,13 @@ public final class MzLoaderAutomation {
         if (contraption == null || cannonEntity == null || cannonEntity.isRemoved()) return;
         BlockEntity breech = getBreech(contraption);
         ItemStack spent = itemStackResult(breech, "getInputBuffer");
-        if (breech == null || spent == null
-                || !AUTOMATIC_CASING.equals(BuiltInRegistries.ITEM.getKey(spent.getItem()))) {
+        if (breech == null || spent == null || !spentCase(spent)) {
             return;
         }
 
         CannonAutoLoader loader = findReadyBoundLoader(cannonEntity, breech);
-        if (loader == null || !loader.startAutomaticCycle(cannonEntity.getUUID())) return;
+        if (loader == null
+                || !loader.startAutomaticCycle(cannonEntity.getUUID())) return;
 
         // The autoloader extracts the spent case immediately. Its animation starts
         // now, then opens the breech at the two-second point on the shared timeline.
@@ -135,8 +201,7 @@ public final class MzLoaderAutomation {
         ItemStack chamber = itemStackResult(breech, "getInputBuffer");
         if (breech == null || chamber == null) return;
 
-        boolean spentCasing = !chamber.isEmpty()
-                && AUTOMATIC_CASING.equals(BuiltInRegistries.ITEM.getKey(chamber.getItem()));
+        boolean spentCasing = spentCase(chamber);
         if (!chamber.isEmpty() && !spentCasing) return;
         if (hasBusyLoaderFor(cannonEntity, loader)) return;
 

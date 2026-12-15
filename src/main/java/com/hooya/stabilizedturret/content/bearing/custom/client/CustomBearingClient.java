@@ -10,16 +10,14 @@ import com.hooya.stabilizedturret.content.bearing.custom.CustomBearings;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.simibubi.create.AllItems;
 import com.simibubi.create.content.contraptions.render.ContraptionEntityRenderer;
-import com.simibubi.create.content.contraptions.render.ContraptionMatrices;
-import dev.engine_room.flywheel.api.visualization.VisualizationManager;
+import com.simibubi.create.content.contraptions.render.ContraptionVisual;
+import dev.engine_room.flywheel.lib.visualization.SimpleEntityVisualizer;
 import dev.ryanhcode.sable.Sable;
 import dev.ryanhcode.sable.companion.math.Pose3d;
 import dev.ryanhcode.sable.sublevel.ClientSubLevel;
-import net.createmod.catnip.animation.AnimationTickHolder;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.MultiBufferSource;
-import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.client.renderer.entity.EntityRenderer;
 import net.minecraft.client.renderer.entity.EntityRendererProvider;
@@ -37,17 +35,18 @@ import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.EntityRenderersEvent;
 import net.neoforged.neoforge.client.event.InputEvent;
 import net.neoforged.neoforge.client.event.MovementInputUpdateEvent;
+import net.neoforged.neoforge.client.event.RenderFrameEvent;
 import net.neoforged.neoforge.client.event.RenderGuiEvent;
 import net.neoforged.neoforge.client.event.RenderHandEvent;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import net.neoforged.neoforge.client.event.RegisterMenuScreensEvent;
 import net.neoforged.neoforge.client.model.data.ModelData;
 import net.neoforged.neoforge.network.PacketDistributor;
-import org.joml.Matrix4f;
 import org.joml.Quaternionf;
 import org.jetbrains.annotations.Nullable;
 
@@ -61,11 +60,40 @@ import static com.hooya.stabilizedturret.content.bearing.custom.CustomBearingSet
 public final class CustomBearingClient {
     @Nullable private static FrameFocus frameFocus;
     @Nullable private static PickOverride pickOverride;
+    @Nullable private static CustomBearingContraption previewEntity;
 
     private record FrameFocus(CustomBearingEntity bearing, boolean aimed) {}
     private record PickOverride(EntityHitResult bearing, @Nullable HitResult underlying) {}
 
     private CustomBearingClient() {}
+
+    @SubscribeEvent
+    public static void setupVisuals(FMLClientSetupEvent event) {
+        // Flywheel looks up visuals by entity type, not by Java superclass. Keep Create's
+        // renderer for actors, non-instanced block entities and the non-Flywheel backend.
+        event.enqueueWork(() -> {
+            SimpleEntityVisualizer.builder(CustomBearings.CONTRAPTION.get())
+                    .factory(ContraptionVisual::new)
+                    .neverSkipVanillaRender()
+                    .apply();
+        });
+    }
+
+    @SubscribeEvent
+    public static void preparePreview(RenderFrameEvent.Pre event) {
+        // Flywheel can run applyLocalTransforms on a worker before entity rendering.
+        // Resolve the editor and the level on the client thread once for both paths.
+        var screen = editor();
+        var preview = screen == null ? null : screen.preview();
+        var bearing = preview == null ? null : screen.getMenu().bearing();
+        setPreview(bearing == null ? null : bearing.dynamic(), preview);
+    }
+
+    private static void setPreview(@Nullable CustomBearingContraption next, @Nullable CustomBearingSettings settings) {
+        if (previewEntity != null && previewEntity != next) previewEntity.setRenderOverride(null);
+        previewEntity = next;
+        if (next != null) next.setRenderOverride(settings);
+    }
 
     @SubscribeEvent
     public static void registerScreens(RegisterMenuScreensEvent event) {
@@ -84,6 +112,7 @@ public final class CustomBearingClient {
 
     @SubscribeEvent
     public static void clearPicking(ClientPlayerNetworkEvent.LoggingOut event) {
+        setPreview(null, null);
         frameFocus = null;
         pickOverride = null;
     }
@@ -156,7 +185,7 @@ public final class CustomBearingClient {
         double blockReach = mc.player.blockInteractionRange();
         Vec3 blockEnd = start.add(direction.scale(blockReach));
         Vec3 bearingEnd = start.add(direction.scale(Math.min(blockReach, mc.player.entityInteractionRange())));
-        var hand = bindingHand(mc);
+        var hand = CustomBearings.wrenchRemovalHand(mc.player) == null ? bindingHand(mc) : null;
         if (hand != null && camera == mc.player && mc.screen == null && !mc.player.isSpectator()) {
             var selection = bindingSelection(mc, hand, underlying, start, blockEnd, tick);
             if (selection != null) frameFocus = new FrameFocus(selection, true);
@@ -177,10 +206,13 @@ public final class CustomBearingClient {
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
-    public static void openEditorBeforeContraption(InputEvent.InteractionKeyMappingTriggered event) {
+    public static void useBearingBeforeContraption(InputEvent.InteractionKeyMappingTriggered event) {
         var mc = Minecraft.getInstance();
         if (!event.isUseItem() || mc.player == null || mc.gameMode == null || mc.level == null) return;
-        var hand = bindingHand(mc);
+        var removalHand = CustomBearings.wrenchRemovalHand(mc.player);
+        if (removalHand != null && removalHand != event.getHand()
+                && !mc.player.getItemInHand(event.getHand()).isEmpty()) removalHand = null;
+        var hand = removalHand == null ? bindingHand(mc) : null;
         if (hand != null && mc.getCameraEntity() == mc.player && !mc.player.isSpectator()) {
             float tick = mc.getTimer().getGameTimeDeltaPartialTick(true);
             Vec3 start = Sable.HELPER.getEyePositionInterpolated(mc.player, tick);
@@ -194,14 +226,14 @@ public final class CustomBearingClient {
             return;
         }
         // Attacks, pick block, and the tool gun can target the bearing entity directly.
-        // Ordinary use starts from the vanilla target, including when it falls on the bearing's frame.
+        // Restore the vanilla target before checking a deliberate editor or wrench interaction.
         var previous = pickOverride;
         if (previous != null && mc.hitResult == previous.bearing() && !CustomBearings.holdsToolGun(mc.player)) {
             mc.hitResult = previous.underlying();
             mc.crosshairPickEntity = mc.hitResult instanceof EntityHitResult hit ? hit.getEntity() : null;
         }
-        if (event.getHand() != InteractionHand.MAIN_HAND
-                || mc.getCameraEntity() != mc.player || !CustomBearings.wantsEditor(mc.player)) return;
+        if (mc.getCameraEntity() != mc.player) return;
+        if (removalHand == null && (event.getHand() != InteractionHand.MAIN_HAND || !CustomBearings.wantsEditor(mc.player))) return;
 
         // Claim only an actual frame hit before Create handles interaction with the moving structure.
         var obstruction = mc.hitResult instanceof EntityHitResult entityHit && !(entityHit.getEntity() instanceof CustomBearingEntity)
@@ -211,7 +243,8 @@ public final class CustomBearingClient {
         Vec3 end = start.add(mc.player.getViewVector(1).scale(reach));
         var selection = selectBearing(nearbyBearings(mc, start, end, obstruction), obstruction, start, end, 1, true);
         if (selection == null) return;
-        if (mc.gameMode.interact(mc.player, selection.getEntity(), event.getHand()).consumesAction()) {
+        var useHand = removalHand == null ? event.getHand() : removalHand;
+        if (mc.gameMode.interact(mc.player, selection.getEntity(), useHand).consumesAction()) {
             event.setSwingHand(false);
             event.setCanceled(true);
         }
@@ -219,10 +252,10 @@ public final class CustomBearingClient {
 
     @Nullable
     private static InteractionHand bindingHand(Minecraft mc) {
+        boolean wrenchBinding = !mc.player.isShiftKeyDown() && ClientBindingState.isActive();
         for (var hand : InteractionHand.values()) {
             var stack = mc.player.getItemInHand(hand);
-            if (CustomBearings.isToolGun(stack)
-                    || ClientBindingState.isActive() && AllItems.WRENCH.isIn(stack)) return hand;
+            if (CustomBearings.isToolGun(stack) || wrenchBinding && AllItems.WRENCH.isIn(stack)) return hand;
         }
         return null;
     }
@@ -363,47 +396,10 @@ public final class CustomBearingClient {
     private static final class BearingContraptionRenderer extends ContraptionEntityRenderer<CustomBearingContraption> {
         BearingContraptionRenderer(EntityRendererProvider.Context context) { super(context); }
 
-        @Nullable
-        private CustomBearingSettings preview(CustomBearingContraption entity) {
-            var screen = editor();
-            var bearing = screen == null ? null : screen.getMenu().bearing();
-            return bearing != null && bearing.dynamic() == entity ? screen.preview() : null;
-        }
-
         @Override
         public boolean shouldRender(CustomBearingContraption entity, Frustum frustum, double x, double y, double z) {
             return super.shouldRender(entity, frustum, x, y, z)
-                    || (entity.getContraption() != null && entity.isAliveOrStale() && entity.isReadyForRender() && preview(entity) != null);
-        }
-
-        @Override
-        public void render(CustomBearingContraption entity, float yaw, float tick, PoseStack pose,
-                           MultiBufferSource buffers, int light) {
-            entity.setRenderOverride(preview(entity));
-            try {
-                renderStructure(entity, yaw, tick, pose, buffers, light);
-            } finally {
-                entity.setRenderOverride(null);
-            }
-        }
-
-        private void renderStructure(CustomBearingContraption entity, float yaw, float tick, PoseStack pose,
-                                     MultiBufferSource buffers, int light) {
-            var contraption = entity.getContraption();
-            // Create skips its block buffers with Flywheel enabled. This entity uses those buffers in either backend.
-            if (contraption != null && VisualizationManager.supportsVisualization(entity.level())) {
-                float partial = AnimationTickHolder.getPartialTicks();
-                var model = new PoseStack();
-                entity.applyLocalTransforms(model, partial);
-                var lightMatrix = new Matrix4f();
-                ContraptionMatrices.translateToEntity(lightMatrix, entity, partial);
-                var renderLevel = contraption.getOrCreateClientContraptionLazy().getRenderLevel();
-                for (RenderType layer : RenderType.chunkBufferLayers()) {
-                    var buffer = getBuffer(contraption, renderLevel, layer);
-                    if (!buffer.isEmpty()) buffer.transform(model).useLevelLight(entity.level(), lightMatrix).renderInto(pose, buffers.getBuffer(layer));
-                }
-            }
-            super.render(entity, yaw, tick, pose, buffers, light);
+                    || (entity == previewEntity && entity.getContraption() != null && entity.isAliveOrStale() && entity.isReadyForRender());
         }
     }
 }

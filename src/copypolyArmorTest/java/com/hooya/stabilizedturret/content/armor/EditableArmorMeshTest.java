@@ -1,13 +1,62 @@
 package com.hooya.stabilizedturret.content.armor;
 
 import com.hooya.stabilizedturret.copypoly.geometry.Polyhedron;
+import com.hooya.stabilizedturret.copypoly.api.FaceAppearance;
+import com.hooya.stabilizedturret.copypoly.api.PolyShape;
+import io.netty.buffer.Unpooled;
+import net.minecraft.core.RegistryAccess;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.Test;
 import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class EditableArmorMeshTest {
+    @Test void movingAndSplittingPaintedFacesKeepsTheirUvsAcrossDiskAndNetwork() {
+        var draft = PolyShape.fromGeometry(Polyhedron.CUBE).editableMesh();
+        var face = FaceAppearance.key(draft.baseFaces().getFirst());
+        var style = new FaceAppearance(ResourceLocation.parse("minecraft:red_wool"),new FaceAppearance.Uv(0,0),
+            new FaceAppearance.Uv(16,8),new FaceAppearance.Uv(12,16));
+        var document = draft.toBuilder().paint(face,style).build();
+        var mesh = EditableArmorMesh.fromDocument(document);
+        var moved = mesh.transform(p -> p.scale(.875).add(.0625,.0625,.0625),false);
+        assertEquals(mesh.appearances(),moved.appearances());
+        var split = moved.split(new EditableArmorMesh.Edge(face.a(),face.b()));
+        assertEquals(2,split.appearances().size());
+        int midpoint = split.vertices().size()-1;
+        for (var entry : split.appearances().entrySet()) {
+            assertEquals(style.material(),entry.getValue().material());
+            assertEquals(new FaceAppearance.Uv(8,4),entry.getValue().at(entry.getKey(),midpoint));
+        }
+        assertEquals(split,EditableArmorMesh.load(split.save()));
+        var packet = new RegistryFriendlyByteBuf(Unpooled.buffer(),RegistryAccess.EMPTY);
+        try {
+            split.encode(packet);
+            assertEquals(split,EditableArmorMesh.decode(packet));
+            assertFalse(packet.isReadable());
+        } finally {
+            packet.release();
+        }
+    }
+
+    @Test void oldEditedMeshesInheritPaintButExplicitlyClearedMeshesDoNot() {
+        var base = PolyShape.fromGeometry(Polyhedron.CUBE).editableMesh();
+        var face = FaceAppearance.key(base.baseFaces().getFirst());
+        var document = base.toBuilder().paint(face,new FaceAppearance(ResourceLocation.parse("minecraft:red_wool"),
+            new FaceAppearance.Uv(0,0),new FaceAppearance.Uv(16,0),new FaceAppearance.Uv(0,16))).build();
+        var emptyStyles = EditableArmorMesh.fromDocument(base).save();
+        var tag = new CompoundTag();
+        tag.put(ArmorDamage.EDITED_TAG,emptyStyles);
+        var damage = new ArmorDamage();
+        damage.read(tag);
+        assertTrue(damage.editorSnapshot(Polyhedron.CUBE,document).appearances().isEmpty());
+        emptyStyles.remove(EditableArmorMesh.APPEARANCES_TAG);
+        damage.read(tag);
+        assertEquals(EditableArmorMesh.fromDocument(document).appearances(),damage.editorSnapshot(Polyhedron.CUBE,document).appearances());
+    }
+
     private static ArmorMesh bored(Vec3 direction){return ArmorMesh.of(Polyhedron.CUBE).subtract(ArmorHole.along(new Vec3(.5,.5,.5),direction));}
     @Test void simpleSquareHoleAddsExactlyEightControlsAndNoTriangulationWires(){
         var damage=new ArmorDamage();damage.add(ArmorHole.along(new Vec3(.5,.5,0),new Vec3(0,0,1)));var mesh=damage.editable(Polyhedron.CUBE);

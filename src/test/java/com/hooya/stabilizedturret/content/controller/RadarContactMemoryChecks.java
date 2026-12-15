@@ -26,6 +26,13 @@ public final class RadarContactMemoryChecks {
             require(memory.update(0, hold, List.of(), Plot::id, RadarContactMemoryChecks::coast).isEmpty(), "world clock rollback clears memory");
             memory.update(1, hold, List.of(initial), Plot::id, RadarContactMemoryChecks::coast); memory.clear();
             require(memory.update(2, hold, List.of(), Plot::id, RadarContactMemoryChecks::coast).isEmpty(), "off/world change clears memory");
+            var noContacts = List.<Plot>of();
+            memory.update(3, hold, List.of(initial), Plot::id, RadarContactMemoryChecks::coast);
+            require(memory.update(4, hold, noContacts, Plot::id, RadarContactMemoryChecks::coast).size() == 1,
+                    "live contact is eligible for normal coast");
+            memory.forget(Set.of(initial.id()));
+            require(memory.update(4, hold, noContacts, Plot::id, RadarContactMemoryChecks::coast).isEmpty(),
+                    "chaff removes an ordinary coast even when the rendered result was cached this tick");
         }
         var crowd = new ArrayList<Plot>(); for (int i=0;i<20_000;i++) crowd.add(new Plot(i,i,0));
         var memory = new RadarContactMemory<Integer, Plot>(128);

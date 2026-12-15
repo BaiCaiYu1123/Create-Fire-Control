@@ -155,8 +155,15 @@ public final class FireControlSettingsChecks {
         FireControlSettings.receiveSnapshot(FireControlSettings.encode(Map.of(blockLimit, 12, vertexLimit, 24)), false);
         require(FireControlSettings.armorMaxEditBlocks() == 12 && FireControlSettings.armorMaxEditVertices() == 24
                 && !FireControlSettings.canEditPolyhedralArmor(), "remote limits and permissions must be authoritative");
-        require(FireControlSettings.allowsArmorVertices(30, 29) && !FireControlSettings.allowsArmorVertices(30, 31),
-                "existing geometry may be reduced, but may not grow above the configured limit");
+        require(FireControlSettings.armorGroupVertexLimit(12, 0) == 288,
+                "the group allowance scales with the number of members");
+        require(FireControlSettings.armorGroupVertexLimit(12, 300) == 300,
+                "a lowered configuration must leave room to edit an existing draft");
+        require(FireControlSettings.armorGroupVertexLimit(1024, 0) == 8192,
+                "the group allowance cannot exceed the mesh capacity");
+        FireControlSettings.receiveSnapshot(FireControlSettings.encode(Map.of(blockLimit, 12, vertexLimit, 1024)), false);
+        require(FireControlSettings.armorGroupVertexLimit(2, 0) == 512,
+                "each member contributes at most the single-block capacity");
         FireControlSettings.beginConnection();
         require(FireControlSettings.serverValuesSynced(), "late login event must not invalidate an already received snapshot");
         require(java.util.Arrays.equals(saved, Files.readAllBytes(file)),

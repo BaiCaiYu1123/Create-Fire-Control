@@ -12,6 +12,7 @@ import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.entity.EntityJoinLevelEvent;
 import net.neoforged.neoforge.event.level.ExplosionEvent;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.function.Supplier;
 
@@ -20,42 +21,49 @@ import java.util.function.Supplier;
 public final class ManagedCannonDamage {
     private static final String MANAGED_SHOT = "CreateFireControlManagedCannonShot";
     private enum Scope { LAUNCH, PROJECTILE }
-    private static final ThreadLocal<Scope> SCOPE = new ThreadLocal<>();
+    private record Context(Scope scope, @Nullable Runnable onShot) {}
+    private static final ThreadLocal<Context> CONTEXT = new ThreadLocal<>();
 
     static void mark(Entity entity) {
         entity.getPersistentData().putBoolean(MANAGED_SHOT, true);
     }
 
     public static boolean blocksTerrain() {
-        return SCOPE.get() == Scope.PROJECTILE && !FireControlSettings.weaponBlockDamageEnabled();
+        Context context = CONTEXT.get();
+        return context != null && context.scope() == Scope.PROJECTILE
+                && !FireControlSettings.weaponBlockDamageEnabled();
     }
 
-    public static <T> T runLaunch(Supplier<T> launch) {
-        return runScoped(Scope.LAUNCH, launch);
+    public static <T> T runLaunch(Supplier<T> launch, @Nullable Runnable onShot) {
+        return runScoped(new Context(Scope.LAUNCH, onShot), launch);
     }
 
     public static void tick(Entity entity, Supplier<Void> tick) {
         if ((entity instanceof Projectile || entity instanceof PrimedTnt)
-                && entity.getPersistentData().getBoolean(MANAGED_SHOT)) runScoped(Scope.PROJECTILE, tick);
+                && entity.getPersistentData().getBoolean(MANAGED_SHOT)) {
+            runScoped(new Context(Scope.PROJECTILE, null), tick);
+        }
         else tick.get();
     }
 
-    private static <T> T runScoped(Scope scope, Supplier<T> action) {
-        Scope previous = SCOPE.get();
-        SCOPE.set(scope);
+    private static <T> T runScoped(Context context, Supplier<T> action) {
+        Context previous = CONTEXT.get();
+        CONTEXT.set(context);
         try {
             return action.get();
         } finally {
-            if (previous == null) SCOPE.remove();
-            else SCOPE.set(previous);
+            if (previous == null) CONTEXT.remove();
+            else CONTEXT.set(previous);
         }
     }
 
-    @SubscribeEvent
+    @SubscribeEvent(priority = EventPriority.LOWEST)
     public static void onSpawn(EntityJoinLevelEvent event) {
-        if (!event.getLevel().isClientSide() && SCOPE.get() != null
+        Context context = CONTEXT.get();
+        if (!event.getLevel().isClientSide() && context != null
                 && (event.getEntity() instanceof Projectile || event.getEntity() instanceof PrimedTnt)) {
             mark(event.getEntity());
+            if (!event.loadedFromDisk() && context.onShot() != null) context.onShot().run();
         }
     }
 

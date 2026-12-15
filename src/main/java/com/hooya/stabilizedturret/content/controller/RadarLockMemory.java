@@ -40,6 +40,8 @@ public final class RadarLockMemory {
         return state.selection == null ? null : state.selection.id;
     }
     public static UUID displayLock(StabilizerControllerBlockEntity c) {
+        UUID frozen = c.getRadarChaffDisplayLock();
+        if (frozen != null) return frozen;
         UUID actual = c.getRadarLockedSubLevelId();
         if (actual != null) return actual;
         State state = STATES.get(c);

@@ -5,12 +5,129 @@
 package com.hooya.stabilizedturret.copypoly.api;
 
 import com.hooya.stabilizedturret.copypoly.geometry.Polyhedron;
+import com.hooya.stabilizedturret.copypoly.geometry.ShapeBounds;
 import com.hooya.stabilizedturret.copypoly.geometry.VertexEditing;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.Test;
 import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PolyShapeTest {
+    @Test void mergedCellPaintExceedingTheSingleCellLimitSurvivesProjectionAndPacking() {
+        var face=new Polyhedron.Triangle(0,1,2);
+        var appearance=new FaceAppearance(ResourceLocation.withDefaultNamespace("red_wool"),
+            new FaceAppearance.Uv(0,0),new FaceAppearance.Uv(16,0),new FaceAppearance.Uv(0,16));
+        var tiles=new ArrayList<SurfaceMaterials.Paint>();
+        for (int y=0;y<65;y++) for (int x=0;x<65;x++) {
+            int u=x*100000,v=y*100000;
+            tiles.add(new SurfaceMaterials.Paint(new SurfaceMaterials.Tile(face,new SurfaceMaterials.Point(u,v),
+                new SurfaceMaterials.Point(u+100000,v),new SurfaceMaterials.Point(u,v+100000)),appearance));
+        }
+        var materials=new SurfaceMaterials(List.of(),tiles);
+        var cell=PolyShape.builder();
+        cell.addNormalVertex(0,8,0);
+        cell.addNormalVertex(16,8,0);
+        cell.addNormalVertex(0,8,16);
+        var single=cell.meshFaces(List.of(face)).build();
+        assertThrows(IllegalArgumentException.class,() -> single.withMaterials(materials));
+
+        var bounds=new ShapeBounds(32,16,16);
+        var group=PolyShape.builder(bounds);
+        group.addNormalVertex(0,8,0);
+        group.addNormalVertex(32,8,0);
+        group.addNormalVertex(0,8,16);
+        var shape=group.meshFaces(List.of(face)).build();
+        var projected=shape.withProjectedMaterials(List.of(),shape.withMaterials(materials).appearanceSurfaces(Vec3.ZERO),Vec3.ZERO);
+        assertEquals(tiles.size(),projected.materials().paints().size());
+        assertEquals(projected,PolyShape.fromPacked(projected.packed(),bounds));
+    }
+
+    @Test void projectingOverlappingMaterialsKeepsTheLayersAndTheirMappings() {
+        var face=new Polyhedron.Triangle(0,1,2);
+        var builder=PolyShape.builder();
+        builder.addNormalVertex(0,8,0);
+        builder.addNormalVertex(16,8,0);
+        builder.addNormalVertex(0,8,16);
+        var shape=builder.meshFaces(List.of(face)).build();
+        var base=SurfaceMaterials.Tile.full(face);
+        var overlay=new SurfaceMaterials.Tile(face,SurfaceMaterials.Point.of(.125,.125),
+            SurfaceMaterials.Point.of(.75,.125),SurfaceMaterials.Point.of(.125,.75));
+        var top=new SurfaceMaterials.Tile(face,SurfaceMaterials.Point.of(.375,.125),
+            SurfaceMaterials.Point.of(.75,.125),SurfaceMaterials.Point.of(.375,.5));
+        var a=new FaceAppearance.Uv(0,0);
+        var b=new FaceAppearance.Uv(16,0);
+        var c=new FaceAppearance.Uv(0,16);
+        var layers=List.of(
+            new SurfaceMaterials.Paint(base,new FaceAppearance(ResourceLocation.withDefaultNamespace("red_wool"),a,b,c)),
+            new SurfaceMaterials.Paint(overlay,new FaceAppearance(ResourceLocation.withDefaultNamespace("blue_wool"),c,a,b)),
+            new SurfaceMaterials.Paint(top,new FaceAppearance(ResourceLocation.withDefaultNamespace("white_wool"),b,c,a)));
+        var painted=shape.withMaterials(new SurfaceMaterials(List.of(),layers));
+        var offset=new Vec3(3,-1,2);
+        var projected=shape.withProjectedMaterials(List.of(),painted.appearanceSurfaces(offset),offset);
+        assertEquals(projected,PolyShape.fromPacked(projected.packed()));
+        var paints=projected.materials().paints();
+        assertEquals(layers.size(),paints.size());
+        for (int i=0;i<layers.size();i++) {
+            var expected=layers.get(i);
+            var actual=paints.get(i);
+            assertEquals(expected.appearance().material(),actual.appearance().material());
+            assertEquals(Set.copyOf(expected.tile().corners()),Set.copyOf(actual.tile().corners()));
+            var mapping=expected.surface(SurfaceMaterials.Point::coordinates);
+            var result=actual.surface(SurfaceMaterials.Point::coordinates);
+            for (var corner : expected.tile().corners()) assertEquals(mapping.uv(corner.coordinates()),result.uv(corner.coordinates()));
+        }
+    }
+
+    @Test void tinyPaintTriangleKeepsItsUvsAfterProjectionAndPacking() {
+        var builder=PolyShape.builder();
+        builder.addNormalVertex(0,8,0);
+        builder.addNormalVertex(1,8,0);
+        builder.addNormalVertex(0,8,1);
+        var face=new Polyhedron.Triangle(0,1,2);
+        var shape=builder.meshFaces(List.of(face)).build();
+        var tile=new SurfaceMaterials.Tile(face,SurfaceMaterials.Point.A,
+            new SurfaceMaterials.Point(6,0),new SurfaceMaterials.Point(0,6));
+        var appearance=new FaceAppearance(ResourceLocation.withDefaultNamespace("red_wool"),
+            new FaceAppearance.Uv(0,0),new FaceAppearance.Uv(16,0),new FaceAppearance.Uv(0,16));
+        var paint=new SurfaceMaterials.Paint(tile,appearance);
+        var painted=shape.withMaterials(new SurfaceMaterials(List.of(),List.of(paint)));
+
+        var projected=shape.withProjectedMaterials(List.of(),painted.appearanceSurfaces(Vec3.ZERO),Vec3.ZERO);
+        var restored=PolyShape.fromPacked(projected.packed());
+        assertTrue(restored.sameMesh(shape));
+        assertEquals(projected,restored);
+        assertEquals(1,restored.materials().paints().size());
+        var saved=restored.materials().paints().getFirst().appearance();
+        assertEquals(appearance.material(),saved.material());
+        assertEquals(Set.of(appearance.first(),appearance.second(),appearance.third()),
+            Set.of(saved.first(),saved.second(),saved.third()));
+    }
+
+    @Test void paintedMeshClipboardUsesThePackedDocumentLimit() {
+        int side = 25;
+        var builder = PolyShape.builder();
+        for (int z=0;z<=side;z++) for (int x=0;x<=side;x++) {
+            boolean corner = (x==0 || x==side) && (z==0 || z==side);
+            builder.addVertex(corner ? VertexType.NORMAL : VertexType.CUT,
+                new Polyhedron.Point(x*.64,8,z*.64));
+        }
+        var faces = new ArrayList<Polyhedron.Triangle>();
+        for (int z=0;z<side;z++) for (int x=0;x<side;x++) {
+            int a = z*(side+1)+x, b = a+1, d = a+side+1, c = d+1;
+            faces.add(new Polyhedron.Triangle(a,b,c));
+            faces.add(new Polyhedron.Triangle(a,c,d));
+        }
+        builder.meshFaces(faces);
+        var paint = new FaceAppearance(ResourceLocation.parse("minecraft:polished_blackstone_brick_stairs"),
+            new FaceAppearance.Uv(0,0),new FaceAppearance.Uv(16,0),new FaceAppearance.Uv(0,16));
+        for (var face : faces) builder.paint(FaceAppearance.key(face),paint);
+        var document = builder.build();
+        var clipboard = PolyShapeCodec.toText(document);
+        assertTrue(clipboard.length()>PolyShapeCodec.MAX_TEXT);
+        assertEquals(document,PolyShapeCodec.fromText(clipboard));
+    }
+
     private static PolyShape cube(){return PolyShape.fromGeometry(Polyhedron.CUBE);}
     private static PolyShape dent() {
         var b=cube().toBuilder();int id=b.addCustomVertex(8,4,8);

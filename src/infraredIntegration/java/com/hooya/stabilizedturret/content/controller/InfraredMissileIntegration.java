@@ -20,6 +20,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.projectile.AbstractArrow;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -36,6 +37,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 /** Native rack launches and production seeker state; never included in the distribution. */
 @EventBusSubscriber(modid = StabilizedTurret.MOD_ID)
@@ -95,6 +97,26 @@ public final class InfraredMissileIntegration {
                 if (BuiltInRegistries.BLOCK.containsKey(AIM_9X_RACK)) create(3);
             }
             if (ticks == 15) {
+                for (Fixture fixture : fixtures) if (fixture.variant == 3) {
+                    checkAim9xDatalink(fixture, false);
+                    checkAim9xDatalink(fixture, true);
+                    if (Boolean.getBoolean("create_fire_control.aim9xDatalinkOnly")) {
+                        for (int mode = 0; mode < 2; mode++) {
+                            launch(fixture, mode);
+                            fixture.missiles[mode].discard();
+                            ControllerTracker.remove(fixture.controllers[mode]);
+                            level.removeBlock(fixture.controllers[mode].getBlockPos(), false);
+                        }
+                    }
+                    Files.writeString(Path.of("aim9x-datalink-result.txt"), "PASS: TWS and hard-lock launch, fixed target, contact loss and recovery, 3 km handoff, terminal restore and AIM-9X flare immunity");
+                }
+                if (Boolean.getBoolean("create_fire_control.aim9xDatalinkOnly")) {
+                    require(Files.isRegularFile(Path.of("aim9x-datalink-result.txt")), "AIM-9X is missing from the test installation");
+                    fixtures.forEach(InfraredMissileIntegration::release);
+                    done = true;
+                    level.getServer().halt(false);
+                    return;
+                }
                 for (Fixture fixture : fixtures) for (int mode = 0; mode < 2; mode++) launch(fixture, mode);
                 launchAt = ticks;
             }
@@ -170,12 +192,13 @@ public final class InfraredMissileIntegration {
         var computer = (StabilizerControllerBlockEntity) level.getBlockEntity(computerPos);
         var rackId = fixture.variant == 3 ? AIM_9X_RACK
                 : ResourceLocation.parse("mianbaos_modernwarfare:close_missile_" + fixture.variant + "rack");
+        var weapon = fixture.variant == 3 ? MianbaoAircraftCompat.WeaponType.AIM_9X : MianbaoAircraftCompat.WeaponType.CLOSE;
         var rackState = BuiltInRegistries.BLOCK.get(rackId).defaultBlockState();
         rackState = rackState.hasProperty(BlockStateProperties.FACING) ? rackState.setValue(BlockStateProperties.FACING, Direction.EAST)
                 : rackState.setValue(BlockStateProperties.HORIZONTAL_FACING, Direction.EAST);
         level.setBlockAndUpdate(rackPos, rackState);
         var rack = BindingRef.capture(level, rackPos); computer.bind(BindingSlot.AIRCRAFT_MISSILE_RACK, rack);
-        select(computer, MianbaoAircraftCompat.WeaponType.CLOSE);
+        select(computer, weapon);
         set(computer, "aircraftFuseSafetySeconds", 10.0); set(computer, "aircraftProximityFuseRange", 0.0);
         ControllerTracker.add(computer);
         require(!computer.isAircraftRadarActive(), "fixture unexpectedly has aircraft radar");
@@ -197,13 +220,13 @@ public final class InfraredMissileIntegration {
                 "infrared acquisition loaded a terrain corridor");
         require(track != null && track.members().contains(fixture.body.getUniqueId()), "physical-body acquisition failed with radar absent and friendly IFF");
         seed(computer, frame, track);
-        require(computer.isAircraftWeaponGuidanceReady(MianbaoAircraftCompat.WeaponType.CLOSE), "IR launch not ready without radar");
+        require(computer.isAircraftWeaponGuidanceReady(weapon), "IR launch not ready without radar");
         // Leaving and re-entering the weapon must invalidate both memory and
         // its selection epoch, even when no game tick occurs in between.
         int epoch = computer.getInfraredSelectionEpoch();
         select(computer, MianbaoAircraftCompat.WeaponType.MEDIUM);
         require(!computer.isInfraredWeaponSelected() && InfraredTargeting.target(computer) == null, "switch did not clear/hide IR");
-        select(computer, MianbaoAircraftCompat.WeaponType.CLOSE);
+        select(computer, weapon);
         require(InfraredTargeting.target(computer) == null && computer.getInfraredSelectionEpoch() != epoch, "return restored previous lock");
         seed(computer, frame, track);
         var lookingAway = new InfraredTargeting.Frame(frame.origin(), frame.forward().scale(-1), frame.right().scale(-1), frame.up(), tangent, frame.aspect())
@@ -219,7 +242,7 @@ public final class InfraredMissileIntegration {
         seed(computer, frame, track);
         int launchEpoch = computer.getInfraredSelectionEpoch();
         capture = true; captured = null;
-        try { require(MianbaoAircraftCompat.fireOne(level, rack, MianbaoAircraftCompat.WeaponType.CLOSE), "native rack did not consume and launch"); }
+        try { require(MianbaoAircraftCompat.fireOne(level, rack, weapon), "native rack did not consume and launch"); }
         finally { capture = false; }
         Entity missile = captured;
         require(missile != null && missile.getPersistentData().getBoolean("CreateFireControlAircraftGuided"), "native IR missile was not adopted");
@@ -255,7 +278,138 @@ public final class InfraredMissileIntegration {
         missile.noPhysics = true; if (missile instanceof AbstractArrow arrow) arrow.setNoPhysics(true);
         fixture.missiles[mode] = missile; fixture.previous[mode] = MianbaoMissileCompat.getWorldPosition(missile);
         fixture.controllers[mode] = computer;
+        if (fixture.variant == 3) checkAim9xFlareImmunity(missile, fixture.body.getUniqueId());
     }
+
+    private static void checkAim9xDatalink(Fixture fixture, boolean tracking) throws Exception {
+        level.getServer().getCommands().performPrefixedCommand(level.getServer().createCommandSourceStack(),
+                "cfc missile mode " + (tracking ? "math" : "entity"));
+        BlockPos rackPos = new BlockPos(2800, 220, 7536);
+        BlockPos computerPos = rackPos.west(4), radarPos = computerPos.north();
+        level.setBlockAndUpdate(computerPos, ModBlocks.STABILIZER_CONTROLLER.get().defaultBlockState());
+        var computer = (StabilizerControllerBlockEntity) level.getBlockEntity(computerPos);
+        var radar = BuiltInRegistries.BLOCK.get(ResourceLocation.parse("mianbaos_modernwarfare:jetradar"));
+        level.setBlockAndUpdate(radarPos, radar.defaultBlockState());
+        computer.bind(BindingSlot.AIRCRAFT_RADAR, BindingRef.capture(level, radarPos));
+        var rackState = BuiltInRegistries.BLOCK.get(AIM_9X_RACK).defaultBlockState();
+        rackState = rackState.hasProperty(BlockStateProperties.FACING) ? rackState.setValue(BlockStateProperties.FACING, Direction.EAST)
+                : rackState.setValue(BlockStateProperties.HORIZONTAL_FACING, Direction.EAST);
+        level.setBlockAndUpdate(rackPos, rackState);
+        var rack = BindingRef.capture(level, rackPos);
+        computer.bind(BindingSlot.AIRCRAFT_MISSILE_RACK, rack);
+        var weapon = MianbaoAircraftCompat.WeaponType.AIM_9X;
+        select(computer, weapon);
+        set(computer, "aircraftRadarPowered", true);
+        set(computer, "lastRadarScanTick", level.getGameTime());
+        ControllerTracker.add(computer);
+        Entity missile = null;
+        try {
+            UUID target = fixture.body.getUniqueId();
+            Vec3 otherCenter = Vec3.atCenterOf(rackPos).add(2000, 0, 800);
+            UUID otherId = UUID.randomUUID();
+            var other = new StabilizerControllerBlockEntity.RadarContact(otherId, otherCenter, Vec3.ZERO,
+                    new AABB(otherCenter, otherCenter).inflate(1), Set.of(otherId));
+            set(computer, "aircraftTracking", tracking);
+            set(computer, tracking ? "radarLockedSubLevelId" : "aircraftSelectedTargetId", target);
+            moveTarget(fixture, Vec3.atCenterOf(rackPos).add(17_000, 0, 0));
+            set(computer, "radarContacts", List.of(contact(fixture)));
+            require(computer.isAircraftWeaponGuidanceReady(weapon), "AIM-9X cannot launch on a 17 km radar contact");
+            capture = true;
+            captured = null;
+            try { require(MianbaoAircraftCompat.fireOne(level, rack, weapon), "AIM-9X radar launch did not consume its round"); }
+            finally { capture = false; }
+            missile = captured;
+            require(missile != null && MianbaoAircraftCompat.typeOf(missile) == weapon
+                    && MathematicalMissileManager.contains(missile) == tracking, "wrong AIM-9X entity or flight route");
+            require(!missile.getPersistentData().contains(InfraredSeeker.TAG), "infrared activated at 17 km");
+            require(contact(fixture).center().equals(refreshAim9x(missile)), "launch did not acquire its radar contact");
+            checkAim9xFlareImmunity(missile, target);
+
+            set(computer, "aircraftTracking", false);
+            set(computer, "aircraftSelectedTargetId", otherId);
+            set(computer, "radarContacts", List.of(other, contact(fixture)));
+            require(contact(fixture).center().equals(refreshAim9x(missile)), "TWS changed the projectile target with the UI selection");
+
+            set(computer, "radarContacts", List.of(other));
+            Vec3 position = MianbaoMissileCompat.getWorldPosition(missile);
+            Vec3 course = MianbaoMissileCompat.getWorldVelocity(missile).normalize();
+            moveTarget(fixture, position.add(course.scale(2999)));
+            require(refreshAim9x(missile) == null && !missile.getPersistentData().contains(InfraredSeeker.TAG),
+                    "missing contact still guided or started the seeker inside 3 km");
+            MianbaoAircraftGuidanceHandler.tick(new ServerTickEvent.Post(() -> true, level.getServer()));
+            require(MianbaoMissileCompat.getWorldVelocity(missile).normalize().distanceToSqr(course) < 1e-12,
+                    "AIM-9X turned after the radar lost its original target");
+            position = MianbaoMissileCompat.getWorldPosition(missile);
+
+            moveTarget(fixture, position.add(course.scale(3001)));
+            set(computer, "radarContacts", List.of(other, contact(fixture)));
+            require(contact(fixture).center().equals(refreshAim9x(missile)) && !missile.getPersistentData().contains(InfraredSeeker.TAG),
+                    "restored TWS contact did not resume guidance outside 3 km");
+            moveTarget(fixture, position.add(course.scale(2999)));
+            set(computer, "radarContacts", List.of(other, contact(fixture)));
+            require(contact(fixture).center().equals(refreshAim9x(missile))
+                    && missile.getPersistentData().getCompound(InfraredSeeker.TAG).getUUID("Target").equals(target),
+                    "terminal seeker did not acquire the original target inside 3 km");
+
+            set(computer, "aircraftRadarPowered", false);
+            set(computer, "radarContacts", List.of());
+            checkAim9xFlareImmunity(missile, target);
+            var data = missile.getPersistentData();
+            data.putBoolean("CreateFireControlCountermeasureDecoyed", true);
+            data.putInt("CreateFireControlCountermeasureGraceUntil", missile.tickCount + 5);
+            restore(missile);
+            require(!data.contains("CreateFireControlCountermeasureDecoyed")
+                    && !data.contains("CreateFireControlCountermeasureGraceUntil"), "restored AIM-9X kept old flare state");
+            require(contact(fixture).center().equals(refreshAim9x(missile)), "terminal seeker needed radar after restoration");
+        } finally {
+            if (missile != null) missile.discard();
+            ControllerTracker.remove(computer);
+            level.removeBlock(rackPos, false);
+            level.removeBlock(radarPos, false);
+            level.removeBlock(computerPos, false);
+            moveTarget(fixture, fixture.origin);
+        }
+    }
+
+    private static StabilizerControllerBlockEntity.RadarContact contact(Fixture fixture) {
+        UUID id = fixture.body.getUniqueId();
+        AABB bounds = StabilizerControllerBlockEntity.subLevelWorldBounds(fixture.body);
+        return new StabilizerControllerBlockEntity.RadarContact(id, bounds.getCenter(), Vec3.ZERO, bounds, Set.of(id));
+    }
+
+    private static Object aim9xFlight(Entity missile) throws Exception {
+        var guided = MianbaoAircraftGuidanceHandler.class.getDeclaredField("GUIDED");
+        guided.setAccessible(true);
+        Object flight = ((Map<?, ?>) guided.get(null)).get(missile);
+        require(flight != null, "AIM-9X was not adopted by fire control");
+        return flight;
+    }
+
+    private static Vec3 refreshAim9x(Entity missile) throws Exception {
+        var flight = aim9xFlight(missile);
+        var refresh = flight.getClass().getDeclaredMethod("refreshTarget");
+        refresh.setAccessible(true);
+        refresh.invoke(flight);
+        var field = flight.getClass().getDeclaredField("targetCenter");
+        field.setAccessible(true);
+        return (Vec3) field.get(flight);
+    }
+
+    private static void checkAim9xFlareImmunity(Entity missile, UUID target) throws Exception {
+        Vec3 center = refreshAim9x(missile);
+        require(center != null, "AIM-9X needs a live target for the flare check");
+        var flareType = BuiltInRegistries.ENTITY_TYPE.get(ResourceLocation.parse("mianbaos_modernwarfare:countermeasure"));
+        Entity flare = flareType.create(level);
+        require(MianbaoCountermeasureCompat.isCountermeasure(flare), "missing native flare for AIM-9X check");
+        flare.setPos(center.add(0, 0, 3));
+        MianbaoAircraftGuidanceHandler.tryCountermeasureDecoy(new MianbaoCountermeasureManager.TrackedFlare(flare, Set.of(target)));
+        var flight = aim9xFlight(missile);
+        var attempts = flight.getClass().getDeclaredField("countermeasureAttempts");
+        attempts.setAccessible(true);
+        require(!((Set<?>) attempts.get(flight)).contains(flare.getUUID()), "AIM-9X entered the flare roll");
+        require(center.equals(refreshAim9x(missile)), "flare diverted AIM-9X from its target");
+    }
+
     private static void seed(StabilizerControllerBlockEntity computer, InfraredTargeting.Frame frame, InfraredSeeker.Track track) throws Exception {
         require(InfraredTargeting.selected(computer), "cannot seed an unarmed IR weapon");
         Class<?> type = Class.forName(InfraredTargeting.class.getName() + "$State");

@@ -20,8 +20,11 @@ import dev.ryanhcode.sable.sublevel.SubLevel;
 import dev.ryanhcode.sable.sublevel.system.SubLevelPhysicsSystem;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -34,12 +37,15 @@ final class CustomBearingFlightController extends CustomBearingController implem
         super(pos, state);
     }
 
-    static void install() {
-        CustomBearings.installFlightControl(CustomBearingFlightController::new);
+    static void install() throws NoSuchMethodException, IllegalAccessException {
+        // Flight Control builds with the same version may expose different external bearing APIs.
+        MethodHandles.lookup().findVirtual(FlightControlToolGunItem.class, "useOnBearing",
+                MethodType.methodType(InteractionResult.class, UseOnContext.class, BlockEntity.class));
         FlapBearingLinks.setOverlayLookup((level, pos) -> {
             var bearing = CustomBearings.at(level, pos);
             return bearing == null ? null : bearing.controller();
         });
+        CustomBearings.installFlightControl(CustomBearingFlightController::new);
     }
 
     static InteractionResult useToolGun(UseOnContext context, CustomBearingController clicked) {

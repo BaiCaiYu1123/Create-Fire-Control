@@ -63,7 +63,7 @@ public abstract class MouseFlightHudMixin {
     private static void stabilizedTurret$finishMouseFlightHud(RenderGuiEvent.Post event, CallbackInfo ci) {
         // The flight mod has already drawn its own, unmodified direction circle.
         // Free-look supplies a second projection exclusively for the IR seeker.
-        if (InfraredHudRenderer.selected() && !viewLockEnabled && isActive()) {
+        if (InfraredHudRenderer.infraredActive() && !viewLockEnabled && isActive()) {
             var minecraft = Minecraft.getInstance();
             var direction = freeLookDirection == null ? targetFromCurrentView(minecraft)
                     : targetForObservedCamera(minecraft, freeLookDirection);

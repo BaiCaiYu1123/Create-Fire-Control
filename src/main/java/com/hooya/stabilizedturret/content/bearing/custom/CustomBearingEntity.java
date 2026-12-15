@@ -37,6 +37,7 @@ import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Quaterniond;
 
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -66,6 +67,7 @@ public final class CustomBearingEntity extends Entity {
     private CustomBearingSettings settings = CustomBearingSettings.DEFAULT;
     private CustomBearingController controller;
     private BlockPos indexedCell;
+    @Nullable private CustomBearingConnections.Link indexedConnection;
     private boolean indexed;
     private boolean reportedAssemblyError;
 
@@ -259,13 +261,24 @@ public final class CustomBearingEntity extends Entity {
         if (indexed == enable) return;
         indexed = enable;
         refreshIndex();
+        refreshConnection();
     }
 
     private void refreshIndex() {
         BlockPos next = indexed && entityData.get(MOUNT).contains("Cell") ? cell() : null;
-        if (java.util.Objects.equals(indexedCell, next)) return;
+        if (Objects.equals(indexedCell, next)) return;
         CustomBearings.index(this, indexedCell, next);
         indexedCell = next;
+    }
+
+    private void refreshConnection() {
+        var parent = indexed && settings.mode() == CustomBearingSettings.Mode.PHYSICAL ? parentId() : null;
+        var child = parent == null ? null : assemblyId();
+        var next = child != null && !child.equals(parent)
+                ? new CustomBearingConnections.Link(getUUID(), parent, child) : null;
+        if (Objects.equals(indexedConnection, next)) return;
+        CustomBearingConnections.replace(level(), indexedConnection, next);
+        indexedConnection = next;
     }
 
     @Override
@@ -277,6 +290,7 @@ public final class CustomBearingEntity extends Entity {
             controller = null;
             refreshIndex();
         }
+        if (key == MOUNT || key == CONFIGURATION || key == ASSEMBLY) refreshConnection();
     }
 
     @Override
@@ -426,12 +440,6 @@ public final class CustomBearingEntity extends Entity {
 
     @Override
     public boolean skipAttackInteraction(Entity attacker) {
-        if (attacker instanceof ServerPlayer player && !CustomBearings.isToolGun(player.getMainHandItem())
-                && directlyAimed(player, false) && CustomBearings.mayEdit(player, this)) {
-            var result = assembly.disassemble(player.serverLevel(), player);
-            if (result == CustomBearingAssembly.Result.NONE) breakBearing(player);
-            else player.displayClientMessage(CustomBearingMenu.message(result), true);
-        }
         return true;
     }
 
@@ -442,20 +450,27 @@ public final class CustomBearingEntity extends Entity {
         if (!CustomBearings.mayEdit(player, this)) return InteractionResult.PASS;
         ItemStack stack = player.getItemInHand(hand);
         boolean tool = CustomBearings.isToolGun(stack);
+        boolean removing = CustomBearings.wrenchRemovalHand(player) == hand;
         boolean editing = hand == InteractionHand.MAIN_HAND && CustomBearings.wantsEditor(player);
         if (hand == InteractionHand.MAIN_HAND && stack.isEmpty() && CustomBearings.isToolGun(player.getOffhandItem())) {
             return InteractionResult.PASS;
         }
-        if (!(tool || editing || stack.getItem() instanceof BlockItem)) return InteractionResult.PASS;
+        if (!(tool || removing || editing || stack.getItem() instanceof BlockItem)) return InteractionResult.PASS;
         if (level().isClientSide) return InteractionResult.SUCCESS;
         if (!(player instanceof ServerPlayer server)) return InteractionResult.PASS;
         if (tool) return CustomBearingBindingPayload.bind(server, this, hand);
-        if (!directlyAimed(player, editing)) return InteractionResult.PASS;
-        var placementPoint = cell().getCenter().relative(facing().getOpposite(), .5);
+        if (!directlyAimed(player, removing || editing)) return InteractionResult.PASS;
+        if (removing) {
+            var result = assembly.disassemble(server.serverLevel(), server);
+            if (result == CustomBearingAssembly.Result.NONE) breakBearing(server);
+            else server.displayClientMessage(CustomBearingMenu.message(result), true);
+            return InteractionResult.CONSUME;
+        }
         if (editing) {
             openEditor(server);
             return InteractionResult.CONSUME;
         }
+        var placementPoint = cell().getCenter().relative(facing().getOpposite(), .5);
         var hit = new BlockHitResult(placementPoint, facing(), support(), false);
         return server.gameMode.useItemOn(server, server.serverLevel(), stack, hand, hit);
     }
@@ -470,8 +485,9 @@ public final class CustomBearingEntity extends Entity {
                 });
     }
 
-    private void breakBearing(@Nullable ServerPlayer player) {
-        if (level() instanceof ServerLevel level && (player == null || !player.isCreative())) {
+    private void breakBearing(ServerPlayer player) {
+        if (!player.isCreative()) {
+            ServerLevel level = player.serverLevel();
             Vec3 point = worldCenter(1);
             var drop = new ItemEntity(level, point.x, point.y, point.z, new ItemStack(CustomBearings.ITEM.get()));
             drop.setDefaultPickUpDelay();

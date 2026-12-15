@@ -6,7 +6,7 @@ uniform mat4 ModelViewMat;
 uniform mat4 ProjMat;
 uniform float DepthPass;
 out vec4 vertexColor;
-out vec2 depthAnchor;
+flat out vec2 depthAnchor;
 out float elementDepth;
 void main() {
     gl_Position = ProjMat * ModelViewMat * vec4(Position.xy, 0.0, 1.0);

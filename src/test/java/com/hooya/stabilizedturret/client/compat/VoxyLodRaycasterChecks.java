@@ -170,9 +170,24 @@ public final class VoxyLodRaycasterChecks {
         released(engine);
         var waterlogged = new Engine();
         for (int lod = 0; lod <= 4; lod++) solidVoxel(waterlogged, lod, 64, 70, 0, 4);
-        require(traceGeometry(waterlogged, new Vec3(.5, 70.5, .5), new Vec3(1, 0, 0), 256, null, true).distance() != null,
+        require(traceGeometry(waterlogged, new Vec3(.5, 70.25, .5), new Vec3(1, 0, 0), 256, null, true).distance() != null,
                 "waterlogged Voxy solid remains a blocker");
+        require(traceGeometry(waterlogged, new Vec3(.5, 70.75, .5), new Vec3(1, 0, 0), 256, null, true).distance() == null,
+                "the unoccupied upper half of a waterlogged bottom slab stays clear");
         released(waterlogged);
+        var ridge = new Engine();
+        for (int lod = 0; lod <= 4; lod++) solidVoxel(ridge, lod, 8192, 64, 0, 3);
+        for (double fov : new double[]{70, 10, 3}) {
+            Vec3 from = new Vec3(.5, 70.5, .5), direction = new Vec3(1, 0, 0);
+            double tangent = Math.tan(Math.toRadians(fov / 2));
+            var view = new VoxyLodView(from, direction, new Vec3(0, 0, 1), new Vec3(0, 1, 0),
+                    tangent * 1920 / 1080, tangent, 64.9186 * 64.9186 / (1920 * 1080), 160);
+            require(traceGeometry(ridge, from, direction, 9000, view, true).distance() == null,
+                    "a single low block cannot mask the 9 km contact at FOV " + fov);
+            require(traceGeometry(ridge, new Vec3(.5, 64.5, .5), direction, 9000, view, true).distance() != null,
+                    "the same block still masks a path through it at FOV " + fov);
+        }
+        released(ridge);
 
         Class<?> accessType = Class.forName(VoxyLodRaycaster.class.getName() + "$Access");
         Class<?> queryType = Class.forName(VoxyLodRaycaster.class.getName() + "$Query");
@@ -191,7 +206,7 @@ public final class VoxyLodRaycasterChecks {
                 if (clear == null) break;
                 done++;
             }
-            require(done > 0 && done < 20_000 && batch.voxelTests() <= 81,
+            require(done == 80 && batch.voxelTests() <= 81,
                     "the whole crowd shares one voxel budget instead of resetting it for every target");
         }
         released(empty);
@@ -235,10 +250,60 @@ public final class VoxyLodRaycasterChecks {
                 new Vec3(0, 1, 0), .7, .7, 10, 128);
         query = queryCtor.newInstance(access, coarse, leaf); configureRadarQuery(query);
         try (var batch = (VoxyLodRaycaster.RadarBatch) batchCtor.newInstance(query)) {
-            require(Boolean.FALSE.equals(batch.clear(new Vec3(.5, 70.5, .5), contact.position())),
-                    "a rendered coarse leaf still blocks the same far contact");
+            require(batch.clear(new Vec3(.5, 70.5, .5), contact.position()) == null && !batch.exhausted(),
+                    "a single rendered coarse leaf alone cannot prove obstruction even at wide FOV");
         }
         released(coarse);
+        var generated = SeedGenColumns.begin(coarse);
+        generated.request(4, 0);
+        var writer = new Writer(coarse);
+        var spans = new Spans();
+        for (int x : new int[]{2048, 2064}) for (int z : new int[]{0, 16})
+            SeedGenColumns.capture(writer, x, z, 16, spans);
+        spans.ceiling = 100;
+        require(generated.lookup(2048, 0, 16).top() == 69, "copy SeedGen's reusable spans before the next column");
+        query = queryCtor.newInstance(access, coarse, null); configureRadarQuery(query);
+        set(query, "generated", generated);
+        try (var batch = (VoxyLodRaycaster.RadarBatch) batchCtor.newInstance(query)) {
+            require(batch.clear(new Vec3(.5, 70.5, .5), contact.position()) == null,
+                    "a coarse hill below the line cannot block it");
+            require(Boolean.FALSE.equals(batch.clear(new Vec3(.5, 67.5, .5), new Vec3(4096.5, 67.5, .5))),
+                    "four occupied SeedGen columns recover a mountain without L0");
+        }
+        require(SeedGenColumns.begin(new Engine()).lookup(2048, 0, 16) == null, "do not leak columns into a new world");
+        released(coarse);
+        var partial = new Engine();
+        solidVoxel(partial, 4, 2048, 70, 0, 3);
+        solidVoxel(partial, 4, -2048, 70, 0, 3);
+        solidVoxel(partial, 0, -2048, 70, 0, 3);
+        query = queryCtor.newInstance(access, partial, null); configureRadarQuery(query);
+        var second = new com.hooya.stabilizedturret.client.ClientRadarState.Threat(java.util.UUID.randomUUID(),
+                com.hooya.stabilizedturret.network.RadarSessionPayload.ThreatType.RFL, new Vec3(-4096.5, 70.5, .5), false);
+        try (var batch = (VoxyLodRaycaster.RadarBatch) batchCtor.newInstance(query)) {
+            var result = (java.util.List<?>) filter.invoke(null, cacheCtor.newInstance(), new Vec3(.5, 70.5, .5),
+                    java.util.List.of(contact, second), id, center, requires, 10L, 4, batch);
+            require(result.equals(java.util.List.of(contact)),
+                    "missing children do not starve later contacts or hide a known negative-coordinate L0 wall");
+        }
+        released(partial);
+        var hill = new Engine();
+        for (int[] offset : new int[][]{{0,0,0}, {0,-16,0}, {0,16,0}, {16,0,0}, {-16,0,0}, {0,0,16}, {0,0,-16}})
+            solidVoxel(hill, 4, 2048 + offset[0], 70 + offset[1], offset[2], 3);
+        query = queryCtor.newInstance(access, hill, leaf); configureRadarQuery(query);
+        try (var batch = (VoxyLodRaycaster.RadarBatch) batchCtor.newInstance(query)) {
+            require(Boolean.FALSE.equals(batch.clear(new Vec3(.5, 70.5, .5), contact.position())),
+                    "a mountain interior in already generated LOD blocks without live SeedGen data");
+            require(batch.clear(new Vec3(.5, 82.5, .5), new Vec3(4096.5, 82.5, .5)) == null,
+                    "the exposed coarse shell is ambiguous");
+        }
+        // A resident fine opening takes precedence over a dense coarse parent.
+        solidVoxel(hill, 0, 2048, 64, 0, 3);
+        query = queryCtor.newInstance(access, hill, leaf); configureRadarQuery(query);
+        try (var batch = (VoxyLodRaycaster.RadarBatch) batchCtor.newInstance(query)) {
+            require(!Boolean.FALSE.equals(batch.clear(new Vec3(.5, 70.5, .5), contact.position())),
+                    "finer air wins over a coarse mountain interior");
+        }
+        released(hill);
         var solid = new Engine();
         for (int lod = 0; lod <= 4; lod++) solidVoxel(solid, lod, 2048, 70, 0, 3);
         Object cache = cacheCtor.newInstance();
@@ -295,6 +360,16 @@ public final class VoxyLodRaycasterChecks {
                     "MSL warnings survive an exhausted terrain budget without issuing a query");
         }
         System.out.println("PASS: RWR Voxy obstruction, fluid transparency, independent MSL and shared budget");
+    }
+    private record Writer(Engine engine) {}
+    public static final class Spans {
+        int ceiling = 69;
+        public int count() { return 1; }
+        public int bottom(int index) { return 61; }
+        public int top(int index) { return ceiling; }
+        public net.minecraft.world.level.block.state.BlockState state(int index) {
+            return net.minecraft.world.level.block.Blocks.STONE.defaultBlockState();
+        }
     }
     public static final class RadarMapper {
         public net.minecraft.world.level.block.state.BlockState getBlockStateFromBlockId(int id) {

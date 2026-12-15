@@ -293,7 +293,8 @@ public final class RadarVisibilityIntegrationChecks {
         Object terrain = worlds.get(level);
         var savedField = terrain.getClass().getDeclaredField("saved"); savedField.setAccessible(true);
         var saved = (Map<Long, Object>) savedField.get(terrain);
-        var ctor = Class.forName(RadarVisibility.class.getName() + "$Saved").getDeclaredConstructors()[0]; ctor.setAccessible(true);
+        var ctor = Class.forName(RadarVisibility.class.getName() + "$Saved")
+                .getDeclaredConstructor(long.class, CompletableFuture.class); ctor.setAccessible(true);
         Object entry = ctor.newInstance(level.getGameTime(), CompletableFuture.completedFuture(snapshot));
         var future = entry.getClass().getDeclaredField("future"); future.setAccessible(true);
         ((CompletableFuture<?>) future.get(entry)).join(); // Deterministic fixture only; production never waits.

@@ -1,6 +1,8 @@
 package com.hooya.stabilizedturret.content.loader;
 
 import com.hooya.stabilizedturret.network.ScopeAmmoPayload;
+import com.hooya.stabilizedturret.network.AmmoSelectionPayload;
+import com.hooya.stabilizedturret.content.loader.MzLoaderAutomation.ScopeAmmo;
 import io.netty.buffer.Unpooled;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.nbt.CompoundTag;
@@ -42,7 +44,26 @@ public final class ScopeAmmoChecks {
                 throw new AssertionError("negative visible count accepted");
             } catch (IllegalArgumentException expected) { /* rejected */ }
         } finally { malformed.release(); }
-        System.out.println("PASS: APFSDS-only reserves, mixed/empty/reloaded racks and scoped ammunition protocol");
+        var typed = new RegistryFriendlyByteBuf(Unpooled.buffer(), RegistryAccess.EMPTY);
+        try {
+            for (MzAmmo type : MzAmmo.TYPES) {
+                for (int count : new int[]{0, 1, 128}) {
+                    var expected = new ScopeAmmoPayload.Selected(new ScopeAmmo(type, count));
+                    ScopeAmmoPayload.Selected.STREAM_CODEC.encode(typed, expected);
+                    require(expected.equals(ScopeAmmoPayload.Selected.STREAM_CODEC.decode(typed)) && !typed.isReadable(),
+                            "selected scope type/count changed in transit");
+                }
+                var notice = new AmmoSelectionPayload(type);
+                AmmoSelectionPayload.STREAM_CODEC.encode(typed, notice);
+                require(notice.equals(AmmoSelectionPayload.STREAM_CODEC.decode(typed)) && !typed.isReadable(),
+                        "selected type changed in notice");
+            }
+            var hidden = new ScopeAmmoPayload.Selected(ScopeAmmo.EMPTY);
+            ScopeAmmoPayload.Selected.STREAM_CODEC.encode(typed, hidden);
+            require(hidden.equals(ScopeAmmoPayload.Selected.STREAM_CODEC.decode(typed)) && !typed.isReadable(),
+                    "hidden readout was interpreted as zero remaining");
+        } finally { typed.release(); }
+        System.out.println("PASS: legacy reserves, selected ammunition counts, zero/hidden state and switch notification codecs");
     }
 
     private static void equal(int expected, int actual, String message) { require(expected == actual, message); }

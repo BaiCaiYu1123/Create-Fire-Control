@@ -36,7 +36,6 @@ public class Type10LoaderBlockEntity extends BlockEntity
     public static final int MAX_LOADED = 13;
     public static final int SLOT_MASK = (1 << MAX_LOADED) - 1;
     public static final String ANIMATION_NAME = "animation";
-    private static final RawAnimation LOAD_ANIMATION = RawAnimation.begin().thenPlay(ANIMATION_NAME);
     public static final int ANIM_TICKS = 88;
     public static final int OPEN_BREECH_TICKS = 20;
     /** The source shell shrinks into the chamber at 2.64 seconds. */
@@ -45,11 +44,9 @@ public class Type10LoaderBlockEntity extends BlockEntity
     public static final int CLOSE_BREECH_TICKS = 72;
 
     private final AnimatableInstanceCache cache = GeckoLibUtil.createInstanceCache(this);
-    private int slots;
-    private final LoaderAmmunition ammunition = new LoaderAmmunition();
-    /** Legacy saved/network metadata; inventory slot numbers never select animation targets. */
+    private final MzRack rack = new MzRack(MAX_LOADED, false);
+    private final LoaderSelection selection = new LoaderSelection(this, rack, this::sync);
     private int cycleSlot;
-    private boolean loadingLocked;
     private boolean detonating;
     private boolean wasPowered;
     private boolean powerStateInitialized;
@@ -66,6 +63,8 @@ public class Type10LoaderBlockEntity extends BlockEntity
     private boolean automaticBreechOpenedByLoader;
     private long automaticPhaseProcessedTick = Long.MIN_VALUE;
     private boolean animating;
+    private float animationElapsed;
+    private final LoaderCycleSound cycleSound = new LoaderCycleSound();
 
     public Type10LoaderBlockEntity(BlockPos pos, BlockState state) {
         super(ModBlockEntities.TYPE_10_LOADER.get(), pos, state);
@@ -77,33 +76,29 @@ public class Type10LoaderBlockEntity extends BlockEntity
         if (!level.isClientSide) MzLoaderAutomation.track(this);
     }
 
-    public int getSlots() { return slots; }
+    public int getSlots() { return rack.slots(); }
+
+    @Override public LoaderSelection selection() { return selection; }
+    @Override public int count(MzAmmo type) { return rack.count(type); }
+    public @Nullable MzAmmo ammoAt(int slot) { return rack.type(slot); }
+
+    public void sampleAnimationTime(float partialTick) {
+        animationElapsed = level == null ? 0 : Math.clamp(
+                level.getGameTime() - (playUntilTick - ANIM_TICKS) + partialTick, 0f, ANIM_TICKS);
+    }
+
+    public static String animationName(int slot) {
+        return slot <= 1 ? ANIMATION_NAME : ANIMATION_NAME + "_" + slot;
+    }
 
     public boolean isAnimationPlaying() { return level != null && level.getGameTime() < playUntilTick; }
 
     @Override
-    public int getSlotCount() { return Integer.bitCount(slots); }
-
-    @Override
-    public int getApfsdsCount() { return ammunition.standardCount(slots); }
+    public int getSlotCount() { return Integer.bitCount(rack.slots()); }
 
     @Override
     public ItemStack getNextCartridge() {
-        return ammunition.cartridge(Integer.highestOneBit(slots));
-    }
-
-    public static int insertIntoFirstEmptySlot(int occupied) {
-        int empty = ~occupied & SLOT_MASK;
-        return (occupied | Integer.lowestOneBit(empty)) & SLOT_MASK;
-    }
-
-    public static int consumeHighestSlot(int occupied) {
-        occupied &= SLOT_MASK;
-        return occupied & ~Integer.highestOneBit(occupied);
-    }
-
-    public static int highestSlotNumber(int occupied) {
-        return Integer.SIZE - Integer.numberOfLeadingZeros(occupied & SLOT_MASK);
+        return rack.nextStack();
     }
 
     public boolean insertRound() {
@@ -111,25 +106,26 @@ public class Type10LoaderBlockEntity extends BlockEntity
     }
 
     public boolean insertRound(ItemStack cartridge) {
-        if (!LoaderAmmunition.isSupported(cartridge)) return false;
-        if (loadingLocked || isBusy() || getSlotCount() >= MAX_LOADED) return false;
-        int previousSlots = slots;
-        slots = insertIntoFirstEmptySlot(slots);
-        ammunition.insert(slots ^ previousSlots, cartridge);
+        MzAmmo type = MzAmmo.of(cartridge);
+        if (type == null || isAnimationPlaying() || !rack.insert(type, cartridge)) return false;
+        selection.discover(type);
         sync();
         return true;
     }
 
     private void consumeRound() {
-        slots = consumeHighestSlot(slots);
-        ammunition.retain(slots);
-        if (slots == 0) loadingLocked = false;
+        rack.finish(true);
         sync();
+    }
+
+    private void beginCycle() {
+        rack.start();
+        cycleSlot = rack.active() + 1;
     }
 
     @Override
     public boolean beginDetonation() {
-        if (detonating || slots == 0) return false;
+        if (detonating || rack.slots() == 0) return false;
         return detonating = true;
     }
 
@@ -152,7 +148,7 @@ public class Type10LoaderBlockEntity extends BlockEntity
 
     @Override
     public boolean isBusy() {
-        return isAnimationPlaying() || consumePending || automaticOpenPending || automaticLoadPending
+        return isAnimationPlaying() || rack.active() >= 0 || consumePending || automaticOpenPending || automaticLoadPending
                 || automaticClosePending || automaticCannonId != null;
     }
 
@@ -163,13 +159,13 @@ public class Type10LoaderBlockEntity extends BlockEntity
 
     @Override
     public boolean startAutomaticCycle(UUID cannonId, int openDelayTicks) {
-        if (level == null || level.isClientSide || cannonId == null || isBusy() || slots == 0) {
+        if (level == null || level.isClientSide || cannonId == null || isBusy() || rack.slots() == 0) {
             return false;
         }
         long now = level.getGameTime();
-        cycleSlot = highestSlotNumber(slots);
+        selection.pollAdvanced();
+        beginCycle();
         playUntilTick = now + ANIM_TICKS;
-        loadingLocked = true;
         automaticOpenAtTick = now + Math.max(0, openDelayTicks);
         automaticLoadAtTick = now + INSERT_TICKS;
         automaticCloseAtTick = now + CLOSE_BREECH_TICKS;
@@ -202,7 +198,7 @@ public class Type10LoaderBlockEntity extends BlockEntity
         SubLevel containing = Sable.HELPER.getContaining(this);
         Type10LoaderAnimationPayload payload = new Type10LoaderAnimationPayload(
                 worldPosition, containing == null ? null : containing.getUniqueId(),
-                playUntilTick, slots, cycleSlot);
+                playUntilTick, rack.visualTypes(), cycleSlot);
         if (containing instanceof ServerSubLevel subLevel) {
             for (UUID id : subLevel.getTrackingPlayers()) {
                 if (subLevel.getLevel().getPlayerByUUID(id) instanceof ServerPlayer player) {
@@ -233,6 +229,7 @@ public class Type10LoaderBlockEntity extends BlockEntity
     private void serverTick() {
         if (level == null) return;
         long now = level.getGameTime();
+        selection.tick();
         MzLoaderAutomation.track(this);
         if (cannonMountBinding != null && level.hasChunkAt(cannonMountBinding.pos())
                 && !cannonMountBinding.isSameTarget(level)) {
@@ -279,14 +276,17 @@ public class Type10LoaderBlockEntity extends BlockEntity
             }
             automaticPhaseProcessedTick = now;
         }
+        if (!isAnimationPlaying() && !consumePending && !automaticLoadPending && rack.active() >= 0) {
+            rack.finish(false);
+            sync();
+        }
         MzLoaderAutomation.tickBoundLoader(this);
         boolean powered = level.hasNeighborSignal(worldPosition);
         boolean changed = !powerStateInitialized || powered != wasPowered;
-        if (powerStateInitialized && powered && !wasPowered && !isBusy() && slots != 0) {
-            cycleSlot = highestSlotNumber(slots);
+        if (powerStateInitialized && powered && !wasPowered && !isBusy() && rack.slots() != 0) {
+            beginCycle();
             playUntilTick = now + ANIM_TICKS;
             consumePending = true;
-            loadingLocked = true;
             sync();
             syncAnimationStart();
         }
@@ -305,10 +305,9 @@ public class Type10LoaderBlockEntity extends BlockEntity
     @Override
     protected void saveAdditional(CompoundTag tag, HolderLookup.Provider registries) {
         super.saveAdditional(tag, registries);
-        tag.putInt("Slots", slots);
-        ammunition.save(tag);
+        rack.save(tag, registries);
+        selection.save(tag);
         tag.putInt("CycleSlot", cycleSlot);
-        tag.putBoolean("LoadingLocked", loadingLocked);
         tag.putLong("PlayUntilTick", playUntilTick);
         tag.putBoolean("WasPowered", wasPowered);
         tag.putBoolean("PowerStateInitialized", powerStateInitialized);
@@ -327,10 +326,9 @@ public class Type10LoaderBlockEntity extends BlockEntity
     @Override
     protected void loadAdditional(CompoundTag tag, HolderLookup.Provider registries) {
         super.loadAdditional(tag, registries);
-        slots = tag.getInt("Slots") & SLOT_MASK;
-        ammunition.load(tag, slots);
+        rack.load(tag, registries);
+        selection.load(tag);
         cycleSlot = Math.clamp(tag.getInt("CycleSlot"), 0, MAX_LOADED);
-        loadingLocked = slots != 0 && tag.getBoolean("LoadingLocked");
         playUntilTick = tag.getLong("PlayUntilTick");
         wasPowered = tag.getBoolean("WasPowered");
         powerStateInitialized = tag.getBoolean("PowerStateInitialized");
@@ -356,22 +354,41 @@ public class Type10LoaderBlockEntity extends BlockEntity
     public void onDataPacket(Connection net, ClientboundBlockEntityDataPacket packet, HolderLookup.Provider registries) {
         long previous = playUntilTick;
         super.onDataPacket(net, packet, registries);
-        if (playUntilTick > previous) animating = false;
+        if (playUntilTick > previous) {
+            animating = false;
+            playCycleSound(true);
+        }
     }
 
-    public void acceptAnimationSync(long untilTick, int syncedSlots, int syncedCycleSlot) {
+    public void acceptAnimationSync(long untilTick, byte[] types, int syncedCycleSlot) {
         if (level == null || !level.isClientSide || untilTick <= level.getGameTime()
-                || untilTick <= playUntilTick) return;
-        slots = syncedSlots & SLOT_MASK;
+                || untilTick < playUntilTick || types.length != MAX_LOADED) return;
+        if (untilTick == playUntilTick) {
+            playCycleSound(true);
+            return;
+        }
+        rack.loadVisuals(types, 0, syncedCycleSlot - 1);
         cycleSlot = Math.clamp(syncedCycleSlot, 0, MAX_LOADED);
         playUntilTick = untilTick;
         animating = false;
+        playCycleSound(true);
+    }
+
+    private void playCycleSound(boolean fromSync) {
+        if (level != null && level.isClientSide
+                && cycleSound.start(level.getGameTime(), playUntilTick, ANIM_TICKS, fromSync)) {
+            Type10LoaderClientSound.play(this);
+        }
     }
 
     @Override
     public void registerControllers(AnimatableManager.ControllerRegistrar controllers) {
-        controllers.add(new AnimationController<>(this, "loader", 0, this::predicate)
-                .setSoundKeyframeHandler(event -> Type10LoaderClientSound.play(event.getAnimatable())));
+        controllers.add(new AnimationController<Type10LoaderBlockEntity>(this, "loader", 0, this::predicate) {
+            @Override protected double adjustTick(double tick) {
+                double local = super.adjustTick(tick);
+                return getAnimationState() == State.RUNNING && isAnimationPlaying() ? animationElapsed : local;
+            }
+        }.setSoundKeyframeHandler(event -> playCycleSound(false)));
     }
 
     private <E extends GeoBlockEntity> PlayState predicate(AnimationState<E> event) {
@@ -380,7 +397,7 @@ public class Type10LoaderBlockEntity extends BlockEntity
                 event.getController().forceAnimationReset();
                 animating = true;
             }
-            event.getController().setAnimation(LOAD_ANIMATION);
+            event.getController().setAnimation(RawAnimation.begin().thenPlay(animationName(cycleSlot)));
             return PlayState.CONTINUE;
         }
         animating = false;

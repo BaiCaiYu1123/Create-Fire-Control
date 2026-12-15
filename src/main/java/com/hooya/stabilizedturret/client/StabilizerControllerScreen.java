@@ -1,7 +1,7 @@
 package com.hooya.stabilizedturret.client;
 
+import com.hooya.stabilizedturret.client.remote.FireControlFrequencyScreen;
 import com.hooya.stabilizedturret.client.remote.InputChordCapture;
-import com.hooya.stabilizedturret.client.remote.WirelessControllerClient;
 import com.hooya.stabilizedturret.content.bearing.YawLimits;
 import com.hooya.stabilizedturret.content.controller.AircraftRadarAngles;
 import com.hooya.stabilizedturret.content.controller.AircraftRadarCaptureAngles;
@@ -41,6 +41,7 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import net.minecraft.world.item.ItemStack;
 import net.neoforged.neoforge.network.PacketDistributor;
 
 import java.math.BigDecimal;
@@ -63,7 +64,7 @@ public final class StabilizerControllerScreen extends Screen {
     private static final int INPUT_ACTION_COUNT = StabilizerControllerBlockEntity.INPUT_ACTION_COUNT;
     private record InputGroup(String name,int[] actions) {}
     private static final InputGroup[] INPUT_GROUPS = {
-        new InputGroup("air",new int[]{6,16,7,9,10,11,13,FireControlWeaponInputs.WEAPON_VIEW}),
+        new InputGroup("air",new int[]{6,FireControlWeaponInputs.TOGGLE_SEEKER,16,7,9,10,11,13,FireControlWeaponInputs.WEAPON_VIEW}),
         new InputGroup("ground",new int[]{0,15,2,3,StabilizerControllerBlockEntity.INPUT_ACTION_GROUND_TARGET_CYCLE,5}),
         new InputGroup("other",new int[]{12,1,14})
     };
@@ -118,8 +119,6 @@ public final class StabilizerControllerScreen extends Screen {
     private final List<Double> aircraftDistancePresets;
     private int aircraftSearchIndex;
     private int aircraftDistanceIndex;
-    private Action capturingRadarKey;
-    private final InputChordCapture radarCapture = new InputChordCapture();
     private double aircraftRadarMaxAzimuth;
     private double aircraftRadarMaxElevation;
     private double aircraftRadarDogfightAngle;
@@ -177,6 +176,8 @@ public final class StabilizerControllerScreen extends Screen {
     private net.minecraft.nbt.CompoundTag inputState;
     private boolean aircraftWeaponInputs;
     private final net.minecraft.world.item.ItemStack[][] inputFrequencies=new net.minecraft.world.item.ItemStack[INPUT_ACTION_COUNT][2];
+    private final ItemStack[][] radarFrequencies = new ItemStack[AircraftRadarKeys.ACTIONS.size()][2];
+    private AircraftRadarKeys radarKeyboardKeys;
     private final List<OpenControllerPayload.BoundDevice> devices;
     private int devicePage;
     private OpenControllerPayload.BoundDevice pendingUnbind;
@@ -303,9 +304,8 @@ public final class StabilizerControllerScreen extends Screen {
 
     private void openPage(Page requested) {
         stageBearingSettings();
-        capturingRadarKey = null;
         capturingRemoteKey = null;
-        radarCapture.clear();
+        wirelessCapture.clear();
         page = requested;
         scrollOffset = 0.0;
         clearWidgets();
@@ -1133,15 +1133,25 @@ public final class StabilizerControllerScreen extends Screen {
 
     private int inputRowHeight() { return inputTerminalTypes().size()>1?42:22; }
     private List<RemoteControllerCompat.Type> inputTerminalTypes() {
-        return java.util.Arrays.stream(RemoteControllerCompat.Type.values()).filter(this::hasBoundHub).toList();
+        return java.util.Arrays.stream(RemoteControllerCompat.Type.values())
+                .filter(type -> page != Page.RADAR_KEYS || type != RemoteControllerCompat.Type.NORMAL)
+                .filter(this::hasBoundHub).toList();
     }
     private void loadInputState(net.minecraft.nbt.CompoundTag state) {
         inputState=state.copy();wirelessRemoteKeys.clear();
+        var registries = Minecraft.getInstance().level.registryAccess();
         var frequencies=state.getList("Frequencies",net.minecraft.nbt.Tag.TAG_COMPOUND);
         for(int action=0;action<INPUT_ACTION_COUNT;action++) {
             wirelessRemoteKeys.add(state.getCompound("WirelessRemoteKeys").getString(Integer.toString(action)));
             for(int slot=0;slot<2;slot++)inputFrequencies[action][slot]=net.minecraft.world.item.ItemStack.parseOptional(
-                    Minecraft.getInstance().level.registryAccess(),frequencies.getCompound(action).getCompound(slot==0?"First":"Second"));
+                    registries,frequencies.getCompound(action).getCompound(slot==0?"First":"Second"));
+        }
+        radarKeyboardKeys = AircraftRadarKeys.load(state);
+        var radarSettings = state.getCompound(StabilizerControllerBlockEntity.RADAR_INPUT_SETTINGS_TAG);
+        for (int index = 0; index < radarFrequencies.length; index++) {
+            var entry = radarSettings.getCompound(AircraftRadarKeys.ACTIONS.get(index).bindingTag());
+            radarFrequencies[index][0] = ItemStack.parseOptional(registries, entry.getCompound("First"));
+            radarFrequencies[index][1] = ItemStack.parseOptional(registries, entry.getCompound("Second"));
         }
     }
     public void acceptInputState(com.hooya.stabilizedturret.network.FireControlInputsStatePayload payload) {
@@ -1182,16 +1192,15 @@ public final class StabilizerControllerScreen extends Screen {
     private void buildInputRow(int action, int left, int right, int y, List<RemoteControllerCompat.Type> terminals) {
         int frequencyX=right-44-(terminals.size()==1?122:0);
         for(int slot=0;slot<2;slot++) {
-            addRenderableWidget(styledButton(Component.empty(),button->minecraft.setScreen(
-                    new com.hooya.stabilizedturret.client.remote.FireControlFrequencyScreen(this,initial.pos(),action,
-                            inputFrequencies[action][0],inputFrequencies[action][1])),frequencyX+slot*22,y,20,18));
+            addRenderableWidget(styledButton(Component.empty(), button -> openInputFrequency(action),
+                    frequencyX+slot*22,y,20,18));
         }
         for(int index=0;index<terminals.size();index++) {
             var type=terminals.get(index);
             int bw=terminals.size()==1?118:(right-left-(terminals.size()-1)*4)/terminals.size();
             int bx=terminals.size()==1?right-bw:left+index*(bw+4),by=terminals.size()==1?y:y+20;
             if(type==RemoteControllerCompat.Type.WIRELESS) {
-                String key=wirelessRemoteKeys.get(action);
+                String key = inputRemoteKey(type, action);
                 Component value=capturingRemoteKey!=null&&capturingRemoteKey.type()==type&&capturingRemoteKey.action()==action
                         ?wirelessCapture.preview(Component.translatable("screen.create_fire_control.press_key"))
                         :key.isEmpty()?Component.literal("-"):ControllerKeyMappingCompat.displayKey(type,key);
@@ -1202,6 +1211,35 @@ public final class StabilizerControllerScreen extends Screen {
                 Button button=remoteKeyButton(type,action,bx,by,bw);button.setHeight(18);
             }
         }
+    }
+
+    private ItemStack[] inputFrequency(int action) {
+        return action < 0 ? radarFrequencies[radarIndex(action)] : inputFrequencies[action];
+    }
+
+    private void openInputFrequency(int action) {
+        ItemStack[] frequency = inputFrequency(action);
+        if (action >= 0) {
+            minecraft.setScreen(new FireControlFrequencyScreen(this, initial.pos(), action, frequency[0], frequency[1]));
+            return;
+        }
+        minecraft.setScreen(new FireControlFrequencyScreen(this, inputActionLabel(action), frequency[0], frequency[1],
+                (first, second) -> PacketDistributor.sendToServer(new SetFireControlInputPayload(initial.pos(),
+                        radarIndex(action), SetFireControlInputPayload.AIRCRAFT_RADAR_FREQUENCY, "", first, second))));
+    }
+
+    private String inputRemoteKey(RemoteControllerCompat.Type type, int action) {
+        if (action >= 0) {
+            return switch (type) {
+                case NORMAL -> normalRemoteKeys.get(action);
+                case ADVANCED -> advancedRemoteKeys.get(action);
+                case WIRELESS -> wirelessRemoteKeys.get(action);
+            };
+        }
+        Action radarAction = AircraftRadarKeys.ACTIONS.get(radarIndex(action));
+        return type == RemoteControllerCompat.Type.WIRELESS ? radarKeyboardKeys.key(radarAction)
+                : inputState.getCompound(StabilizerControllerBlockEntity.RADAR_INPUT_SETTINGS_TAG)
+                        .getCompound(radarAction.bindingTag()).getString("AdvancedKey");
     }
 
     private int[] weaponInputActions() {
@@ -1224,39 +1262,21 @@ public final class StabilizerControllerScreen extends Screen {
 
     private void buildRadarKeysPage() {
         PanelBounds panel = panelBounds();
+        int left = panel.left + 14;
         int right = contentRight(panel);
         int y = panel.top + 40;
-        AircraftRadarKeys keys = AircraftRadarKeys.load(inputState);
-        for (Action action : AircraftRadarKeys.ACTIONS) {
-            String key = keys.key(action);
-            Component value = action == capturingRadarKey
-                    ? radarCapture.preview(Component.translatable("screen.create_fire_control.press_key"))
-                    : key.isEmpty() ? Component.literal("-")
-                    : ControllerKeyMappingCompat.displayKey(RemoteControllerCompat.Type.WIRELESS, key);
-            addRenderableWidget(styledButton(value, button -> {
-                radarCapture.clear();
-                capturingRadarKey = action;
-                rebuildPage();
-            }, right - 100, y, 100, 20));
-            y += 25;
+        var terminals = inputTerminalTypes();
+        for (int index = 0; index < AircraftRadarKeys.ACTIONS.size(); index++) {
+            buildInputRow(-1 - index, left, right, y, terminals);
+            y += inputRowHeight();
         }
         addRenderableWidget(styledButton(Component.translatable("gui.back"),
-                button -> openPage(Page.INPUTS), right - 106, y + 4, 106, 20));
+                button -> openPage(Page.INPUTS), right - 56, y + 4, 56, 18));
     }
 
-    private void setRadarKey(String channel) {
-        var empty = net.minecraft.world.item.ItemStack.EMPTY;
-        PacketDistributor.sendToServer(new SetFireControlInputPayload(initial.pos(),
-                AircraftRadarKeys.ACTIONS.indexOf(capturingRadarKey), SetFireControlInputPayload.AIRCRAFT_RADAR_KEY,
-                channel, empty, empty));
-        capturingRadarKey = null;
-        radarCapture.clear();
-        rebuildPage();
-    }
-
-    private void finishRadarCapture(String channel) {
-        List<String> keys = radarCapture.release(channel);
-        if (!keys.isEmpty()) setRadarKey(String.join("+", keys));
+    // Radar rows use negative IDs within this screen to keep the existing input IDs intact.
+    private static int radarIndex(int action) {
+        return -1 - action;
     }
 
     private static Component radarKeyLabel(Action action) {
@@ -1271,14 +1291,15 @@ public final class StabilizerControllerScreen extends Screen {
             case SCAN_LEFT -> "key.create_fire_control.radar_scan_left";
             case SCAN_RIGHT -> "key.create_fire_control.radar_scan_right";
             case TOGGLE_POWER -> "key.create_fire_control.radar_toggle_power";
-            case AIM, SLEW_SCAN -> throw new IllegalArgumentException("Radar action is not a key binding");
+            case AIM -> throw new IllegalArgumentException("Radar action is not a key binding");
         };
         return Component.translatable(translation);
     }
 
     private void renderInputRow(GuiGraphics graphics, int action, int left, int frequencyX, int y) {
         graphics.drawString(font,font.plainSubstrByWidth(inputActionLabel(action).getString(),frequencyX-left-6),left,y+5,LABEL_COLOR,false);
-        for(int slot=0;slot<2;slot++)graphics.renderItem(inputFrequencies[action][slot],frequencyX+slot*22+2,y+1);
+        ItemStack[] frequency = inputFrequency(action);
+        for(int slot=0;slot<2;slot++)graphics.renderItem(frequency[slot],frequencyX+slot*22+2,y+1);
     }
 
     private void renderWeaponInputLabels(GuiGraphics graphics) {
@@ -1817,13 +1838,12 @@ public final class StabilizerControllerScreen extends Screen {
             RemoteControllerCompat.Type type, int action, int x, int y, int buttonWidth
     ) {
         boolean bound = hasBoundHub(type);
-        List<String> selected = type == RemoteControllerCompat.Type.ADVANCED
-                ? advancedRemoteKeys : normalRemoteKeys;
+        String key = inputRemoteKey(type, action);
         Component typePrefix = Component.translatable(
                 type == RemoteControllerCompat.Type.ADVANCED ? "screen.create_fire_control.input.terminal_advanced" : "screen.create_fire_control.input.terminal_normal");
         BrassButton result = styledButton(
                 Component.empty().append(typePrefix).append(
-                        remoteKeyText(type, action, selected.get(action), bound)), button -> {
+                        remoteKeyText(type, action, key, bound)), button -> {
             capturingRemoteKey = new RemoteKeyDropdown(type, action, x, y, buttonWidth);
             if (minecraft != null && minecraft.player != null) {
                 minecraft.player.displayClientMessage(
@@ -1834,7 +1854,7 @@ public final class StabilizerControllerScreen extends Screen {
             rebuildPage();
         }, x, y, buttonWidth, 20);
         result.setTooltip(Tooltip.create(
-                remoteBindingTooltip(type, action, selected.get(action), bound)));
+                remoteBindingTooltip(type, action, key, bound)));
         result.active = bound;
         return addRenderableWidget(result);
     }
@@ -1888,10 +1908,18 @@ public final class StabilizerControllerScreen extends Screen {
         return new RemoteKeyDropdownLayout(x, y, menuWidth, menuHeight, columns, cellWidth, cellHeight, gap);
     }
     private void selectRemoteKey(RemoteControllerCompat.Type type, int action, String key) {
-        if(type==RemoteControllerCompat.Type.WIRELESS)PacketDistributor.sendToServer(new com.hooya.stabilizedturret.network.SetFireControlInputPayload(
-                initial.pos(),action,type.ordinal(),key,net.minecraft.world.item.ItemStack.EMPTY,net.minecraft.world.item.ItemStack.EMPTY));
-        else PacketDistributor.sendToServer(new SetRemoteKeyBindingPayload(
-                initial.pos(), action, type == RemoteControllerCompat.Type.ADVANCED, key));
+        if (action < 0) {
+            int kind = type == RemoteControllerCompat.Type.WIRELESS ? SetFireControlInputPayload.AIRCRAFT_RADAR_KEY
+                    : SetFireControlInputPayload.AIRCRAFT_RADAR_ADVANCED_KEY;
+            PacketDistributor.sendToServer(new SetFireControlInputPayload(initial.pos(), radarIndex(action), kind,
+                    key, ItemStack.EMPTY, ItemStack.EMPTY));
+        } else if (type == RemoteControllerCompat.Type.WIRELESS) {
+            PacketDistributor.sendToServer(new SetFireControlInputPayload(initial.pos(), action, type.ordinal(),
+                    key, ItemStack.EMPTY, ItemStack.EMPTY));
+        } else {
+            PacketDistributor.sendToServer(new SetRemoteKeyBindingPayload(
+                    initial.pos(), action, type == RemoteControllerCompat.Type.ADVANCED, key));
+        }
         openRemoteKeyDropdown = null;
         capturingRemoteKey = null;
         rebuildPage();
@@ -1949,7 +1977,8 @@ public final class StabilizerControllerScreen extends Screen {
             String key,
             boolean terminalBound
     ) {
-        Component actionDescription = FireControlWeaponInputs.isSelection(action)
+        Component actionDescription = action < 0 ? inputActionLabel(action)
+                : FireControlWeaponInputs.isSelection(action)
                 ? Component.translatable("screen.create_fire_control.weapon_switch_description", inputActionLabel(action))
                 : Component.translatable("screen.create_fire_control.input.action." + action + ".description");
         Component keyDescription;
@@ -2247,7 +2276,7 @@ public final class StabilizerControllerScreen extends Screen {
             case INPUTS -> new PanelSize(370, 62 + INPUT_GROUPS.length*20 + 66
                     + java.util.Arrays.stream(INPUT_GROUPS).mapToInt(group -> group.actions().length).sum()*inputRowHeight());
             case WEAPON_INPUTS -> new PanelSize(370, 90 + Math.max(1,weaponInputActions().length)*inputRowHeight());
-            case RADAR_KEYS -> new PanelSize(370, 77 + AircraftRadarKeys.ACTIONS.size() * 25);
+            case RADAR_KEYS -> new PanelSize(370, 72 + AircraftRadarKeys.ACTIONS.size() * inputRowHeight());
             case PITCH -> new PanelSize(328, 278);
             case YAW -> new PanelSize(328, 337);
             case VIEW -> new PanelSize(328, 236);
@@ -2527,10 +2556,12 @@ public final class StabilizerControllerScreen extends Screen {
             }
             case RADAR_KEYS -> {
                 PanelBounds panel = panelBounds();
-                int y = panel.top + 45;
-                for (Action action : AircraftRadarKeys.ACTIONS) {
-                    graphics.drawString(font, radarKeyLabel(action), formLeft(panel), y, LABEL_COLOR, false);
-                    y += 25;
+                int left = panel.left + 14;
+                int frequencyX = contentRight(panel) - 44 - (inputTerminalTypes().size() == 1 ? 122 : 0);
+                int y = panel.top + 40;
+                for (int index = 0; index < AircraftRadarKeys.ACTIONS.size(); index++) {
+                    renderInputRow(graphics, -1 - index, left, frequencyX, y);
+                    y += inputRowHeight();
                 }
             }
             case INPUTS -> renderInputLabels(graphics);
@@ -2626,7 +2657,8 @@ public final class StabilizerControllerScreen extends Screen {
     }
 
     private Component inputActionLabel(int action) {
-        return FireControlWeaponInputs.label(action);
+        return action < 0 ? radarKeyLabel(AircraftRadarKeys.ACTIONS.get(radarIndex(action)))
+                : FireControlWeaponInputs.label(action);
     }
 
     private void drawCenteredNoShadow(GuiGraphics graphics, Component text, int centerX, int y, int color) {
@@ -2675,14 +2707,6 @@ public final class StabilizerControllerScreen extends Screen {
 
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
-        if (capturingRadarKey != null) {
-            if (keyCode == 256) {
-                setRadarKey("");
-            } else if (radarCapture.press(RadarKeyHandler.channel(InputConstants.getKey(keyCode, scanCode)))) {
-                rebuildPage();
-            }
-            return true;
-        }
         if (capturingRemoteKey == null) {
             return super.keyPressed(keyCode, scanCode, modifiers);
         }
@@ -2692,7 +2716,7 @@ public final class StabilizerControllerScreen extends Screen {
             return true;
         }
         if(capture.type()==RemoteControllerCompat.Type.WIRELESS) {
-            if(wirelessCapture.press(com.hooya.stabilizedturret.content.remote.ControllerInput.channel(false,keyCode)))rebuildPage();
+            if (wirelessCapture.press(wirelessKeyChannel(capture, keyCode, scanCode))) rebuildPage();
             return true;
         }
         if (keyCode == 259 || keyCode == 261) {
@@ -2716,21 +2740,19 @@ public final class StabilizerControllerScreen extends Screen {
         selectRemoteKey(capture.type(), capture.action(), signal);
         return true;
     }
+    private static String wirelessKeyChannel(RemoteKeyDropdown capture, int key, int scan) {
+        return capture.action() < 0 ? RadarKeyHandler.channel(InputConstants.getKey(key, scan))
+                : ControllerInput.channel(false, key);
+    }
+
     @Override public boolean keyReleased(int key,int scan,int modifiers) {
-        if (capturingRadarKey != null) {
-            finishRadarCapture(RadarKeyHandler.channel(InputConstants.getKey(key, scan)));
-            return true;
-        }
         if(capturingRemoteKey!=null&&capturingRemoteKey.type()==RemoteControllerCompat.Type.WIRELESS) {
-            finishWirelessCapture(com.hooya.stabilizedturret.content.remote.ControllerInput.channel(false,key));return true;
+            finishWirelessCapture(wirelessKeyChannel(capturingRemoteKey, key, scan));
+            return true;
         }
         return super.keyReleased(key,scan,modifiers);
     }
     @Override public boolean mouseReleased(double x,double y,int button) {
-        if (capturingRadarKey != null) {
-            finishRadarCapture(ControllerInput.channel(true, button));
-            return true;
-        }
         if(capturingRemoteKey!=null&&capturingRemoteKey.type()==RemoteControllerCompat.Type.WIRELESS){finishWirelessCapture(com.hooya.stabilizedturret.content.remote.ControllerInput.channel(true,button));return true;}
         return super.mouseReleased(x,y,button);
     }
@@ -2740,10 +2762,6 @@ public final class StabilizerControllerScreen extends Screen {
     }
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
-        if (capturingRadarKey != null) {
-            if (radarCapture.press(ControllerInput.channel(true, button))) rebuildPage();
-            return true;
-        }
         if (capturingRemoteKey != null) {
             RemoteKeyDropdown capture = capturingRemoteKey;
             if(capture.type()==RemoteControllerCompat.Type.WIRELESS){
@@ -2822,14 +2840,6 @@ public final class StabilizerControllerScreen extends Screen {
     public boolean mouseScrolled(
             double mouseX, double mouseY, double scrollX, double scrollY
     ) {
-        if (capturingRadarKey != null) {
-            String channel = ControllerInput.scrollChannel(scrollY);
-            if (radarCapture.press(channel)) {
-                rebuildPage();
-                finishRadarCapture(channel);
-            }
-            return true;
-        }
         if (capturingRemoteKey != null) {
             RemoteKeyDropdown capture = capturingRemoteKey;
             if(capture.type()==RemoteControllerCompat.Type.WIRELESS) {

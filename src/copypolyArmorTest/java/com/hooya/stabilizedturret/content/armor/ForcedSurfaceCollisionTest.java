@@ -74,8 +74,65 @@ class ForcedSurfaceCollisionTest {
         var offsets=new ArrayList<BlockPos>();
         for(int x=0;x<3;x++)for(int y=0;y<2;y++)offsets.add(new BlockPos(x,y,0));
         var cells=ArmorGroupSurface.cut(surface,offsets);
-        for(var offset:offsets)for(int x=1;x<16;x++)for(int z=1;z<16;z++)
-            assertTrue(covered(cells.get(offset).collision(),new Vec3(x,offset.getY()==0?16:0,z)));
+        for (var offset : offsets) {
+            int plane = offset.getY()==0 ? 16 : 0;
+            var cell = cells.get(offset);
+            assertFalse(cell.document().baseFaces().isEmpty(),"Both editors should have the shared panel");
+            assertTrue(cell.document().vertices().stream().allMatch(v -> v.position().y()==plane));
+            for (int x=1;x<16;x++) for (int z=1;z<16;z++)
+                assertTrue(covered(cell.collision(),new Vec3(x,plane,z)));
+        }
+    }
+    @Test void openTubeGetsOppositeSharedCapsAndKeepsItsExteriorOpening() {
+        assertTubeBoundary(false);
+        assertTubeBoundary(true);
+    }
+
+    private static void assertTubeBoundary(boolean partialDivider) {
+        var bounds = new ShapeBounds(32,16,16);
+        var cube = Polyhedron.CUBE;
+        var points = new ArrayList<>(cube.points().stream().map(p -> bounds.point(p.x()*2,p.y(),p.z())).toList());
+        var faces = new ArrayList<>(cube.triangles().stream().filter(t -> points.get(t.a()).x()!=32
+            || points.get(t.b()).x()!=32 || points.get(t.c()).x()!=32).toList());
+        if (partialDivider) {
+            int a = points.size();
+            points.addAll(List.of(bounds.point(16,4,3),bounds.point(16,11,4),bounds.point(16,12,12)));
+            faces.add(new Polyhedron.Triangle(a,a+1,a+2));
+        }
+        var draft = PolyShape.fromGeometry(Polyhedron.uncheckedMesh(points,faces,bounds)).editableMesh();
+        assertThrows(IllegalArgumentException.class,draft::compile);
+        var cells = ArmorGroupSurface.cut(draft,List.of(BlockPos.ZERO,BlockPos.ZERO.east()));
+        var left = PolyShape.fromPacked(cells.get(BlockPos.ZERO).document().packed());
+        var right = PolyShape.fromPacked(cells.get(BlockPos.ZERO.east()).document().packed());
+        if (!partialDivider) assertDoesNotThrow(left::compile);
+        assertThrows(IllegalArgumentException.class,right::compile);
+        for (var side : List.of(left,right)) {
+            var geometry = side.uncheckedGeometry();
+            int plane = side == left ? 16 : 0;
+            double signedArea = 0;
+            for (var t : geometry.triangles()) {
+                var a = geometry.points().get(t.a());
+                var b = geometry.points().get(t.b());
+                var c = geometry.points().get(t.c());
+                if (a.x()==plane && b.x()==plane && c.x()==plane)
+                    signedArea += ((b.y()-a.y())*(c.z()-a.z())-(b.z()-a.z())*(c.y()-a.y()))/2;
+                if (side == right) assertFalse(a.x()==16 && b.x()==16 && c.x()==16);
+            }
+            assertEquals(side==left ? 256 : -256,signedArea,0.01);
+        }
+    }
+    @Test void forcedSurfaceCannotBridgeAnUnselectedCellEvenIfItsCornersAreInside(){
+        var bounds = new ShapeBounds(32,16,32);
+        var builder = PolyShape.builder(bounds);
+        int a = builder.addNormalVertex(8,8,8);
+        int b = builder.addNormalVertex(32,8,16);
+        int c = builder.addNormalVertex(16,8,32);
+        var draft = builder.meshFaces(List.of(new Polyhedron.Triangle(a,b,c))).build();
+        var cells = List.of(BlockPos.ZERO,BlockPos.ZERO.east(),BlockPos.ZERO.south());
+        assertEquals("multi_outside",assertThrows(IllegalArgumentException.class,
+            () -> ArmorGroupSurface.cut(draft,cells)).getMessage());
+        assertEquals(4,ArmorGroupSurface.cut(draft,List.of(BlockPos.ZERO,BlockPos.ZERO.east(),
+            BlockPos.ZERO.south(),BlockPos.ZERO.east().south())).size());
     }
     @Test void aRingKeepsItsCentralPassageWithReversedAndOverlappingFaces(){
         var bounds=new ShapeBounds(48,16,48);var cells=new ArrayList<ArmorGroupGeometry.Cell>();

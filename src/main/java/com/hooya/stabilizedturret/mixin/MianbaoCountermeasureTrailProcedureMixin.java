@@ -9,7 +9,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-/** Managed flares use compact motion/lifetime, bounded client effects and fire-control decoy rules. */
+/** Detached flare visuals do not run the legacy trail procedure. */
 @Pseudo
 @Mixin(targets = "net.mcreator.myfirstmod.procedures.CountermeasureTtrailProcedure",
         remap = false)
@@ -25,7 +25,6 @@ public abstract class MianbaoCountermeasureTrailProcedureMixin {
     ) {
         if (entity == null || (!entity.getPersistentData().getBoolean(MianbaoCountermeasureCompat.TRACKED_TAG)
                 && !entity.getPersistentData().getBoolean("CreateFireControlRemoteVisual"))) return;
-        MianbaoCountermeasureCompat.runManagedTrail(entity);
         ci.cancel();
     }
 }

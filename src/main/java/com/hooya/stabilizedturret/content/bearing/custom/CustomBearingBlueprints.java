@@ -1,9 +1,10 @@
 package com.hooya.stabilizedturret.content.bearing.custom;
 
-import com.mojang.logging.LogUtils;
+import com.hooya.stabilizedturret.StabilizedTurret;
 import com.hooya.stabilizedturret.content.controller.BindingRef;
 import com.hooya.stabilizedturret.content.controller.StabilizerControllerBlockEntity;
 import com.hooya.stabilizedturret.content.display.ConnectedDisplayBlockEntity;
+import com.mojang.logging.LogUtils;
 import com.simibubi.create.content.contraptions.Contraption;
 import dev.rew1nd.sableschematicapi.api.blueprint.BlueprintEntityPlaceContext;
 import dev.rew1nd.sableschematicapi.api.blueprint.BlueprintEntitySaveContext;
@@ -30,13 +31,22 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.UUID;
 
 /** Photomancy owns the plot transforms; bearing attachments and their assembly origins are plot-local. */
 final class CustomBearingBlueprints implements SableBlueprintEvent {
-    // Older Photomancy files store the manifest under this ID.
-    private static final ResourceLocation ID = ResourceLocation.fromNamespaceAndPath(CustomBearings.FLIGHT_CONTROL_MOD_ID, "custom_bearings");
+    private static final ResourceLocation ID = ResourceLocation.fromNamespaceAndPath(StabilizedTurret.MOD_ID, "custom_bearings");
+    private static final ResourceLocation LEGACY_ID = ResourceLocation.fromNamespaceAndPath(CustomBearings.FLIGHT_CONTROL_MOD_ID, "custom_bearings");
+    private static final String BEARINGS = "Bearings";
+    private static final String SOURCE_BEARING = "SourceBearing";
+
+    private record Mount(int parent, long cell) {
+        static Mount read(CompoundTag bearing) {
+            return new Mount(bearing.getInt("Parent"), bearing.getLong("Cell"));
+        }
+    }
 
     static void register() {
         SableBlueprintEventRegistry.register(new CustomBearingBlueprints());
@@ -85,14 +95,14 @@ final class CustomBearingBlueprints implements SableBlueprintEvent {
             var frame = parent == null ? null : frames.get(parent.getUniqueId());
             if (frame != null) saved.add(saveBearing(session, frames, bearing, frame));
         }
-        if (!saved.isEmpty()) data.put("Bearings", saved);
+        if (!saved.isEmpty()) data.put(BEARINGS, saved);
     }
 
     private static CompoundTag saveBearing(BlueprintSaveSession session, Map<UUID, SubLevelSaveFrame> frames,
                                            CustomBearingEntity bearing, SubLevelSaveFrame frame) {
         var tag = new CompoundTag();
         tag.putInt("Parent", frame.blueprintId());
-        tag.putUUID("SourceBearing", bearing.getUUID());
+        tag.putUUID(SOURCE_BEARING, bearing.getUUID());
         tag.putLong("Cell", bearing.cell().subtract(frame.blocksOrigin()).asLong());
         tag.putByte("Face", (byte) bearing.facing().get3DDataValue());
         tag.put("Settings", bearing.settings().save());
@@ -119,8 +129,44 @@ final class CustomBearingBlueprints implements SableBlueprintEvent {
     }
 
     @Override
+    public void onPlaceBeforeBlocks(BlueprintPlaceSession session, CompoundTag data) {
+        // Route the manifests in the placement session before either handler restores entities.
+        var extra = session.globalExtraData();
+        var legacy = extra.getCompound(LEGACY_ID.toString());
+        var legacyBearings = legacy.getList(BEARINGS, Tag.TAG_COMPOUND);
+        if (legacyBearings.isEmpty()) return;
+
+        // Flight Control's older handler shares the old key. Only Fire Control wrote SourceBearing there.
+        boolean legacyHandlerPresent = SableBlueprintEventRegistry.events().stream().anyMatch(event -> LEGACY_ID.equals(event.id()));
+        var bearings = data.getList(BEARINGS, Tag.TAG_COMPOUND);
+        var mounts = new HashSet<Mount>();
+        for (Tag entry : bearings) {
+            var bearing = (CompoundTag) entry;
+            if (bearing.contains("Cell", Tag.TAG_LONG)) mounts.add(Mount.read(bearing));
+        }
+
+        var remaining = new ListTag();
+        for (Tag entry : legacyBearings) {
+            var bearing = (CompoundTag) entry;
+            if (!bearing.contains("Cell", Tag.TAG_LONG)) continue;
+            if (legacyHandlerPresent && !bearing.hasUUID(SOURCE_BEARING)) {
+                remaining.add(bearing);
+            } else if (mounts.add(Mount.read(bearing))) {
+                bearings.add(bearing);
+            }
+        }
+        // A previously duplicated mount can have a record from each mod.
+        remaining.removeIf(entry -> mounts.contains(Mount.read((CompoundTag) entry)));
+        legacy.put(BEARINGS, remaining);
+        if (!bearings.isEmpty()) {
+            data.put(BEARINGS, bearings);
+            extra.put(ID.toString(), data);
+        }
+    }
+
+    @Override
     public void onPlaceAfterBlocks(BlueprintPlaceSession session, CompoundTag data) {
-        var bearings = data.getList("Bearings", Tag.TAG_COMPOUND);
+        var bearings = data.getList(BEARINGS, Tag.TAG_COMPOUND);
         if (bearings.isEmpty()) return;
         var owners = CustomBearings.flightControlInstalled()
                 ? CustomBearingFlightBlueprints.findOwners(session) : Map.<BlockPos, BlockEntity>of();
@@ -160,7 +206,7 @@ final class CustomBearingBlueprints implements SableBlueprintEvent {
         ensureChunk(parent, support);
         if (Sable.HELPER.getContaining(level, cell) == parent) ensureChunk(parent, cell);
         var bearing = new CustomBearingEntity(CustomBearings.SURFACE.get(), level);
-        if (tag.hasUUID("SourceBearing")) bearing.setUUID(session.allocateMappedUuid(tag.getUUID("SourceBearing")));
+        if (tag.hasUUID(SOURCE_BEARING)) bearing.setUUID(session.allocateMappedUuid(tag.getUUID(SOURCE_BEARING)));
         bearing.mount(cell, face);
         bearing.setSettings(CustomBearingSettings.load(tag.getCompound("Settings")));
         BlockPos root = origin.offset(BlockPos.of(tag.getLong("Root")));

@@ -68,6 +68,8 @@ if advanced.is_file():
         model = json.loads(jar.read('assets/create_tweaked_controllers/models/item/tweaked_linked_controller/item.json'))
     path = ROOT / 'src/main/resources/assets/create_fire_control/models/item/wireless_controller.json'
     data = json.loads(path.read_text(encoding='utf-8'))
+    # Keep the inventory framing fitted to the keyboard model.
+    model['display']['gui'] = data['display']['gui']
     data['display'] = model['display']
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
 print('Prepared zh_cn/en_us/ru_ru controller resources and model transforms.')

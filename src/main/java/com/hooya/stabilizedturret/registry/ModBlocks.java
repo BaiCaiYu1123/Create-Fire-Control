@@ -12,6 +12,7 @@ import com.hooya.stabilizedturret.content.loader.AzLoaderBlock;
 import com.hooya.stabilizedturret.content.loader.MzLoaderBlock;
 import com.hooya.stabilizedturret.content.magazine.FoldingMagazineBlock;
 import com.hooya.stabilizedturret.content.magazine.FoldingMagazineSpaceBlock;
+import com.hooya.stabilizedturret.content.magazine.FoldingMagazineOffsetSpaceBlock;
 import com.hooya.stabilizedturret.content.missile.Df26BallisticMissileBlock;
 import com.hooya.stabilizedturret.content.turbine.GasTurbineBlock;
 import net.minecraft.world.level.block.Block;
@@ -81,12 +82,15 @@ public final class ModBlocks {
                     .noOcclusion().strength(5.0F).sound(SoundType.METAL).pushReaction(PushReaction.BLOCK)));
 
     public static final DeferredBlock<MzLoaderBlock> MZ_LOADER = REGISTER.register(
-            "mz_loader",
-            () -> new MzLoaderBlock(BlockBehaviour.Properties.of()
-                    .noOcclusion()
-                    .strength(4.0F)
-                    .sound(SoundType.METAL))
-    );
+            "mz_loader", ModBlocks::mzLoader);
+
+    public static final DeferredBlock<MzLoaderBlock> MZ_LOADER_NEW = REGISTER.register(
+            "mz_loader_new", ModBlocks::mzLoader);
+
+    private static MzLoaderBlock mzLoader() {
+        return new MzLoaderBlock(BlockBehaviour.Properties.of()
+                .noOcclusion().strength(4.0F).sound(SoundType.METAL));
+    }
 
     public static final DeferredBlock<Type10LoaderBlock> TYPE_10_LOADER = REGISTER.register(
             "type_10_loader", () -> new Type10LoaderBlock(BlockBehaviour.Properties.of()
@@ -115,10 +119,15 @@ public final class ModBlocks {
             "folding_magazine", () -> new FoldingMagazineBlock(BlockBehaviour.Properties.of()
                     .strength(3.0F, 6.0F).sound(SoundType.METAL).noOcclusion().dynamicShape().pushReaction(PushReaction.BLOCK)));
     public static final DeferredBlock<FoldingMagazineSpaceBlock> FOLDING_MAGAZINE_SPACE = REGISTER.register(
-            "folding_magazine_space", () -> new FoldingMagazineSpaceBlock(BlockBehaviour.Properties.of()
-                    .strength(-1.0F, 3_600_000.0F).noLootTable().noOcclusion().dynamicShape()
-                    .isSuffocating((state, level, pos) -> false).isViewBlocking((state, level, pos) -> false)
-                    .pushReaction(PushReaction.BLOCK)));
+            "folding_magazine_space", () -> new FoldingMagazineSpaceBlock(magazineSpaceProperties()));
+    public static final DeferredBlock<FoldingMagazineOffsetSpaceBlock> FOLDING_MAGAZINE_OFFSET_SPACE = REGISTER.register(
+            "folding_magazine_offset_space", () -> new FoldingMagazineOffsetSpaceBlock(magazineSpaceProperties()));
+
+    private static BlockBehaviour.Properties magazineSpaceProperties() {
+        return BlockBehaviour.Properties.of().strength(-1.0F, 3_600_000.0F).noLootTable().noOcclusion().dynamicShape()
+                .isSuffocating((state, level, pos) -> false).isViewBlocking((state, level, pos) -> false)
+                .pushReaction(PushReaction.BLOCK);
+    }
 
     private ModBlocks() {
     }

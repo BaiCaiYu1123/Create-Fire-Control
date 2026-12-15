@@ -1,5 +1,7 @@
 package com.hooya.stabilizedturret.content.bearing.custom;
 
+import dev.ryanhcode.sable.api.SubLevelHelper;
+import dev.ryanhcode.sable.api.block.BlockEntitySubLevelActor;
 import dev.ryanhcode.sable.api.sublevel.ServerSubLevelContainer;
 import dev.ryanhcode.sable.api.sublevel.SubLevelContainer;
 import dev.ryanhcode.sable.companion.math.Pose3d;
@@ -31,6 +33,8 @@ import org.junit.jupiter.api.io.TempDir;
 import org.joml.Vector2i;
 
 import java.util.BitSet;
+import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
@@ -111,6 +115,82 @@ class CustomBearingMountTest {
         assertEquals(mount, migrated.getCompound("Mount"));
         assertEquals(assembly, migrated.getCompound("Assembly"));
         assertEquals(save.getLong("Owner"), migrated.getLong("Owner"));
+    }
+
+    @Test
+    void savedPhysicalBearingsJoinTheSableChainInBothDirections() throws ReflectiveOperationException {
+        Level level = mock(Level.class, withSettings().extraInterfaces(SubLevelContainerHolder.class));
+        var container = mock(SubLevelContainer.class);
+        when(((SubLevelContainerHolder) level).sable$getPlotContainer()).thenReturn(container);
+        var parent = connectionBody(level, container);
+        var child = connectionBody(level, container);
+        var grandchild = connectionBody(level, container);
+        var outer = createBearing(level);
+        restorePhysicalConnection(outer, parent, child, BlockPos.ZERO);
+        var inner = createBearing(level);
+        restorePhysicalConnection(inner, child, grandchild, BlockPos.ZERO.above());
+
+        assertEquals(Set.of(parent), Set.copyOf(SubLevelHelper.getConnectedChain(parent)));
+        outer.setIndexed(true);
+        inner.setIndexed(true);
+        assertEquals(Set.of(parent, child, grandchild), Set.copyOf(SubLevelHelper.getConnectedChain(parent)));
+        assertEquals(Set.of(parent, child, grandchild), Set.copyOf(SubLevelHelper.getConnectedChain(grandchild)));
+        assertEquals(List.of(child), CustomBearingConnections.children(parent));
+        assertEquals(List.of(grandchild), CustomBearingConnections.children(child));
+        assertTrue(CustomBearingConnections.children(grandchild).isEmpty());
+
+        when(container.getSubLevel(grandchild.getUniqueId())).thenReturn(null);
+        assertTrue(CustomBearingConnections.children(child).isEmpty());
+        assertEquals(Set.of(parent, child), Set.copyOf(SubLevelHelper.getConnectedChain(parent)));
+        when(container.getSubLevel(grandchild.getUniqueId())).thenReturn(grandchild);
+        assertEquals(Set.of(parent, child, grandchild), Set.copyOf(SubLevelHelper.getConnectedChain(parent)));
+
+        SubLevel newParent = connectionBody(level, container);
+        restorePhysicalConnection(outer, newParent, child, BlockPos.ZERO.north());
+        assertTrue(CustomBearingConnections.children(parent).isEmpty());
+        assertEquals(List.of(child), CustomBearingConnections.children(newParent));
+        assertEquals(Set.of(parent), Set.copyOf(SubLevelHelper.getConnectedChain(parent)));
+        assertEquals(Set.of(newParent, child, grandchild), Set.copyOf(SubLevelHelper.getConnectedChain(grandchild)));
+
+        outer.clearAssembly();
+        assertEquals(Set.of(child, grandchild), Set.copyOf(SubLevelHelper.getConnectedChain(grandchild)));
+        inner.setSettings(inner.settings().withMode(CustomBearingSettings.Mode.DYNAMIC));
+        assertEquals(Set.of(grandchild), Set.copyOf(SubLevelHelper.getConnectedChain(grandchild)));
+        inner.setSettings(inner.settings().withMode(CustomBearingSettings.Mode.PHYSICAL));
+        assertEquals(Set.of(child, grandchild), Set.copyOf(SubLevelHelper.getConnectedChain(grandchild)));
+        inner.setIndexed(false);
+        assertEquals(Set.of(grandchild), Set.copyOf(SubLevelHelper.getConnectedChain(grandchild)));
+        outer.setIndexed(false);
+    }
+
+    private static SubLevel connectionBody(Level level, SubLevelContainer container) {
+        var body = mock(SubLevel.class);
+        var plot = mock(LevelPlot.class);
+        var id = UUID.randomUUID();
+        when(body.getLevel()).thenReturn(level);
+        when(body.getUniqueId()).thenReturn(id);
+        when(body.getPlot()).thenReturn(plot);
+        when(container.getSubLevel(id)).thenReturn(body);
+        when(plot.getBlockEntityActors()).thenReturn(List.of(new BlockEntitySubLevelActor() {
+            @Override
+            public Iterable<SubLevel> sable$getConnectionDependencies() {
+                return CustomBearingConnections.dependencies(body);
+            }
+        }));
+        return body;
+    }
+
+    private static void restorePhysicalConnection(CustomBearingEntity bearing, SubLevel parent, SubLevel child, BlockPos cell) {
+        var mount = new CompoundTag();
+        mount.putLong("Cell", cell.asLong());
+        mount.putUUID("Parent", parent.getUniqueId());
+        var assembly = new CompoundTag();
+        assembly.putUUID("Id", child.getUniqueId());
+        var save = new CompoundTag();
+        save.put("Mount", mount);
+        save.put("Assembly", assembly);
+        save.put("Configuration", CustomBearingSettings.DEFAULT.withMode(CustomBearingSettings.Mode.PHYSICAL).save());
+        bearing.readAdditionalSaveData(save);
     }
 
     @Test

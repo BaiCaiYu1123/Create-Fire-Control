@@ -8,7 +8,6 @@ import com.hooya.stabilizedturret.copypoly.geometry.Polyhedron;
 import com.hooya.stabilizedturret.copypoly.api.PolyShape;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.RegistryFriendlyByteBuf;
-import net.minecraft.network.VarInt;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.inventory.MenuType;
 import net.minecraft.world.entity.player.*;
@@ -17,20 +16,7 @@ import net.minecraft.world.item.ItemStack;
 
 public class PolyMenu extends AbstractContainerMenu {
     public static final int MULTI_EDIT_BUTTON = 1;
-    protected static final int MAX_OPEN_BYTES = 32600;
 
-    public static void requireOpenableDocument(PolyShape document) {
-        // Position and revision precede/follow the graph in the NeoForge menu data.
-        if (13 + packedGraphBytes(document.packed()) > MAX_OPEN_BYTES) {
-            throw new IllegalArgumentException("multi_complex");
-        }
-    }
-
-    protected static int packedGraphBytes(int[] data) {
-        int bytes = VarInt.getByteSize(data.length);
-        for (int value : data) bytes += VarInt.getByteSize(value);
-        return bytes;
-    }
     @FunctionalInterface
     public interface MultiEditor { void open(ServerPlayer player, PolyMenu menu); }
     private static MultiEditor multiEditor;

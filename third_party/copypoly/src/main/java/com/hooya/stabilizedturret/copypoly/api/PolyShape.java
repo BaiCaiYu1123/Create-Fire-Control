@@ -8,6 +8,7 @@ import com.hooya.stabilizedturret.copypoly.geometry.Polyhedron;
 import com.hooya.stabilizedturret.copypoly.geometry.MeshOpenings;
 import com.hooya.stabilizedturret.copypoly.geometry.ShapeBounds;
 import com.hooya.stabilizedturret.copypoly.geometry.RegionVertexRemoval;
+import net.minecraft.world.phys.Vec3;
 import java.util.*;
 import java.util.function.UnaryOperator;
 
@@ -20,7 +21,10 @@ import java.util.function.UnaryOperator;
 public final class PolyShape {
     public static final int MAX_CONNECTIONS=ShapeBounds.BLOCK.maxLinks();
     public static final int MAX_PACKED = maxPacked(ShapeBounds.BLOCK);
-    public static int maxPacked(ShapeBounds bounds) { return 8 + 8 * bounds.maxPoints() + 3 * bounds.maxTriangles() + 2 * bounds.maxLinks(); }
+    public static int maxPacked(ShapeBounds bounds) {
+        return 9 + 8 * bounds.maxMeshPoints() + 2 * bounds.maxLinks()
+            + (13 + (FaceAppearance.MAX_MATERIAL_LENGTH + 3) / 4) * bounds.maxTriangles() + SurfaceMaterials.maxPacked(bounds);
+    }
     public record Vertex(int id,Polyhedron.Point position,VertexType type) {
         public Vertex { Objects.requireNonNull(position);Objects.requireNonNull(type);if(id<0 || id>1_000_000)throw invalid(); }
     }
@@ -28,23 +32,58 @@ public final class PolyShape {
     public enum PendingReason { NEEDS_CONNECTIONS, TARGET_NOT_ACTIVE, INVALID_BOUNDARY, INVALID_SURFACE }
     public record Compilation(Polyhedron geometry,Set<Integer> activeCustomVertices,Map<Integer,PendingReason> pending) {}
     private final List<Vertex> vertices;
+    private final int editableVertexCount;
     private final List<Connection> connections;
     private final List<Polyhedron.Triangle> baseFaces;
     private final boolean fixedBase,managed,manualMesh,lineMesh;
     private final Map<Integer,Polyhedron.Point> referencePositions;
+    private final Map<Polyhedron.Triangle,FaceAppearance> appearances;
+    private final SurfaceMaterials materials;
+    // Only while moving controls through a hull change. Never serialize an invalid face key.
+    private final PolyShape materialOrigin;
     private final int nextId;
     private final ShapeBounds bounds;
     private volatile Compilation cached;
     private volatile SurfaceNetwork.Result cachedLines;
+    private volatile List<FaceAppearance.Surface> localPaint;
 
     private PolyShape(List<Vertex> vertices,List<Connection> connections,List<Polyhedron.Triangle> baseFaces,
                       boolean fixedBase,int nextId,boolean managed,boolean manualMesh,boolean lineMesh,
                       Map<Integer,Polyhedron.Point> referencePositions,ShapeBounds bounds) {
+        this(vertices,connections,baseFaces,fixedBase,nextId,managed,manualMesh,lineMesh,referencePositions,bounds,Map.of());
+    }
+
+    private PolyShape(List<Vertex> vertices,List<Connection> connections,List<Polyhedron.Triangle> baseFaces,
+                      boolean fixedBase,int nextId,boolean managed,boolean manualMesh,boolean lineMesh,
+                      Map<Integer,Polyhedron.Point> referencePositions,ShapeBounds bounds,
+                      Map<Polyhedron.Triangle,FaceAppearance> appearances) {
+        this(vertices,connections,baseFaces,fixedBase,nextId,managed,manualMesh,lineMesh,referencePositions,bounds,
+            appearances,SurfaceMaterials.EMPTY);
+    }
+
+    private PolyShape(List<Vertex> vertices,List<Connection> connections,List<Polyhedron.Triangle> baseFaces,
+                      boolean fixedBase,int nextId,boolean managed,boolean manualMesh,boolean lineMesh,
+                      Map<Integer,Polyhedron.Point> referencePositions,ShapeBounds bounds,
+                      Map<Polyhedron.Triangle,FaceAppearance> appearances,SurfaceMaterials materials) {
+        this(vertices,connections,baseFaces,fixedBase,nextId,managed,manualMesh,lineMesh,referencePositions,
+            bounds,appearances,materials,null);
+    }
+
+    private PolyShape(List<Vertex> vertices,List<Connection> connections,List<Polyhedron.Triangle> baseFaces,
+                      boolean fixedBase,int nextId,boolean managed,boolean manualMesh,boolean lineMesh,
+                      Map<Integer,Polyhedron.Point> referencePositions,ShapeBounds bounds,
+                      Map<Polyhedron.Triangle,FaceAppearance> appearances,SurfaceMaterials materials,PolyShape materialOrigin) {
+        this.materialOrigin=materialOrigin;
+        materials.requireFits(bounds);
         this.bounds = bounds;
+        this.appearances = Map.copyOf(appearances);
+        this.materials=materials;
         this.vertices=List.copyOf(vertices);this.connections=List.copyOf(connections);this.baseFaces=List.copyOf(baseFaces);
         this.fixedBase=fixedBase;this.nextId=nextId;this.managed=managed;this.manualMesh=manualMesh;this.lineMesh=lineMesh;this.referencePositions=Map.copyOf(referencePositions);
-        if(vertices.size()>bounds.maxPoints() || connections.size()>bounds.maxLinks() || baseFaces.size()>bounds.maxTriangles() || nextId<0 || nextId>1_000_001)throw invalid();
+        editableVertexCount = countEditable(this.vertices);
+        if(vertices.size()>bounds.maxMeshPoints() || editableVertexCount>bounds.maxPoints() || connections.size()>bounds.maxLinks() || baseFaces.size()>bounds.maxTriangles() || nextId<0 || nextId>1_000_001)throw invalid();
         vertices.forEach(v -> bounds.require(v.position));
+        if (!manualMesh && vertices.stream().anyMatch(v -> !v.type.editable())) throw invalid();
         referencePositions.values().forEach(bounds::require);
         Map<Integer,Vertex> ids=new HashMap<>();
         for(Vertex vertex:vertices)if(vertex.id>=nextId || ids.put(vertex.id,vertex)!=null)throw invalid();
@@ -54,15 +93,185 @@ public final class PolyShape {
         if(!fixedBase && !baseFaces.isEmpty())throw invalid();
         if(lineMesh && (!fixedBase || manualMesh || !referencePositions.keySet().equals(ids.keySet())))throw invalid();
         if(!lineMesh && !referencePositions.isEmpty())throw invalid();
+        if (!appearances.isEmpty() && (!manualMesh || !baseFaces.stream().map(FaceAppearance::key)
+                .collect(java.util.stream.Collectors.toSet()).containsAll(appearances.keySet()))) throw invalid();
     }
     private static IllegalArgumentException invalid(){return new IllegalArgumentException("graph");}
     public List<Vertex> vertices(){return vertices;}
+    public int editableVertexCount(){return editableVertexCount;}
+    private static int countEditable(List<Vertex> vertices){return (int)vertices.stream().filter(v -> v.type.editable()).count();}
     public List<Connection> connections(){return connections;}
     public List<Polyhedron.Triangle> baseFaces(){return baseFaces;}
     public boolean hasExplicitBaseFaces(){return fixedBase;}
     public boolean managed(){return managed;}
     public boolean manualMesh(){return manualMesh;}
     public boolean lineMesh(){return lineMesh;}
+    public boolean hasFaceAppearances() { return !appearances.isEmpty() || !materials.paints().isEmpty(); }
+    public FaceAppearance appearance(Polyhedron.Triangle face) {
+        var key=FaceAppearance.key(face);
+        for (var paint : materials.paints().reversed()) {
+            var tile=paint.tile();
+            if (!tile.face().equals(key)) continue;
+            if (!tile.full()) break;
+            var mapping=paint.surface(SurfaceMaterials.Point::coordinates);
+            return new FaceAppearance(paint.appearance().material(),mapping.projectedUv(SurfaceMaterials.Point.A.coordinates()),
+                mapping.projectedUv(SurfaceMaterials.Point.B.coordinates()),mapping.projectedUv(SurfaceMaterials.Point.C.coordinates()));
+        }
+        return appearances.get(key);
+    }
+    public FaceAppearance legacyAppearance(Polyhedron.Triangle face) { return appearances.get(FaceAppearance.key(face)); }
+    public SurfaceMaterials materials() { return materials; }
+
+    public List<FaceAppearance.Surface> appearanceSurfaces(Vec3 offset) {
+        if (!hasFaceAppearances()) return List.of();
+        if (!offset.equals(Vec3.ZERO)) return buildAppearanceSurfaces(offset);
+        var known=localPaint;
+        if (known!=null) return known;
+        var built=buildAppearanceSurfaces(Vec3.ZERO);
+        localPaint=built;
+        return built;
+    }
+
+    private List<FaceAppearance.Surface> buildAppearanceSurfaces(Vec3 offset) {
+        Map<Integer,Vec3> points = worldPoints(offset);
+        if (materials.paints().isEmpty()) return legacyAppearanceSurfaces(points);
+        var result=new ArrayList<>(legacyAppearanceSurfaces(points));
+        result.addAll(materials.worldPaint(points::get));
+        return List.copyOf(result);
+    }
+
+    public List<FaceAppearance.Surface> materialPaint(Vec3 offset) {
+        return materials.paints().isEmpty() ? List.of() : materials.worldPaint(worldPoints(offset)::get);
+    }
+
+    private List<FaceAppearance.Surface> legacyAppearanceSurfaces(Map<Integer,Vec3> points) {
+        if (appearances.isEmpty()) return List.of();
+        return baseFaces.stream().map(FaceAppearance::key).filter(appearances::containsKey)
+            .map(face -> new FaceAppearance.Surface(points.get(face.a()),points.get(face.b()),points.get(face.c()),appearances.get(face)))
+            .toList();
+    }
+
+    public List<SurfaceMaterials.WorldStroke> materialStrokes(Vec3 offset) {
+        return materials.strokes().isEmpty() ? List.of() : materials.worldStrokes(worldPoints(offset)::get);
+    }
+
+    public PolyShape withMaterials(SurfaceMaterials replacement) {
+        if (materials.equals(replacement)) return this;
+        if (!replacement.empty() && !surfaceKeys().containsAll(replacement.faces())) throw invalid();
+        return replaceMaterials(appearances,replacement);
+    }
+
+    public PolyShape withProjectedMaterials(List<SurfaceMaterials.WorldStroke> strokes,
+                                            List<FaceAppearance.Surface> paints, Vec3 offset) {
+        return replaceMaterials(Map.of(),projectMaterials(strokes,paints,offset));
+    }
+
+    public PolyShape withProjectedStrokes(List<SurfaceMaterials.WorldStroke> strokes, Vec3 offset) {
+        return withMaterials(new SurfaceMaterials(projectMaterials(strokes,List.of(),offset).strokes(),materials.paints()));
+    }
+
+    private SurfaceMaterials projectMaterials(List<SurfaceMaterials.WorldStroke> strokes,
+                                              List<FaceAppearance.Surface> paints, Vec3 offset) {
+        if (strokes.isEmpty() && paints.isEmpty()) return SurfaceMaterials.EMPTY;
+        return SurfaceMaterials.project(bounds,surfaceTriangles(),worldPoints(offset)::get,strokes,paints);
+    }
+
+    private PolyShape replaceMaterials(Map<Polyhedron.Triangle,FaceAppearance> styles,SurfaceMaterials replacement) {
+        return replaceMaterials(styles,replacement,null);
+    }
+
+    private PolyShape replaceMaterials(Map<Polyhedron.Triangle,FaceAppearance> styles,SurfaceMaterials replacement,PolyShape origin) {
+        if (appearances.equals(styles) && materials.equals(replacement) && materialOrigin==origin) return this;
+        var result=new PolyShape(vertices,connections,baseFaces,fixedBase,nextId,true,manualMesh,lineMesh,
+            referencePositions,bounds,styles,replacement,origin);
+        result.cached=cached;
+        result.cachedLines=cachedLines;
+        if (localPaint!=null && samePaint(result)) result.localPaint=localPaint;
+        return result;
+    }
+
+    private Set<Polyhedron.Triangle> surfaceKeys() {
+        return surfaceTriangles().stream().map(FaceAppearance::key).collect(java.util.stream.Collectors.toSet());
+    }
+
+    private PolyShape carryMaterialsTo(PolyShape next) {
+        return carryMaterialsTo(next,false);
+    }
+
+    private PolyShape carryMaterialsTo(PolyShape next,boolean moving) {
+        if (moving && materialOrigin!=null) return materialOrigin.carryMaterialsTo(next,true);
+        if (materials.empty()) return next;
+        var origin=moving ? this : null;
+        Set<Polyhedron.Triangle> keys;
+        try {
+            keys=next.surfaceKeys();
+        } catch (IllegalArgumentException unfinished) {
+            return next.replaceMaterials(next.appearances,SurfaceMaterials.EMPTY,origin);
+        }
+        if (keys.containsAll(materials.faces())) return next.replaceMaterials(next.appearances,materials);
+        var before=worldPoints(Vec3.ZERO);
+        // When a diagonal flips, clip on the original flat patch first. The new
+        // barycentric coordinates then follow the moved vertices even on a folded patch.
+        var after=moving ? before : next.worldPoints(Vec3.ZERO);
+        var transferred=materials.transfer(bounds,surfaceKeys(),keys,id -> after.getOrDefault(id,before.get(id)),after::get);
+        return next.replaceMaterials(next.appearances,transferred,origin);
+    }
+
+    public PolyShape withFaceAppearances(List<FaceAppearance.Surface> source, Vec3 offset) {
+        if (source.isEmpty()) return this;
+        var mesh = editableMesh();
+        var builder = mesh.toBuilder();
+        Map<Integer,Vec3> points = mesh.worldPoints(offset);
+        Set<FaceAppearance.Surface> seams = new LinkedHashSet<>();
+        for (var face : mesh.baseFaces) {
+            var a=points.get(face.a());var b=points.get(face.b());var c=points.get(face.c());
+            if (FaceAppearance.sample(source,a,b,c)!=null) continue;
+            for (var painted : source) if (painted.overlaps(a,b,c)) seams.add(painted);
+        }
+        if (!seams.isEmpty()) {
+            var edges = new LinkedHashMap<Set<Vec3>,List<TextureEdge>>();
+            for (var paint : source) {
+                var corners = paint.corners();
+                for (int i=0;i<3;i++) {
+                    var a=corners.get(i);var b=corners.get((i+1)%3);
+                    if (a.equals(b)) continue;
+                    var edge=new TextureEdge(paint,a,b,corners.get((i+2)%3));
+                    edges.computeIfAbsent(Set.of(a,b),key -> new ArrayList<>()).add(edge);
+                }
+            }
+            for (var members : edges.values()) {
+                var edge=members.stream().filter(e -> seams.contains(e.paint)).findFirst().orElse(null);
+                if (edge==null) continue;
+                if (members.size()==2 && members.get(0).continuousWith(members.get(1))) continue;
+                builder.splitTextureBoundary(edge.start,edge.end,edge.paint.normal(),points,offset);
+            }
+        }
+        boolean changed = false;
+        for (var face : builder.faces) {
+            var style = FaceAppearance.sample(source, points.get(face.a()), points.get(face.b()), points.get(face.c()));
+            if (style == null) continue;
+            builder.paint(face, style);
+            changed = true;
+        }
+        return changed ? builder.build() : this;
+    }
+
+    private record TextureEdge(FaceAppearance.Surface paint,Vec3 start,Vec3 end,Vec3 opposite) {
+        boolean continuousWith(TextureEdge other) {
+            var across=paint.normal().cross(end.subtract(start));
+            return across.dot(opposite.subtract(start))*across.dot(other.opposite.subtract(start))<0
+                && paint.sameMapping(other.paint);
+        }
+    }
+
+    private Map<Integer,Vec3> worldPoints(Vec3 offset) {
+        Map<Integer,Vec3> points = new HashMap<>();
+        for (var vertex : vertices) {
+            var p = vertex.position;
+            points.put(vertex.id, new Vec3(p.x()/16, p.y()/16, p.z()/16).add(offset));
+        }
+        return points;
+    }
     public Vertex vertex(int id){return vertices.stream().filter(v->v.id==id).findFirst().orElseThrow(PolyShape::invalid);}
     public List<Integer> targets(int id){return lineMesh || manualMesh?connections.stream().filter(c->c.source==id || c.target==id).map(c->c.source==id?c.target:c.source).toList():connections.stream().filter(c->c.source==id).map(Connection::target).toList();}
     public boolean isDrawnEdge(int a,int b){return lineMesh?lines().cutSegments().contains(edge(a,b)):connections.stream().anyMatch(c->edge(c.source,c.target)==edge(a,b));}
@@ -90,7 +299,8 @@ public final class PolyShape {
                 var builder=source.toBuilder().meshFaces(repaired.stream().map(t->new Polyhedron.Triangle(
                     vertices.get(t.a()).id,vertices.get(t.b()).id,vertices.get(t.c()).id)).toList());
                 for(var link:source.connections)builder.guide(link.source,link.target);
-                var candidate=builder.build();candidate.compile();
+                var candidate=builder.build().withFaceAppearances(source.legacyAppearanceSurfaces(source.worldPoints(Vec3.ZERO)),Vec3.ZERO);
+                candidate.compile();
                 return candidate;
             } catch(IllegalArgumentException ambiguous) { return this; }
         }
@@ -216,7 +426,7 @@ public final class PolyShape {
                 for (int i = 0; i < vertices.size(); i++) {
                     if (vertices.get(i).type == VertexType.NORMAL) keep.add(i);
                 }
-                return simplifiedKeeping(keep, List.of(), geometry);
+                return simplifiedKeeping(keep,List.of(),geometry,Map.of());
             }
             // The convex hull already omits interior, coplanar and collinear controls.
             var normal = vertices.stream().filter(v -> v.type == VertexType.NORMAL).map(Vertex::position).toList();
@@ -226,14 +436,18 @@ public final class PolyShape {
             for (int i = 0; i < vertices.size(); i++) {
                 if (vertices.get(i).type == VertexType.NORMAL && corners.remove(vertices.get(i).position)) keep.add(i);
             }
-            return simplifiedKeeping(keep, List.of(), geometry);
+            return simplifiedKeeping(keep,List.of(),geometry,Map.of());
         }
 
         var points = vertices.stream().map(Vertex::position).toList();
         var indexedSurface = !geometry.closed() && manualMesh
             ? baseFaces.stream().map(t -> new Polyhedron.Triangle(indices.get(t.a()),indices.get(t.b()),indices.get(t.c()))).toList()
             : geometry.triangles();
-        var simplified = RegionVertexRemoval.simplify(points,indexedSurface,keep);
+        var styles = new HashMap<>(appearances);
+        var texturePoints = appearances.isEmpty()?Map.<Integer,Vec3>of():worldPoints(Vec3.ZERO);
+        var simplified = RegionVertexRemoval.simplify(points,indexedSurface,keep,
+            (incident,replacement) -> styles.isEmpty()
+                || simplifyAppearance(incident,replacement,styles,texturePoints));
         if (lineMesh || !manualMesh && !connections.isEmpty()) {
             // Both the restored reference and the current surface must tolerate a removal.
             for (int i = 0; i < points.size(); i++) if (!simplified.removed().contains(i)) keep.add(i);
@@ -252,12 +466,40 @@ public final class PolyShape {
         if (simplified.removed().isEmpty()) return this;
         Set<Integer> retained = new HashSet<>();
         for (int i = 0; i < vertices.size(); i++) if (!simplified.removed().contains(i)) retained.add(i);
-        var simplifiedFaces = simplified.faces().stream().map(t -> new Polyhedron.Triangle(
-            vertices.get(t.a()).id,vertices.get(t.b()).id,vertices.get(t.c()).id)).toList();
-        return simplifiedKeeping(retained,simplifiedFaces,geometry);
+        var simplifiedFaces = simplified.faces().stream().map(this::vertexIds).toList();
+        return simplifiedKeeping(retained,simplifiedFaces,geometry,styles);
     }
 
-    private PolyShape simplifiedKeeping(Set<Integer> retained,List<Polyhedron.Triangle> faces,Polyhedron geometry) {
+    private Polyhedron.Triangle vertexIds(Polyhedron.Triangle face) {
+        return new Polyhedron.Triangle(vertices.get(face.a()).id,vertices.get(face.b()).id,vertices.get(face.c()).id);
+    }
+
+    private boolean simplifyAppearance(List<Polyhedron.Triangle> incident,List<Polyhedron.Triangle> replacement,
+                                       Map<Polyhedron.Triangle,FaceAppearance> styles,Map<Integer,Vec3> points) {
+        var keys=incident.stream().map(this::vertexIds).map(FaceAppearance::key).toList();
+        var source=new ArrayList<FaceAppearance.Surface>();
+        for (var face : keys) {
+            var style=styles.get(face);
+            if (style!=null) source.add(new FaceAppearance.Surface(points.get(face.a()),points.get(face.b()),
+                points.get(face.c()),style));
+        }
+        if (source.isEmpty()) return true;
+        var painted=new HashMap<Polyhedron.Triangle,FaceAppearance>();
+        for (var triangle : replacement) {
+            var face=FaceAppearance.key(vertexIds(triangle));
+            var a=points.get(face.a());var b=points.get(face.b());var c=points.get(face.c());
+            if (source.stream().noneMatch(s -> s.overlaps(a,b,c))) continue;
+            var style=FaceAppearance.sampleContinuous(source,a,b,c);
+            if (style==null) return false;
+            painted.put(face,style);
+        }
+        keys.forEach(styles::remove);
+        styles.putAll(painted);
+        return true;
+    }
+
+    private PolyShape simplifiedKeeping(Set<Integer> retained,List<Polyhedron.Triangle> faces,Polyhedron geometry,
+                                        Map<Polyhedron.Triangle,FaceAppearance> styles) {
         if (retained.size() == vertices.size()) return this;
         var kept = new ArrayList<Vertex>();
         var rest = new LinkedHashMap<Integer,Polyhedron.Point>();
@@ -266,21 +508,30 @@ public final class PolyShape {
             kept.add(vertex);
             if (lineMesh) rest.put(vertex.id,referencePositions.get(vertex.id));
         }
-        var simplified = new PolyShape(kept,connections,faces,fixedBase,nextId,true,manualMesh,lineMesh,rest,bounds);
+        var keptStyles = new HashMap<>(styles);
+        keptStyles.keySet().retainAll(faces.stream().map(FaceAppearance::key).toList());
+        var simplified = new PolyShape(kept,connections,faces,fixedBase,nextId,true,manualMesh,lineMesh,rest,bounds,keptStyles);
         try {
             if (!geometry.closed()) {
                 return RegionVertexRemoval.sameSurface(geometry,simplified.draftSurface())
-                    && pendingConnections().equals(simplified.pendingConnections()) ? simplified : this;
+                    && pendingConnections().equals(simplified.pendingConnections()) ? finishSimplification(simplified) : this;
             }
             var compiled = simplified.compile();
             var active = compile().activeCustomVertices();
             if (kept.stream().anyMatch(v -> active.contains(v.id) && !compiled.activeCustomVertices().contains(v.id))
                     || !pendingConnections().equals(simplified.pendingConnections())
                     || !RegionVertexRemoval.sameSurface(geometry,compiled.geometry())) return this;
-            return simplified;
+            return finishSimplification(simplified);
         } catch (IllegalArgumentException invalidMesh) {
             return this;
         }
+    }
+
+    private PolyShape finishSimplification(PolyShape simplified) {
+        var result=carryMaterialsTo(simplified);
+        if (!result.materials.strokes().isEmpty())
+            MaterialPartitions.requireEditable(result.surfaceTriangles(),result.materials.strokes(),result.worldPoints(Vec3.ZERO)::get);
+        return result;
     }
 
     /** Freeze current visible topology before explicit face edits, keeping vertex IDs and types. */
@@ -288,7 +539,226 @@ public final class PolyShape {
         if(manualMesh)return this;
         // Explicit editing bakes drawn cuts. Their undirected links are no longer needed.
         var cuts=lineMesh?lines().cutSegments().stream().map(e->new Connection((int)(e>>32),(int)(long)e)).toList():connections;
-        return new PolyShape(vertices,cuts,surfaceTriangles(),true,nextId,true,true,false,Map.of(),bounds);
+        return new PolyShape(vertices,cuts,surfaceTriangles(),true,nextId,true,true,false,Map.of(),bounds,
+            appearances,materials);
+    }
+
+    /** Make overlapping guides and mesh edges share the same segments and vertex IDs. */
+    public PolyShape normalizeDrawnEdges() {
+        if (!manualMesh || connections.isEmpty() || baseFaces.isEmpty()) return this;
+        var points = new LinkedHashMap<Integer, Polyhedron.Point>();
+        vertices.forEach(vertex -> points.put(vertex.id, vertex.position));
+        var surface = new LinkedHashSet<Connection>();
+        for (var face : baseFaces) {
+            surface.add(SurfaceNetwork.connection(face.a(), face.b()));
+            surface.add(SurfaceNetwork.connection(face.b(), face.c()));
+            surface.add(SurfaceNetwork.connection(face.c(), face.a()));
+        }
+        var overlaps = new LinkedHashMap<Connection, List<Connection>>();
+        for (var guide : connections) {
+            var segment = new EdgeSpan(points.get(guide.source), points.get(guide.target));
+            var matching = new ArrayList<Connection>();
+            for (var edge : surface) {
+                if (!edge.equals(guide) && segment.overlaps(points.get(edge.source), points.get(edge.target))) {
+                    matching.add(edge);
+                }
+            }
+            if (!matching.isEmpty()) {
+                if (surface.contains(guide)) matching.add(guide);
+                overlaps.put(guide, matching);
+            }
+        }
+        if (overlaps.isEmpty()) return this;
+
+        Map<Polyhedron.Point, Integer> coincident = new HashMap<>();
+        Map<Integer, Integer> remap = new HashMap<>();
+        // Use a mesh vertex at an existing corner, including when the guide has its own ID there.
+        overlaps.values().forEach(edges -> edges.forEach(edge -> {
+            coincident.putIfAbsent(points.get(edge.source), edge.source);
+            coincident.putIfAbsent(points.get(edge.target), edge.target);
+        }));
+        overlaps.keySet().forEach(guide -> {
+            coincident.putIfAbsent(points.get(guide.source), guide.source);
+            coincident.putIfAbsent(points.get(guide.target), guide.target);
+        });
+        points.forEach((id, point) -> remap.put(id, coincident.getOrDefault(point, id)));
+
+        var splits = new LinkedHashMap<Connection, Set<Integer>>();
+        var builder = toBuilder();
+        builder.remapSurfaceCorners(remap);
+        builder.links.clear();
+        for (var guide : connections) {
+            int from = remap.get(guide.source), to = remap.get(guide.target);
+            if (from == to) continue;
+            var matching = overlaps.get(guide);
+            if (matching == null) {
+                builder.guide(from, to);
+                continue;
+            }
+            var span = new EdgeSpan(points.get(from), points.get(to));
+            var run = new TreeMap<Long, Integer>();
+            run.put(0L, from);
+            run.put(span.lengthSquared(), to);
+            coincident.values().forEach(id -> span.insertBetween(run, id, points));
+            int previous = run.firstEntry().getValue();
+            for (int id : run.tailMap(0L, false).values()) {
+                builder.guide(previous, id);
+                if (builder.links.size()>bounds.maxLinks()) return this;
+                previous = id;
+            }
+            for (var edge : matching) {
+                var mapped = SurfaceNetwork.connection(remap.get(edge.source), remap.get(edge.target));
+                splits.computeIfAbsent(mapped, key -> new LinkedHashSet<>()).addAll(run.values());
+            }
+        }
+        for (var entry : splits.entrySet()) {
+            var edge = entry.getKey();
+            var span = new EdgeSpan(points.get(edge.source), points.get(edge.target));
+            var run = new TreeMap<Long, Integer>();
+            entry.getValue().forEach(id -> span.insertBetween(run, id, points));
+            int previous = edge.source;
+            long last = 0;
+            for (var point : run.entrySet()) {
+                long at = point.getKey();
+                builder.divideSurfaceEdge(previous, edge.target, (at - last) / (double)(span.lengthSquared() - last),
+                    point.getValue(), Map.of());
+                if (builder.faces.size()>bounds.maxTriangles() || builder.links.size()>bounds.maxLinks()) return this;
+                previous = point.getValue();
+                last = at;
+            }
+        }
+        if (builder.links.size()>bounds.maxLinks()) return this;
+        return builder.build();
+    }
+
+    private record EdgeSpan(Polyhedron.Point start, Polyhedron.Point end) {
+        long lengthSquared() { return projection(end); }
+
+        private long projection(Polyhedron.Point point) {
+            long x = end.tx() - start.tx(), y = end.ty() - start.ty(), z = end.tz() - start.tz();
+            long u = point.tx() - start.tx(), v = point.ty() - start.ty(), w = point.tz() - start.tz();
+            return x * u + y * v + z * w;
+        }
+
+        private boolean collinear(Polyhedron.Point point) {
+            long x = end.tx() - start.tx(), y = end.ty() - start.ty(), z = end.tz() - start.tz();
+            long u = point.tx() - start.tx(), v = point.ty() - start.ty(), w = point.tz() - start.tz();
+            return y * w == z * v && z * u == x * w && x * v == y * u;
+        }
+
+        boolean overlaps(Polyhedron.Point first, Polyhedron.Point second) {
+            if (first.equals(second) || !collinear(first) || !collinear(second)) return false;
+            long a = projection(first), b = projection(second);
+            return Math.max(0, Math.min(a, b)) < Math.min(lengthSquared(), Math.max(a, b));
+        }
+
+        void insertBetween(Map<Long, Integer> run, int id, Map<Integer, Polyhedron.Point> points) {
+            long at = projection(points.get(id));
+            if (at > 0 && at < lengthSquared() && collinear(points.get(id))) run.putIfAbsent(at, id);
+        }
+    }
+
+    /** Split one planar patch between existing boundary vertices. Triangle indices refer to surfaceTriangles(). */
+    public PolyShape splitFace(Collection<Integer> selected, int first, int last) {
+        var mesh=editableMesh();
+        if (selected.isEmpty() || first==last) return this;
+        var indices=List.copyOf(selected);
+        var patch=indices.stream().map(mesh.baseFaces::get).toList();
+        Map<Integer,Polyhedron.Point> points=new HashMap<>();
+        for (var vertex : vertices) points.put(vertex.id,vertex.position);
+        var firstStyle=mesh.appearance(patch.getFirst());
+        Map<Integer,FaceAppearance.Uv> texture=new HashMap<>();
+        for (var face : patch) {
+            var style=mesh.appearance(face);
+            if (firstStyle==null && style==null) continue;
+            if (firstStyle==null || style==null || !Objects.equals(firstStyle.material(),style.material()))
+                throw new IllegalArgumentException("line_crossing");
+            var key=FaceAppearance.key(face);
+            for (int id : key.indices()) {
+                var uv=style.at(key,id);
+                var existing=texture.putIfAbsent(id,uv);
+                if (existing!=null && !existing.equals(uv)) throw new IllegalArgumentException("line_crossing");
+            }
+        }
+        var partition=SurfaceNetwork.partition(patch,points,first,last,texture);
+        var builder=mesh.toBuilder();
+        for (int i=0;i<indices.size();i++) {
+            var face=partition.triangles().get(i);
+            builder.faces.set(indices.get(i),face);
+            if (firstStyle!=null) builder.paint(face,new FaceAppearance(firstStyle.material(),
+                texture.get(face.a()),texture.get(face.b()),texture.get(face.c())));
+        }
+        for (var cut : partition.cuts()) builder.guide(cut.source(),cut.target());
+        return builder.build();
+    }
+
+    public record EdgePoint(Connection edge, double fraction) {
+        int vertex() { return fraction<=1e-7 ? edge.source : fraction>=1-1e-7 ? edge.target : -1; }
+    }
+
+    public record FaceCut(Set<Integer> faces, List<EdgePoint> line) {}
+
+    /** The requested chain follows the existing triangles of one face, including their internal diagonals. */
+    public PolyShape splitFaceAlongEdges(Collection<Integer> selected, List<EdgePoint> line) {
+        return splitFacesAlongEdges(List.of(new FaceCut(Set.copyOf(selected),line)));
+    }
+
+    /** Split all traversed faces together so both sides of a shared edge use the same point. */
+    public PolyShape splitFacesAlongEdges(List<FaceCut> cuts) {
+        var mesh=editableMesh();
+        var builder=mesh.toBuilder();
+        Map<Set<Integer>,Set<Polyhedron.Triangle>> patches=new LinkedHashMap<>();
+        Map<Polyhedron.Triangle,Set<Polyhedron.Triangle>> trianglePatches=new HashMap<>();
+        Map<Connection,List<EdgePoint>> splits=new LinkedHashMap<>();
+        Map<EdgePoint,Integer> ids=new HashMap<>();
+        for (var cut : cuts) {
+            patches.computeIfAbsent(cut.faces,indices -> {
+                Set<Polyhedron.Triangle> patch=new LinkedHashSet<>();
+                for (int index : indices) {
+                    var triangle=mesh.baseFaces.get(index);
+                    if (trianglePatches.putIfAbsent(triangle,patch)!=null) throw invalid();
+                    patch.add(triangle);
+                }
+                return patch;
+            });
+            for (var point : cut.line) {
+                int vertex=point.vertex();
+                if (vertex>=0) ids.put(point,vertex);
+                else splits.computeIfAbsent(point.edge,edge -> new ArrayList<>()).add(point);
+            }
+        }
+        for (var entry : splits.entrySet()) {
+            var edge=entry.getKey();
+            var start=mesh.vertex(edge.source).position;
+            var end=mesh.vertex(edge.target).position;
+            int previous=edge.source;
+            var previousPoint=start;
+            double last=0;
+            for (var point : entry.getValue().stream().distinct().sorted(Comparator.comparingDouble(EdgePoint::fraction)).toList()) {
+                double fraction=point.fraction;
+                var position=bounds.pointTicks(interpolateTicks(start.tx(),end.tx(),fraction),
+                    interpolateTicks(start.ty(),end.ty(),fraction),interpolateTicks(start.tz(),end.tz(),fraction));
+                if (position.equals(end)) ids.put(point,edge.target);
+                else {
+                    if (!position.equals(previousPoint)) {
+                        previous=builder.splitSurfaceEdge(previous,edge.target,(fraction-last)/(1-last),position,VertexType.CUT,trianglePatches);
+                        previousPoint=position;
+                        last=fraction;
+                    }
+                    ids.put(point,previous);
+                }
+            }
+        }
+        for (var cut : cuts) {
+            var chain=cut.line.stream().map(ids::get).toList();
+            for (var edge : SurfaceNetwork.partitionAlongEdges(List.copyOf(patches.get(cut.faces)),chain))
+                builder.guide(edge.source,edge.target);
+        }
+        return builder.build();
+    }
+
+    private static int interpolateTicks(int start,int end,double fraction) {
+        return (int)Math.round(Math.fma(end-start,fraction,start));
     }
     /** Display-only representation of an unfinished manual surface; compile() is still mandatory before application. */
     public Polyhedron draftSurface() {
@@ -337,10 +807,11 @@ public final class PolyShape {
         return result;
     }
     public int[] packed() {
-        boolean precise = bounds.multiBlock() || vertices.stream().anyMatch(v -> !v.position.legacyPackable())
+        boolean internal = vertices.stream().anyMatch(v -> !v.type.editable());
+        boolean precise = internal || !appearances.isEmpty() || !materials.empty() || bounds.multiBlock() || vertices.stream().anyMatch(v -> !v.position.legacyPackable())
             || referencePositions.values().stream().anyMatch(p -> !p.legacyPackable());
         List<Integer> data = new ArrayList<>();
-        Collections.addAll(data, precise ? 4 : lineMesh || manualMesh ? 3 : 1,
+        Collections.addAll(data, !materials.empty() ? 7 : internal ? 6 : !appearances.isEmpty() ? 5 : precise ? 4 : lineMesh || manualMesh ? 3 : 1,
             lineMesh ? 3 : manualMesh ? 2 : fixedBase ? 1 : 0, nextId, vertices.size());
         for (var vertex : vertices) {
             data.add(vertex.id);
@@ -352,6 +823,8 @@ public final class PolyShape {
         for (var t : baseFaces) for (int id : t.indices()) data.add(id);
         data.add(connections.size());
         for (var link : connections) Collections.addAll(data, link.source, link.target);
+        if (internal || !appearances.isEmpty() || !materials.empty()) FaceAppearanceCodec.write(data,baseFaces,appearances);
+        if (!materials.empty()) materials.write(data);
         return data.stream().mapToInt(Integer::intValue).toArray();
     }
 
@@ -372,20 +845,19 @@ public final class PolyShape {
             int size(int max) { int n = next(); if (n < 0 || n > max) throw invalid(); return n; }
             Polyhedron.Point point(int version) {
                 if (version < 4) return Polyhedron.Point.unpack(next());
-                double scale = Polyhedron.PIXEL_SCALE;
-                return bounds.point(next() / scale, next() / scale, next() / scale);
+                return bounds.pointTicks(next(),next(),next());
             }
         }
         var r = new Reader();
         int version = r.next();
-        if (version < 1 || version > 4) throw invalid();
-        int fixed = r.size(Math.min(version, 3)), next = r.next(), n = r.size(bounds.maxPoints());
+        if (version < 1 || version > 7) throw invalid();
+        int fixed = r.size(Math.min(version, 3)), next = r.next(), n = r.size(bounds.maxMeshPoints());
         List<Vertex> vertices = new ArrayList<>();
         Map<Integer,Polyhedron.Point> rest = new LinkedHashMap<>();
         for (int i = 0; i < n; i++) {
             int id = r.next();
             var point = r.point(version);
-            vertices.add(new Vertex(id, point, VertexType.values()[r.size(1)]));
+            vertices.add(new Vertex(id, point, VertexType.values()[r.size(version>=6 ? VertexType.CUT.ordinal() : 1)]));
             if (fixed == 3) rest.put(id, r.point(version));
         }
         int f = r.size(bounds.maxTriangles());
@@ -394,11 +866,21 @@ public final class PolyShape {
         int links = r.size(bounds.maxLinks());
         List<Connection> connections = new ArrayList<>();
         for (int i = 0; i < links; i++) connections.add(new Connection(r.next(), r.next()));
+        var styles = version >=5 ? FaceAppearanceCodec.read(r::next, f) : Map.<Polyhedron.Triangle,FaceAppearance>of();
+        var materials=version>=7 ? SurfaceMaterials.read(r::next,bounds) : SurfaceMaterials.EMPTY;
         if (r.i != data.length) throw invalid();
-        return new PolyShape(vertices, connections, faces, fixed > 0, next, true, fixed == 2, fixed == 3, rest, bounds);
+        return new PolyShape(vertices,connections,faces,fixed>0,next,true,fixed==2,fixed==3,rest,bounds,styles).withMaterials(materials);
     }
-    @Override public boolean equals(Object other){return other instanceof PolyShape s && bounds.equals(s.bounds) && fixedBase==s.fixedBase && manualMesh==s.manualMesh && lineMesh==s.lineMesh && nextId==s.nextId && vertices.equals(s.vertices) && connections.equals(s.connections) && baseFaces.equals(s.baseFaces) && referencePositions.equals(s.referencePositions);}
-    @Override public int hashCode(){return Objects.hash(vertices,connections,baseFaces,fixedBase,manualMesh,lineMesh,referencePositions,nextId,bounds);}
+    public boolean sameMesh(PolyShape other) {
+        return bounds.equals(other.bounds) && fixedBase==other.fixedBase && manualMesh==other.manualMesh && lineMesh==other.lineMesh
+            && vertices.equals(other.vertices) && connections.equals(other.connections) && baseFaces.equals(other.baseFaces)
+            && referencePositions.equals(other.referencePositions);
+    }
+    public boolean samePaint(PolyShape other) {
+        return appearances.equals(other.appearances) && materials.paints().equals(other.materials.paints());
+    }
+    @Override public boolean equals(Object other){return other instanceof PolyShape s && sameMesh(s) && nextId==s.nextId && samePaint(s) && materials.strokes().equals(s.materials.strokes());}
+    @Override public int hashCode(){return Objects.hash(vertices,connections,baseFaces,fixedBase,manualMesh,lineMesh,referencePositions,appearances,materials,nextId,bounds);}
 
     /** Mutable construction/edit helper. build() permits a draft; compile()/API apply validates its surface. */
     public static final class Builder {
@@ -409,11 +891,15 @@ public final class PolyShape {
         private final Map<Integer,Polyhedron.Point> reference=new LinkedHashMap<>();
         private final Set<Integer> lockedReference=new HashSet<>();
         private final ShapeBounds bounds;
-        private Builder(ShapeBounds bounds){this.bounds=bounds;}
-        private Builder(PolyShape source){bounds=source.bounds;vertices.addAll(source.vertices);links.addAll(source.connections);faces.addAll(source.baseFaces);nextId=source.nextId;fixed=source.fixedBase;manual=source.manualMesh;line=source.lineMesh;reference.putAll(source.referencePositions);if(line)lockedReference.addAll(source.lines().active());}
+        private PolyShape source;
+        private Builder(ShapeBounds bounds){this.bounds=bounds;source=null;}
+        private final Map<Polyhedron.Triangle,FaceAppearance> appearances = new HashMap<>();
+        private Builder(PolyShape source){this.source=source;bounds=source.bounds;vertices.addAll(source.vertices);links.addAll(source.connections);faces.addAll(source.baseFaces);nextId=source.nextId;fixed=source.fixedBase;manual=source.manualMesh;line=source.lineMesh;reference.putAll(source.referencePositions);appearances.putAll(source.appearances);if(line)lockedReference.addAll(source.lines().active());}
         private Vertex get(int id){return vertices.stream().filter(v->v.id==id).findFirst().orElseThrow(PolyShape::invalid);}
         public int addVertex(VertexType type,Polyhedron.Point position) {
-            if(vertices.size()>=bounds.maxPoints() || nextId>1_000_000)throw new IllegalArgumentException("count");
+            if(nextId>1_000_000 || type.editable() && vertices.size()>=bounds.maxPoints()
+                    && countEditable(vertices)>=bounds.maxPoints())throw new IllegalArgumentException("count");
+            if(vertices.size()>=bounds.maxMeshPoints())throw new IllegalArgumentException("mesh_limit");
             int id=nextId++;vertices.add(new Vertex(id,position,type));if(line)reference.put(id,position);else if(fixed && !manual && type==VertexType.NORMAL)attachNormalVertices();return id;
         }
         public int addNormalVertex(double x,double y,double z){return addVertex(VertexType.NORMAL,bounds.point(x,y,z));}
@@ -469,7 +955,9 @@ public final class PolyShape {
                 var kept=normal.stream().filter(v->v.id!=id).toList();
                 faces.clear();faces.addAll(repaired.triangles().stream().map(t->new Polyhedron.Triangle(kept.get(t.a()).id,kept.get(t.b()).id,kept.get(t.c()).id)).toList());
             }
-            vertices.removeIf(v->v.id==id);links.removeIf(l->l.source==id || l.target==id);return this;
+            vertices.removeIf(v->v.id==id);links.removeIf(l->l.source==id || l.target==id);
+            if(manual)pruneUnusedCutPoints();
+            return this;
         }
 
         /**
@@ -479,6 +967,21 @@ public final class PolyShape {
         public Builder dissolveVertices(Collection<Integer> selected) {
             if (line) bakeLines();
             if (!manual) throw invalid();
+            // A legacy full-face style can become a small part of a replacement triangle.
+            // Keep it under any existing local paint, with its original UV orientation.
+            if (!appearances.isEmpty() && !selected.isEmpty()) {
+                source=build();
+                var paints=new ArrayList<SurfaceMaterials.Paint>();
+                appearances.forEach((face,style) -> {
+                    if (Arrays.stream(face.indices()).anyMatch(selected::contains))
+                        paints.add(new SurfaceMaterials.Paint(SurfaceMaterials.Tile.full(face),style));
+                });
+                if (!paints.isEmpty()) {
+                    paints.forEach(p -> appearances.remove(p.tile().face()));
+                    paints.addAll(source.materials.paints());
+                    source=source.replaceMaterials(appearances,new SurfaceMaterials(source.materials.strokes(),paints));
+                }
+            }
             List<Vertex> kept = new ArrayList<>(vertices);
             List<Polyhedron.Triangle> indexed = faces.stream().map(t -> new Polyhedron.Triangle(
                 vertices.indexOf(get(t.a())), vertices.indexOf(get(t.b())), vertices.indexOf(get(t.c())))).toList();
@@ -536,6 +1039,11 @@ public final class PolyShape {
         public Builder baseFaces(List<Polyhedron.Triangle> triangles){if(line)bakeLines();fixed=true;faces.clear();faces.addAll(triangles);return this;}
         /** Full topology control. Faces may reference either vertex type; open drafts are allowed until compile(). */
         public Builder meshFaces(List<Polyhedron.Triangle> triangles){fixed=true;manual=true;line=false;reference.clear();links.clear();faces.clear();faces.addAll(triangles);return this;}
+        public Builder clearMeshFaces(){
+            meshFaces(List.of());
+            pruneUnusedCutPoints();
+            return this;
+        }
         /** Add a simple planar polygon, in perimeter selection order. A triangle can have any orientation. */
         public Builder face(List<Integer> perimeter) {
             if(line)bakeLines();
@@ -552,7 +1060,10 @@ public final class PolyShape {
         public Builder faceAutomatically(Collection<Integer> selected) {
             if(line)bakeLines();
             var indexed=faces.stream().map(t->new Polyhedron.Triangle(vertices.indexOf(get(t.a())),vertices.indexOf(get(t.b())),vertices.indexOf(get(t.c())))).toList();
-            var added=MeshOpenings.triangulateFace(vertices.stream().map(Vertex::position).toList(),indexed,selected.stream().map(id->vertices.indexOf(get(id))).toList());
+            var points=vertices.stream().map(Vertex::position).toList();
+            var added=MeshOpenings.triangulateFace(points,indexed,selected.stream().map(id->vertices.indexOf(get(id))).toList());
+            if (added.isEmpty() || MeshOpenings.intersectsSurface(points,indexed,added))
+                throw new IllegalArgumentException("face_overlap");
             manual=true;fixed=true;
             for(var t:added){var face=new Polyhedron.Triangle(vertices.get(t.a()).id,vertices.get(t.b()).id,vertices.get(t.c()).id);
                 if(faces.stream().noneMatch(old->Arrays.equals(Arrays.stream(old.indices()).sorted().toArray(),Arrays.stream(face.indices()).sorted().toArray())))faces.add(face);}
@@ -563,8 +1074,198 @@ public final class PolyShape {
         private void addPerimeter(List<Integer> perimeter){for(int i=0;i<perimeter.size();i++){var link=SurfaceNetwork.connection(perimeter.get(i),perimeter.get((i+1)%perimeter.size()));if(!links.contains(link))links.add(link);}}
         private void bakeLines(){var compiled=build().lines();faces.clear();faces.addAll(compiled.triangles());links.clear();for(long e:compiled.cutSegments())links.add(new Connection((int)(e>>32),(int)e));reference.clear();lockedReference.clear();line=false;manual=true;fixed=true;}
         /** Remove triangle indices from surfaceTriangles(). Convert with editableMesh() first. */
-        public Builder removeFaces(Collection<Integer> selected){if(!manual)throw invalid();for(int i=faces.size()-1;i>=0;i--)if(selected.contains(i))faces.remove(i);return this;}
-        public Builder useConvexBase(){fixed=false;manual=false;line=false;reference.clear();links.removeIf(c->get(c.source).type!=VertexType.CUSTOM);faces.clear();return this;}
-        public PolyShape build(){return new PolyShape(vertices,links,faces,fixed,nextId,true,manual,line,reference,bounds);}
+        public Builder removeFaces(Collection<Integer> selected){
+            if(!manual)throw invalid();
+            for(int i=faces.size()-1;i>=0;i--)if(selected.contains(i))faces.remove(i);
+            pruneUnusedCutPoints();
+            return this;
+        }
+        private void pruneUnusedCutPoints(){
+            Set<Integer> unused=new HashSet<>();
+            for(var vertex:vertices)if(!vertex.type.editable())unused.add(vertex.id);
+            if(unused.isEmpty())return;
+            for(var face:faces)for(int id:face.indices())unused.remove(id);
+            vertices.removeIf(vertex -> unused.contains(vertex.id));
+            links.removeIf(link -> unused.contains(link.source)||unused.contains(link.target));
+        }
+        public Builder useConvexBase(){fixed=false;manual=false;line=false;reference.clear();links.removeIf(c->get(c.source).type!=VertexType.CUSTOM || !get(c.target).type.editable());vertices.removeIf(v->!v.type.editable());faces.clear();return this;}
+        public Builder paint(Polyhedron.Triangle face, FaceAppearance style) {
+            var key = FaceAppearance.key(face);
+            Map<Integer, FaceAppearance.Uv> uv = Map.of(face.a(),style.first(),face.b(),style.second(),face.c(),style.third());
+            appearances.put(key,new FaceAppearance(style.material(),uv.get(key.a()),uv.get(key.b()),uv.get(key.c())));
+            return this;
+        }
+
+        public boolean hasSurfaceEdge(int first, int second) {
+            return faces.stream().anyMatch(face -> face.uses(first) && face.uses(second));
+        }
+
+        public int splitSurfaceEdge(int first, int second, double fraction, Polyhedron.Point point) {
+            return splitSurfaceEdge(first,second,fraction,point,VertexType.NORMAL,Map.of());
+        }
+
+        /** Move a guide off a structural corner by rebuilding only its planar fan. */
+        public int slideCutCorner(int corner,int along,int farBoundary,int toward,double fraction,Polyhedron.Point point,
+                                  List<Polyhedron.Triangle> fan) {
+            var nearFace=fan.stream().filter(face -> face.uses(along)).findFirst().orElseThrow(PolyShape::invalid);
+            var farFace=fan.stream().filter(face -> face.uses(farBoundary)).findFirst().orElseThrow(PolyShape::invalid);
+            Map<Polyhedron.Triangle,FaceAppearance> originals=new HashMap<>();
+            for (var face : fan) {
+                var key=FaceAppearance.key(face);
+                if (appearances.containsKey(key)) originals.put(key,appearances.get(key));
+            }
+            Set<Polyhedron.Triangle> sector=new LinkedHashSet<>(fan);
+            Map<Polyhedron.Triangle,Set<Polyhedron.Triangle>> tracked=new HashMap<>();
+            tracked.put(nearFace,sector);
+            int inserted=splitSurfaceEdge(corner,along,fraction,point,VertexType.CUT,tracked);
+
+            var bridge=replaceCorner(farFace,Arrays.stream(farFace.indices()).filter(id -> id!=corner && id!=farBoundary)
+                .findFirst().orElseThrow(),inserted);
+            for (var face : sector) {
+                if (!face.uses(corner)) continue;
+                var replacement=face.uses(inserted) ? bridge : replaceCorner(face,corner,inserted);
+                int index=faces.indexOf(face);
+                faces.set(index,replacement);
+                appearances.remove(FaceAppearance.key(face));
+                var original=face.uses(inserted) ? farFace : face;
+                var style=originals.get(FaceAppearance.key(original));
+                if (style!=null) {
+                    var key=FaceAppearance.key(original);
+                    var source=new FaceAppearance.Surface(blockPoint(key.a()),blockPoint(key.b()),blockPoint(key.c()),style);
+                    paint(replacement,new FaceAppearance(style.material(),source.uv(blockPoint(replacement.a()),true),
+                        source.uv(blockPoint(replacement.b()),true),source.uv(blockPoint(replacement.c()),true)));
+                }
+            }
+            disconnect(corner,toward);
+            guide(inserted,toward);
+            return inserted;
+        }
+
+        private static Polyhedron.Triangle replaceCorner(Polyhedron.Triangle face,int from,int to) {
+            return new Polyhedron.Triangle(face.a()==from?to:face.a(),face.b()==from?to:face.b(),face.c()==from?to:face.c());
+        }
+
+        private Vec3 blockPoint(int id) {
+            var p=get(id).position;
+            return new Vec3(p.x()/16,p.y()/16,p.z()/16);
+        }
+
+        private int splitSurfaceEdge(int first,int second,double fraction,Polyhedron.Point point,VertexType type,
+                                     Map<Polyhedron.Triangle,Set<Polyhedron.Triangle>> trianglePatches) {
+            if (!manual || fraction <= 0 || fraction >= 1 || first == second) throw invalid();
+            int inserted = addVertex(type,point);
+            divideSurfaceEdge(first, second, fraction, inserted, trianglePatches);
+            return inserted;
+        }
+
+        private void divideSurfaceEdge(int first, int second, double fraction, int inserted,
+                                       Map<Polyhedron.Triangle, Set<Polyhedron.Triangle>> trianglePatches) {
+            for (int i=0; i<faces.size(); i++) {
+                var face = faces.get(i);
+                if (!face.uses(first) || !face.uses(second)) continue;
+                int[] corners = face.indices();
+                int start = 0;
+                while (corners[start] != first && corners[start] != second ||
+                        corners[(start+1)%3] != first && corners[(start+1)%3] != second) start++;
+                int a = corners[start], b = corners[(start+1)%3], c = corners[(start+2)%3];
+                var left = new Polyhedron.Triangle(a,inserted,c);
+                var right = new Polyhedron.Triangle(inserted,b,c);
+                var patch=trianglePatches.get(face);
+                if (patch!=null) {
+                    patch.remove(face);
+                    patch.add(left);
+                    patch.add(right);
+                    trianglePatches.remove(face);
+                    trianglePatches.put(left,patch);
+                    trianglePatches.put(right,patch);
+                }
+                var key = FaceAppearance.key(face);
+                var style = appearances.remove(key);
+                if (style != null) {
+                    var u = style.at(key,a);
+                    var v = style.at(key,b);
+                    var w = style.at(key,c);
+                    double t = a == first ? fraction : 1-fraction;
+                    var middle = new FaceAppearance.Uv(u.u()+(v.u()-u.u())*t,u.v()+(v.v()-u.v())*t);
+                    paint(left,new FaceAppearance(style.material(),u,middle,w));
+                    paint(right,new FaceAppearance(style.material(),middle,v,w));
+                }
+                faces.set(i,left);
+                faces.add(++i,right);
+            }
+            if (links.removeIf(link -> edge(link.source,link.target) == edge(first,second))) {
+                guide(first,inserted);
+                guide(inserted,second);
+            }
+        }
+
+        private void remapSurfaceCorners(Map<Integer, Integer> remap) {
+            var styles = new HashMap<>(appearances);
+            appearances.clear();
+            for (int i = 0; i < faces.size(); i++) {
+                var face = faces.get(i);
+                var next = new Polyhedron.Triangle(remap.get(face.a()), remap.get(face.b()), remap.get(face.c()));
+                faces.set(i, next);
+                var key = FaceAppearance.key(face);
+                var style = styles.get(key);
+                if (style != null && next.a() != next.b() && next.b() != next.c() && next.a() != next.c()) {
+                    paint(next, new FaceAppearance(style.material(), style.at(key, face.a()), style.at(key, face.b()),
+                        style.at(key, face.c())));
+                }
+            }
+        }
+
+        private void splitTextureBoundary(Vec3 start,Vec3 end,Vec3 normal,Map<Integer,Vec3> points,Vec3 offset) {
+                var line=end.subtract(start);
+                double length=line.length();
+                if (length<1e-8) return;
+                var axis=line.scale(1/length);
+                var across=normal.cross(axis);
+                Map<Connection,Double> cuts=new LinkedHashMap<>();
+                for (var face : faces) {
+                    int[] ids=face.indices();
+                    if (Arrays.stream(ids).anyMatch(id -> Math.abs(points.get(id).subtract(start).dot(normal))>FaceAppearance.PLANE_EPS)) continue;
+                    var hits=new LinkedHashMap<Connection,Double>();
+                    double lower=Double.POSITIVE_INFINITY,upper=Double.NEGATIVE_INFINITY;
+                    for (int e=0;e<3;e++) {
+                        var edge=SurfaceNetwork.connection(ids[e],ids[(e+1)%3]);
+                        var a=points.get(edge.source).subtract(start);
+                        var b=points.get(edge.target).subtract(start);
+                        double da=a.dot(across),db=b.dot(across);
+                        if (Math.abs(da)<1e-5) { double s=a.dot(axis);lower=Math.min(lower,s);upper=Math.max(upper,s); }
+                        if (da*db>=0 || Math.min(Math.abs(da),Math.abs(db))<1e-5) continue;
+                        double t=da/(da-db);
+                        double at=a.lerp(b,t).dot(axis);
+                        lower=Math.min(lower,at);upper=Math.max(upper,at);
+                        hits.put(edge,t);
+                    }
+                    if (Math.max(0,lower)<Math.min(length,upper)-1e-7) cuts.putAll(hits);
+                }
+                for (var entry : cuts.entrySet()) {
+                    var edge=entry.getKey();
+                    var a=points.get(edge.source);var b=points.get(edge.target);
+                    var local=a.lerp(b,entry.getValue()).subtract(offset).scale(16);
+                    var point=bounds.point(pixel(local.x,bounds.x()),pixel(local.y,bounds.y()),pixel(local.z,bounds.z()));
+                    if (point.equals(get(edge.source).position) || point.equals(get(edge.target).position)) continue;
+                    int id=splitSurfaceEdge(edge.source,edge.target,entry.getValue(),point,VertexType.CUT,Map.of());
+                    points.put(id,new Vec3(point.x()/16,point.y()/16,point.z()/16).add(offset));
+                }
+        }
+
+        private static double pixel(double value,int extent) {
+            return Math.round(Math.clamp(value,0,extent)*1000)/1000.0;
+        }
+
+        public PolyShape build(){
+            var styles = new HashMap<>(appearances);
+            if (!manual) styles.clear();
+            else if (!styles.isEmpty()) styles.keySet().retainAll(faces.stream().map(FaceAppearance::key).collect(java.util.stream.Collectors.toSet()));
+            var next=new PolyShape(vertices,links,faces,fixed,nextId,true,manual,line,reference,bounds,styles);
+            if (source==null) return next;
+            boolean moving=!manual && source.manualMesh==manual && source.lineMesh==line && source.fixedBase==fixed
+                && source.nextId==nextId && source.vertices.size()==vertices.size()
+                && source.connections.equals(links) && source.baseFaces.equals(faces);
+            return source.carryMaterialsTo(next,moving);
+        }
     }
 }

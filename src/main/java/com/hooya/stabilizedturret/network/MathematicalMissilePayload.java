@@ -4,6 +4,7 @@ import com.hooya.stabilizedturret.content.controller.MianbaoRackScale;
 
 import com.hooya.stabilizedturret.StabilizedTurret;
 import com.hooya.stabilizedturret.client.MathematicalMissileVisuals;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
@@ -32,6 +33,31 @@ public record MathematicalMissilePayload(ResourceLocation dimension, long tick, 
                      double airEngineAge, double groundEngineAge, double cruiseEngineAge) {
             this(id, type, previous, position, velocity, yaw, pitch, previousYaw, previousPitch,
                     age, airEngineAge, groundEngineAge, cruiseEngineAge, 1F);
+        }
+    }
+
+    /** One launch sample and the matching world-space positions of the rack on the carrier. */
+    public record CarrierFrame(MathematicalMissilePayload flight, UUID body, Vec3 localOrigin,
+                               Vec3 previousAnchor, Vec3 anchor, Vec3 anchorVelocity, CompoundTag release)
+            implements CustomPacketPayload {
+        public static final Type<CarrierFrame> TYPE = new Type<>(ResourceLocation.fromNamespaceAndPath(
+                StabilizedTurret.MOD_ID, "mathematical_missile_carrier_frame"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, CarrierFrame> STREAM_CODEC = StreamCodec.of(
+                (b, p) -> {
+                    write(b, p.flight); b.writeUUID(p.body); vec(b, p.localOrigin);
+                    vec(b, p.previousAnchor); vec(b, p.anchor); vec(b, p.anchorVelocity); b.writeNbt(p.release);
+                },
+                b -> new CarrierFrame(read(b), b.readUUID(), vec(b), vec(b), vec(b), vec(b), b.readNbt()));
+
+        public CarrierFrame {
+            if (flight.states().size() != 1 || !flight.removed().isEmpty())
+                throw new IllegalArgumentException("Expected one missile launch state");
+        }
+
+        @Override public Type<CarrierFrame> type() { return TYPE; }
+
+        public static void handle(CarrierFrame p, IPayloadContext c) {
+            c.enqueueWork(() -> { if (FMLEnvironment.dist == Dist.CLIENT) MathematicalMissileVisuals.accept(p); });
         }
     }
     public MathematicalMissilePayload {

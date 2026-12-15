@@ -55,6 +55,9 @@ public final class ModItems {
             new Item.Properties()
     );
 
+    public static final DeferredItem<BlockItem> MZ_LOADER_NEW = REGISTER.registerSimpleBlockItem(
+            ModBlocks.MZ_LOADER_NEW, new Item.Properties());
+
     public static final DeferredItem<BlockItem> TYPE_10_LOADER = REGISTER.registerSimpleBlockItem(
             ModBlocks.TYPE_10_LOADER, new Item.Properties());
 

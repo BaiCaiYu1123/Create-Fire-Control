@@ -123,7 +123,7 @@ side="BOTH"
 [[dependencies.${mod_id}]]
 modId="mianbaos_modernwarfare"
 type="required"
-versionRange="[2.7.1,)"
+versionRange="[2.8.0beta,)"
 ordering="AFTER"
 side="BOTH"
 

@@ -5,6 +5,7 @@ import com.hooya.stabilizedturret.content.controller.MianbaoRackScale;
 import com.hooya.stabilizedturret.config.FireControlSettings;
 import com.hooya.stabilizedturret.StabilizedTurret;
 import com.hooya.stabilizedturret.content.controller.AirToAirMissileFlight;
+import com.hooya.stabilizedturret.content.controller.MathematicalMissileManager;
 import com.hooya.stabilizedturret.content.controller.GuidedMissileFlight;
 import com.hooya.stabilizedturret.content.controller.MianbaoAircraftCompat;
 import com.hooya.stabilizedturret.content.controller.MianbaoBallisticMissileCompat;
@@ -12,6 +13,8 @@ import com.hooya.stabilizedturret.content.controller.MianbaoMissileFlightProfile
 import com.hooya.stabilizedturret.content.controller.LandAttackMissileFlight;
 import com.hooya.stabilizedturret.mixin.client.NativeMissileParticleFactory;
 import com.hooya.stabilizedturret.network.MathematicalMissilePayload;
+import dev.ryanhcode.sable.api.sublevel.SubLevelContainer;
+import dev.ryanhcode.sable.sublevel.ClientSubLevel;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
@@ -22,6 +25,7 @@ import net.minecraft.client.particle.Particle;
 import net.minecraft.client.particle.ParticleRenderType;
 import net.minecraft.core.particles.ParticleOptions;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
@@ -48,6 +52,9 @@ public final class MathematicalMissileVisuals {
         final Entity model;
         MathematicalMissilePayload.State state;
         long received, serverTick = Long.MIN_VALUE;
+        MathematicalMissilePayload.CarrierFrame carrier;
+        Vec3 positionCorrection = Vec3.ZERO;
+        double correctionStart, correctionEnd;
         final List<ScheduledParticle> prepared = new ArrayList<>();
         final List<ScheduledSound> sounds = new ArrayList<>();
         Visual(Entity model) { this.model = model; }
@@ -55,6 +62,17 @@ public final class MathematicalMissileVisuals {
     }
 
     public static Entity find(UUID id) { Visual visual = ACTIVE.get(id); return visual == null ? null : visual.model; }
+
+    static CompoundTag rackRelease(UUID id, long viewTick) {
+        Visual visual = ACTIVE.get(id);
+        return visual == null || visual.carrier == null || visual.serverTick < viewTick
+                || trackedLevel != Minecraft.getInstance().level ? null : visual.carrier.release();
+    }
+
+    static void applyRackRelease(Entity model, CompoundTag release) {
+        if (release == null) model.getPersistentData().remove("MianbaoFarRackRelease");
+        else model.getPersistentData().put("MianbaoFarRackRelease", release.copy());
+    }
 
     /** Native models read motion for their orientation. Supply the flight pose only during drawing. */
     public static Vec3 rendererMotion(Entity model, float partial, Vec3 movement) {
@@ -119,10 +137,35 @@ public final class MathematicalMissileVisuals {
     }
 
     private static Vec3 renderPosition(Visual visual, float partial) {
+        Vec3 position = trajectoryPosition(visual, partial);
+        double now = animationTick + partial;
+        if (now >= visual.correctionEnd) return position;
+        double weight = Mth.clamp((visual.correctionEnd - now) / (visual.correctionEnd - visual.correctionStart), 0, 1);
+        return position.add(visual.positionCorrection.scale(weight));
+    }
+
+    private static Vec3 trajectoryPosition(Visual visual, float partial) {
         double elapsed = renderElapsed(visual, partial);
         var s = visual.state;
-        return elapsed < 1 ? s.previous().lerp(s.position(), elapsed)
+        Vec3 position = s.age() == 0 ? s.position().add(s.velocity().scale(elapsed))
+                : elapsed < 1 ? s.previous().lerp(s.position(), elapsed)
                 : s.position().add(s.velocity().scale(elapsed - 1));
+        if (visual.carrier == null) return position;
+        Vec3 renderedAnchor = renderCarrierAnchor(trackedLevel, visual.carrier, partial);
+        return renderedAnchor == null ? position : followCarrier(position, visual.carrier, renderedAnchor, elapsed);
+    }
+
+    static Vec3 followCarrier(Vec3 position, MathematicalMissilePayload.CarrierFrame carrier, Vec3 renderedAnchor,
+                              double elapsed) {
+        var state = carrier.flight().states().getFirst();
+        // Sample the rack at the same authoritative time as the missile, then use the rack's local render time.
+        Vec3 serverAnchor = state.age() == 0 ? carrier.anchor().add(carrier.anchorVelocity().scale(elapsed))
+                : elapsed < 1 ? carrier.previousAnchor().lerp(carrier.anchor(), elapsed)
+                : carrier.anchor().add(carrier.anchorVelocity().scale(elapsed - 1));
+        double age = state.airEngineAge() < 0 ? state.age() : state.airEngineAge();
+        double weight = isDropping(carrier) ? 1
+                : Mth.clamp((MathematicalMissileManager.CARRIER_RENDER_TICKS - age) / 5.0, 0, 1);
+        return position.add(renderedAnchor.subtract(serverAnchor).scale(weight));
     }
 
     private static double renderElapsed(Visual visual, float partial) {
@@ -162,9 +205,20 @@ public final class MathematicalMissileVisuals {
     }
 
     public static void accept(MathematicalMissilePayload payload) {
-        ClientLevel level = Minecraft.getInstance().level;
+        accept(payload, null);
+    }
+
+    public static void accept(MathematicalMissilePayload.CarrierFrame carrier) {
+        accept(carrier.flight(), carrier);
+    }
+
+    private static void accept(MathematicalMissilePayload payload, MathematicalMissilePayload.CarrierFrame carrier) {
+        Minecraft mc = Minecraft.getInstance();
+        ClientLevel level = mc.level;
         if (level == null || !level.dimension().location().equals(payload.dimension())) return;
         ensureLevel(level);
+        float partial = mc.getTimer().getGameTimeDeltaPartialTick(true);
+        double now = animationTick + partial;
         for (UUID id : payload.removed()) {
             Visual visual = ACTIVE.remove(id);
             if (visual != null) { visual.cancelFuture(); visual.model.discard(); }
@@ -172,7 +226,9 @@ public final class MathematicalMissileVisuals {
         for (var state : payload.states()) {
             if (!finite(state.position()) || !finite(state.previous()) || !finite(state.velocity())) continue;
             Visual visual = ACTIVE.get(state.id());
-            if (visual == null) {
+            boolean firstFrame = visual == null;
+            Vec3 displayStart = null;
+            if (firstFrame) {
                 var type = BuiltInRegistries.ENTITY_TYPE.getOptional(state.type()).orElse(null);
                 Entity model = type == null ? null : type.create(level);
                 if (model == null) continue;
@@ -180,26 +236,62 @@ public final class MathematicalMissileVisuals {
                 model.setNoGravity(true); model.setSilent(true);
                 model.getPersistentData().putBoolean(VISUAL, true);
                 model.getPersistentData().putBoolean("CreateFireControlRemoteVisual", true);
-                visual = new Visual(model); ACTIVE.put(state.id(), visual);
+                visual = new Visual(model);
+                if (state.age() == 0) {
+                    Vec3 anchor = renderCarrierAnchor(level, carrier, partial);
+                    displayStart = anchor == null ? state.position() : anchor.add(state.position().subtract(carrier.anchor()));
+                } else if (MianbaoAircraftCompat.isAirToAir(MianbaoAircraftCompat.typeOf(model))) {
+                    displayStart = MissileLongRangeEffects.takeHandoffPosition(level, state.id(), state.airEngineAge() <= 5);
+                }
+                if (finite(displayStart)) visual.correctionEnd = now + 2;
+                else displayStart = null;
+            } else {
+                // A rack's first frame and its first completed movement can share the same server tick.
+                if (payload.tick() < visual.serverTick || (payload.tick() == visual.serverTick
+                        && state.age() <= visual.state.age()
+                        && !(isDropping(visual.carrier) && !isDropping(carrier)))) continue;
+                if (visual.carrier != null || carrier != null || now < visual.correctionEnd) displayStart = renderPosition(visual, partial);
             }
-            if (payload.tick() <= visual.serverTick) continue;
             if (visual.state != null && visual.state.position().add(visual.state.velocity())
                     .distanceToSqr(state.position()) > 1.0e-10) visual.cancelFuture();
             visual.prepared.removeIf(particle -> particle.started || !particle.isAlive());
             MianbaoRackScale.apply(visual.model, state.scale());
             visual.state = state; visual.received = animationTick; visual.serverTick = payload.tick();
+            visual.carrier = carrier;
+            applyRackRelease(visual.model, carrier == null ? null : carrier.release());
+            if (displayStart != null) {
+                if (carrier != null || visual.correctionEnd <= now) visual.correctionEnd = now + 2;
+                visual.correctionStart = now;
+                visual.positionCorrection = displayStart.subtract(trajectoryPosition(visual, partial));
+            }
             visual.model.setYRot(state.yaw()); visual.model.yRotO = state.previousYaw();
             visual.model.setXRot(state.pitch()); visual.model.xRotO = state.previousPitch();
             visual.model.setDeltaMovement(state.velocity()); visual.model.tickCount = state.age();
             visual.model.setPos(state.position().x, state.position().y, state.position().z);
+            if (firstFrame) ACTIVE.put(state.id(), visual);
             if (com.hooya.stabilizedturret.content.controller.MianbaoAircraftCompat.isAirToAir(
                     com.hooya.stabilizedturret.content.controller.MianbaoAircraftCompat.typeOf(visual.model))) {
                 com.hooya.stabilizedturret.content.controller.AirToAirMissileFlight.acceptAge(visual.model, (int) state.airEngineAge());
                 ClientWeaponViewState.acceptAirAge(state.id(), (int) state.airEngineAge());
                 AirToAirMissileSounds.update(state.id(), visual.model);
             }
-            prepare(level, visual);
+            if (state.age() > 0 && !isDropping(carrier)) prepare(level, visual);
         }
+    }
+
+    private static Vec3 renderCarrierAnchor(ClientLevel level, MathematicalMissilePayload.CarrierFrame carrier, float partial) {
+        if (level == null || carrier == null || !finite(carrier.localOrigin()) || !finite(carrier.previousAnchor())
+                || !finite(carrier.anchor()) || !finite(carrier.anchorVelocity())) return null;
+        var container = SubLevelContainer.getContainer(level);
+        if (container != null && container.getSubLevel(carrier.body()) instanceof ClientSubLevel body && !body.isRemoved()) {
+            Vec3 world = body.renderPose(partial).transformPosition(carrier.localOrigin());
+            if (finite(world)) return world;
+        }
+        return null;
+    }
+
+    private static boolean isDropping(MathematicalMissilePayload.CarrierFrame carrier) {
+        return carrier != null && carrier.release() != null && !carrier.release().getBoolean("SoundPlayed");
     }
 
     private static void ensureLevel(ClientLevel level) {
@@ -362,6 +454,8 @@ public final class MathematicalMissileVisuals {
             original.render(vertices, camera, partial);
         }
     }
-    private static boolean finite(Vec3 value) { return Double.isFinite(value.x) && Double.isFinite(value.y) && Double.isFinite(value.z); }
+    private static boolean finite(Vec3 value) {
+        return value != null && Double.isFinite(value.x) && Double.isFinite(value.y) && Double.isFinite(value.z);
+    }
     private MathematicalMissileVisuals() {}
 }

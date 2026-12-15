@@ -14,6 +14,7 @@ public final class StabilizedHeadSpeedChecks {
         finiteAcquisitionKeepsItsOwnBudget();
         independentAxesKeepIndependentBudgets();
         headAcquisitionUsesParentSpeed();
+        headAimStartsAndStopsAtSpeed();
         legacyInheritedMotionIsNotCancelled();
         System.out.println("PASS: parent-relative head acquisition gives 30 + 20 = 50 deg/s world, then resumes world hold; both axes/backends covered");
     }
@@ -39,14 +40,18 @@ public final class StabilizedHeadSpeedChecks {
                         parent.set(base).rotateAxis(carrierSpeed * dt * tick, localAxis.x, localAxis.y, localAxis.z);
                         double error = BearingServoMath.signedDirectionAngle(held, requested, axis);
                         if (Math.abs(error) > 1e-6 || Math.abs(motion.velocity()) > 1e-6) {
-                            boolean follow = BearingServoMath.followParentDuringTraverse(error, headSpeed, dt);
+                            boolean follow = BearingServoMath.followParentDuringTraverse(error, headSpeed, dt, true);
                             if (follow) {
                                 double parentTravel = BearingServoMath.signedDirectionAngle(held,
                                         traverse.carriedDirection(held, parent), axis);
                                 held = rotate(held, axis, BearingServoMath.boundParentTraverse(error, parentTravel));
                             }
                             error = BearingServoMath.signedDirectionAngle(held, requested, axis);
-                            double step = motion.advance(error, headSpeed, dt);
+                            double step = motion.advanceAtSpeed(error, headSpeed, dt);
+                            if (tick == 1) {
+                                require(Math.abs(step - headSpeed * dt) < 1e-12,
+                                        "head acquisition starts at the configured parent-relative rate");
+                            }
                             held = rotate(held, axis, step);
                             if (follow && Math.abs(step / dt - headSpeed) < 1e-8) {
                                 double relativeRate = BearingServoMath.signedDirectionAngle(
@@ -71,7 +76,7 @@ public final class StabilizedHeadSpeedChecks {
                     for (int tick = 0; tick < 30; tick++) {
                         parent.rotateAxis(carrierSpeed * dt, localAxis.x, localAxis.y, localAxis.z);
                         double error = BearingServoMath.signedDirectionAngle(held, requested, axis);
-                        require(Math.abs(error) < 1e-8 && motion.advance(error, headSpeed, dt) == 0,
+                        require(Math.abs(error) < 1e-8 && motion.advanceAtSpeed(error, headSpeed, dt) == 0,
                                 "acquired sight creates no operator motion while its carrier keeps rotating");
                         traverse.observe(parent);
                         require(held.distance(acquired) < 1e-12, "idle stabilization keeps the acquired world ray fixed");
@@ -82,6 +87,33 @@ public final class StabilizedHeadSpeedChecks {
         require(BearingServoMath.boundParentTraverse(.001, .02) == .001
                         && BearingServoMath.boundParentTraverse(-.001, -.02) == -.001,
                 "carrier inheritance stops exactly at acquisition in either direction");
+    }
+
+    private static void headAimStartsAndStopsAtSpeed() {
+        double speed = Math.toRadians(90);
+        for (double dt : new double[]{1.0 / 40, 1.0 / 120}) {
+            for (double direction : new double[]{-1, 1}) {
+                var motion = new BearingServoMath.OperatorMotion();
+                double fullStep = direction * speed * dt;
+                double remaining = 4.25 * fullStep;
+                for (int i = 0; i < 4; i++) {
+                    double step = motion.advanceAtSpeed(remaining, speed, dt);
+                    require(step == fullStep && motion.velocity() == direction * speed,
+                            "every full head-aim step uses the configured speed, including the last full step");
+                    remaining -= step;
+                }
+                require(motion.advanceAtSpeed(remaining, speed, dt) == remaining && motion.velocity() == 0,
+                        "the final partial step reaches the exact target and clears the commanded speed");
+                require(motion.advanceAtSpeed(0, speed, dt) == 0, "the acquired target holds without further motion");
+
+                motion.advanceAtSpeed(4 * fullStep, speed, dt);
+                require(motion.advanceAtSpeed(-4 * fullStep, speed, dt) == -fullStep
+                                && motion.velocity() == -direction * speed,
+                        "a new target in the opposite direction replaces the old traverse immediately");
+                require(motion.advanceAtSpeed(4 * fullStep, 0, dt) == 0 && motion.velocity() == 0,
+                        "a zero speed limit immediately clears a live traverse");
+            }
+        }
     }
 
     private static void legacyInheritedMotionIsNotCancelled() {

@@ -255,13 +255,7 @@ public final class ControllerSessions {
     public static boolean controls(ServerPlayer player, BlockPos hub) {
         Session session = SESSIONS.get(player.getUUID());
         return session != null && session.valid() && session.level.getGameTime() - session.lastInput <= 30
-                && Objects.equals(session.hub, hub);
-    }
-
-    public static boolean hasNativeSession(ServerPlayer player) {
-        Session session = SESSIONS.get(player.getUUID());
-        return session != null && !session.apiControlled && session.valid()
-                && session.level.getGameTime() - session.lastInput <= 30;
+                && Objects.equals(session.hub, hub) && Objects.equals(resolveHub(session.level, session.data), hub);
     }
 
     /** Reads our validated session directly, without consulting or writing any wire API. */
@@ -337,8 +331,11 @@ public final class ControllerSessions {
         final Map<String, Transmitter> transmitters = new LinkedHashMap<>();
         BlockPos hub; Set<String> wired = Set.of(), actions = Set.of(), effective = Set.of(), pressed = Set.of();
         Set<String> outputs = Set.of(), held = Set.of();
+        Set<List<String>> fireControlChords = Set.of();
+        Set<String> wiredPressed = Set.of();
         final Map<String,String> chords;
         final Set<String> chordKeys = new HashSet<>();
+        final Set<String> wireChordKeys = new HashSet<>();
         final Map<String,Integer> signalStrengths = new HashMap<>();
         final ControllerPulseQueue wheelPulses=new ControllerPulseQueue();
         long lastInput; boolean alive = true,started;
@@ -384,6 +381,7 @@ public final class ControllerSessions {
                     ControllerActionRegistry.update(level,hub,Set.of());
                     ControllerWireBridge.clear(level, hub);
                 }
+                wiredPressed = Set.of();
                 hub = newHub;
                 if(valid()) {
                     if(mounted()!=null)mounted().updateControllerData(data);
@@ -391,27 +389,15 @@ public final class ControllerSessions {
                 }
             }
             Set<String> nextWired = hub == null ? Set.of() : ControllerWireBridge.connected(level, hub);
-            Set<String> nextActions = hub == null ? Set.of() : ControllerActionRegistry.channels(level, hub);
+            var mappings = hub == null ? KeyboardControllerInputs.Mappings.EMPTY : KeyboardControllerInputs.mappings(level, hub);
+            Set<String> nextActions = hub == null ? Set.of() : ControllerActionRegistry.channels(level, hub, mappings.channels());
             Set<String> nextOutputs = ControllerInput.effective(transmitters.keySet(), nextWired, nextActions, ControllerSettings.exitChannel(data));
             Set<String> nextEffective = ControllerChords.physicalUses(nextOutputs, chords, ControllerSettings.exitChannel(data));
-            if (hubChanged || !nextWired.equals(wired) || !nextActions.equals(actions) || !nextEffective.equals(effective) || !nextOutputs.equals(outputs)) {
-                // Release removed uses before replacing their active-use sets.
-                if (hub != null) for (String channel : pressed) {
-                    if (wired.contains(channel) && !nextWired.contains(channel)) ControllerWireBridge.set(level, hub, channel, 0);
-                }
-                Set<String> previousWired = wired;
+            if (hubChanged || !nextWired.equals(wired) || !nextActions.equals(actions) || !nextEffective.equals(effective)
+                    || !nextOutputs.equals(outputs) || !mappings.fireControlChords().equals(fireControlChords)) {
                 wired = nextWired; actions = nextActions; effective = nextEffective; outputs = nextOutputs;
+                fireControlChords = mappings.fireControlChords();
                 Set<String> retained = new HashSet<>(held); retained.retainAll(effective); apply(retained);
-                // A held key has no new edge when its terminal moves. Reapply its configured
-                // strength to the new source after clearing the old source above.
-                if (hubChanged && hub != null) for (String channel : pressed)
-                    if (wired.contains(channel))
-                        ControllerWireBridge.set(level, hub, channel,
-                                signalStrengths.getOrDefault(channel, ControllerSettings.DEFAULT_SIGNAL_STRENGTH));
-                if (hub != null) for (String channel : pressed)
-                    if (nextWired.contains(channel) && !previousWired.contains(channel))
-                        ControllerWireBridge.set(level, hub, channel,
-                                signalStrengths.getOrDefault(channel, ControllerSettings.DEFAULT_SIGNAL_STRENGTH));
                 if (SESSIONS.get(player.getUUID()) == this) sync(WirelessControllerStatePayload.UPDATE);
             }
         }
@@ -421,10 +407,15 @@ public final class ControllerSessions {
             if(channel.equals(ControllerSettings.exitChannel(data))) {stop(player,true);return false;}
             if(!effective.contains(channel))return false;
             Set<String> snapshot=new HashSet<>(held);snapshot.add(channel);
-            Set<String> triggered = new HashSet<>(ControllerChords.outputs(snapshot, outputs, chords,
-                    ControllerSettings.exitChannel(data), new HashSet<>(chordKeys)));
+            Set<String> resolved = ControllerChords.outputs(snapshot, outputs, chords,
+                    ControllerSettings.exitChannel(data), new HashSet<>(chordKeys));
+            Set<String> triggered = new HashSet<>(resolved);
             triggered.removeIf(output->!output.equals(channel)&&!channel.equals(chords.get(output)));
-            wheelPulses.add(triggered,steps);lastInput=level.getGameTime();apply(held);return true;
+            // Queued notches keep their chord reservation even if the modifier is released first.
+            reserveWireChordKeys(resolved);
+            Set<String> suppressed = new HashSet<>(triggered);
+            suppressed.retainAll(wireChordKeys);
+            wheelPulses.add(triggered,suppressed,steps);lastInput=level.getGameTime();apply(held);return true;
         }
         void apply(Set<String> physical) {
             held = Set.copyOf(physical);
@@ -438,22 +429,49 @@ public final class ControllerSessions {
             for (String channel : changed) {
                 boolean value = next.contains(channel);
                 if (value == previous.contains(channel)) continue;
-                int strength = value ? signalStrengths.getOrDefault(channel, ControllerSettings.DEFAULT_SIGNAL_STRENGTH) : 0;
                 Transmitter transmitter = transmitters.get(channel);
-                if (transmitter != null) { transmitter.value = strength;
-                    Create.REDSTONE_LINK_NETWORK_HANDLER.updateNetworkOf(level, transmitter); }
-                if (hub != null && wired.contains(channel))
-                    ControllerWireBridge.set(level, hub, channel, strength);
+                if (transmitter != null) {
+                    transmitter.value = value ? signalStrengths.getOrDefault(channel, ControllerSettings.DEFAULT_SIGNAL_STRENGTH) : 0;
+                    Create.REDSTONE_LINK_NETWORK_HANDLER.updateNetworkOf(level, transmitter);
+                }
             }
+            // Keep each standalone cable key reserved until that key is released.
+            wireChordKeys.retainAll(held);
+            reserveWireChordKeys(pressed);
+            updateWiredOutputs();
             if (started && hub != null) {
                 if (!previous.equals(pressed)) {
+                    com.hooya.stabilizedturret.content.loader.MzLoaderAutomation.keyboardInput(
+                            level, hub, previous, pressed, player);
                     for (var controller : ControllerTracker.loadedControllers()) {
                         if (controller.getLevel() == level && !controller.isRemoved()) {
-                            controller.queueWirelessInput(hub, previous, pressed);
+                            controller.queueWirelessInput(player, hub, previous, pressed);
                         }
                     }
                 }
                 ControllerActionRegistry.update(level, hub, pressed);
+            }
+        }
+        void reserveWireChordKeys(Set<String> inputs) {
+            for (List<String> chord : fireControlChords) {
+                if (inputs.containsAll(chord)) wireChordKeys.addAll(chord);
+            }
+        }
+        void updateWiredOutputs() {
+            if (hub == null) return;
+            Set<String> next = new HashSet<>(wired);
+            next.retainAll(pressed);
+            Set<String> suppressedWheelInputs = wheelPulses.suppressedWireInputs();
+            next.removeIf(channel -> !chords.containsKey(channel)
+                    && (wireChordKeys.contains(channel) || suppressedWheelInputs.contains(channel)));
+            Set<String> previous = wiredPressed;
+            wiredPressed = Set.copyOf(next);
+            for (String channel : previous) {
+                if (!next.contains(channel)) ControllerWireBridge.set(level, hub, channel, 0);
+            }
+            for (String channel : next) {
+                if (!previous.contains(channel)) ControllerWireBridge.set(level, hub, channel,
+                        signalStrengths.getOrDefault(channel, ControllerSettings.DEFAULT_SIGNAL_STRENGTH));
             }
         }
         void sync(int mode) {

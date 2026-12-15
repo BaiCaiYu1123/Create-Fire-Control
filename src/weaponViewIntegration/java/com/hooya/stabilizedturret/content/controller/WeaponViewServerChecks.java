@@ -11,6 +11,7 @@ import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.PacketFlow;
 import net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerLevel;
@@ -83,7 +84,30 @@ public final class WeaponViewServerChecks {
 
             // A second player can observe the same missile independently.
             controllers.get(1).viewer = added.get(1);
+            captures.forEach(Capture::clear);
+            captures.getFirst().supportsRelease = true;
+            var release = new net.minecraft.nbt.CompoundTag();
+            release.putInt("Age", 3);
+            release.putDouble("QW", 1.0);
+            missile.getPersistentData().put(FarMissileIgnitionHeading.RELEASE_TAG, release);
             AirborneWeaponViewHandler.tick(tick);
+            var drop = captures.getFirst().drops.getFirst();
+            require(drop.view().id().equals(missileId) && drop.release().getInt("VisualAge") == 3
+                    && !release.contains("VisualAge"), "Observer did not receive an independent drop pose");
+            require(captures.get(1).drops.isEmpty() && captures.get(1).views.size() == 1,
+                    "Legacy viewer did not receive its original view packet");
+            release.putBoolean("SoundPlayed", true);
+            release.putLong("LastStep", level.getGameTime() - 2);
+            captures.forEach(Capture::clear);
+            AirborneWeaponViewHandler.tick(tick);
+            require(captures.getFirst().drops.getFirst().release().getInt("VisualAge") == 12,
+                    "Observer lost the native pose blend");
+            release.putLong("LastStep", level.getGameTime() - 5);
+            captures.forEach(Capture::clear);
+            AirborneWeaponViewHandler.tick(tick);
+            require(captures.getFirst().drops.isEmpty() && captures.getFirst().views.size() == 1,
+                    "Observer kept the drop pose after the blend");
+            missile.getPersistentData().remove(FarMissileIgnitionHeading.RELEASE_TAG);
             controllers.get(0).viewer = null;
             captures.forEach(Capture::clear);
             AirborneWeaponViewHandler.tick(tick);
@@ -105,7 +129,9 @@ public final class WeaponViewServerChecks {
             AirborneWeaponViewHandler.tick(new ServerTickEvent.Post(() -> true, event.getServer()));
             try { Files.writeString(Path.of("weapon-view-server-result.txt"), failure == null ? "PASS" : "FAIL: " + failure); }
             catch (Exception error) { throw new RuntimeException(error); }
-            event.getServer().halt(false);
+            // GameTest initializes its result tracker after ServerStartedEvent and owns shutdown.
+            if (!(event.getServer() instanceof net.minecraft.gametest.framework.GameTestServer))
+                event.getServer().halt(false);
         }
     }
 
@@ -115,18 +141,24 @@ public final class WeaponViewServerChecks {
         @Override public ServerPlayer getWeaponViewOperator() { return viewer; }
     }
     private static final class Capture extends ServerGamePacketListenerImpl {
+        boolean supportsRelease;
+        final List<WeaponViewPayload.WithRelease> drops = new ArrayList<>();
         final List<WeaponViewPayload> views = new ArrayList<>();
         final List<MathematicalMissilePayload> flights = new ArrayList<>();
         Capture(ServerLevel level, ServerPlayer player, GameProfile profile) {
             super(level.getServer(), new Connection(PacketFlow.SERVERBOUND), player, CommonListenerCookie.createInitial(profile, false));
         }
+        @Override public boolean hasChannel(CustomPacketPayload.Type<?> type) {
+            return supportsRelease && WeaponViewPayload.WithRelease.TYPE.equals(type);
+        }
         @Override public void send(Packet<?> packet) {
             if (packet instanceof ClientboundCustomPayloadPacket custom) {
+                if (custom.payload() instanceof WeaponViewPayload.WithRelease drop) drops.add(drop);
                 if (custom.payload() instanceof WeaponViewPayload view) views.add(view);
                 if (custom.payload() instanceof MathematicalMissilePayload flight) flights.add(flight);
             }
         }
-        void clear() { views.clear(); flights.clear(); }
+        void clear() { views.clear(); drops.clear(); flights.clear(); }
         boolean hasFlight(UUID id) { return flights.stream().flatMap(p -> p.states().stream()).anyMatch(s -> id.equals(s.id())); }
     }
     private static void require(boolean condition, String message) { if (!condition) throw new AssertionError(message); }

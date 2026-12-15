@@ -71,7 +71,7 @@ public abstract class GuidedMissileTrackedEntityMixin {
         }
 
         Vec3 worldPosition = MianbaoMissileCompat.getWorldPosition(entity);
-        Vec3 delta = player.position().subtract(worldPosition);
+        Vec3 delta = MianbaoMissileCompat.getWorldPosition(player).subtract(worldPosition);
         boolean shouldTrack = delta.x * delta.x + delta.z * delta.z <= MAX_TRACKING_DISTANCE_SQR
                 && entity.broadcastToPlayer(player);
         if (shouldTrack) {

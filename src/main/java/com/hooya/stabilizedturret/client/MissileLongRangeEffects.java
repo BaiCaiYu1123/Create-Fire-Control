@@ -11,6 +11,7 @@ import com.hooya.stabilizedturret.content.controller.MianbaoAircraftCompat;
 import com.hooya.stabilizedturret.content.controller.AirToAirMissileFlight;
 import com.hooya.stabilizedturret.content.controller.MianbaoBallisticMissileCompat;
 import com.hooya.stabilizedturret.content.controller.MianbaoCountermeasureCompat;
+import com.hooya.stabilizedturret.content.controller.MianbaoCountermeasureManager;
 import com.hooya.stabilizedturret.content.controller.MianbaoMissileCompat;
 import com.hooya.stabilizedturret.content.controller.MianbaoRocketPodCompat;
 import com.hooya.stabilizedturret.network.MianbaoDetonationVisualPayload;
@@ -87,6 +88,7 @@ public final class MissileLongRangeEffects {
     private static int nextProxyId = -1_000_000;
     private static int nuclearFlashTicks;
     private static int trailParticlesRemaining;
+    private static float countermeasureFarDistance;
     private static final int NUCLEAR_FLASH_DURATION = 40;
 
     public static void acceptCountermeasureSalvo(CountermeasureSalvoPayload payload) {
@@ -100,20 +102,26 @@ public final class MissileLongRangeEffects {
                 removed.entity.discard();
             }
         }
-        for (var flare : payload.flares()) {
-            Vec3 p = flare.position(), v = flare.velocity();
+        for (var round : payload.rounds()) {
+            Vec3 p = round.position(), v = round.velocity();
             if (!Double.isFinite(p.x) || !Double.isFinite(p.y) || !Double.isFinite(p.z)
                     || !Double.isFinite(v.x) || !Double.isFinite(v.y) || !Double.isFinite(v.z)) continue;
-            acceptRemoteState(new MissileRemoteStatePayload(flare.id(), COUNTERMEASURE_TYPE, p.x, p.y, p.z,
+            acceptRemoteState(new MissileRemoteStatePayload(round.id(), COUNTERMEASURE_TYPE, p.x, p.y, p.z,
                     v.x, v.y, v.z, 0, 0, 0, 1, false, payload.serverTick()));
+            RemoteVisual visual = REMOTE_VISUALS.get(round.id());
+            if (visual != null) visual.chaff = round.chaff();
         }
+    }
+
+    public static float requiredCountermeasureFarDistance() {
+        return countermeasureFarDistance;
     }
 
     /** Accepts authoritative root-world state without asking the client for its terrain chunk. */
     public static void acceptRemoteState(MissileRemoteStatePayload payload) {
         Minecraft minecraft = Minecraft.getInstance();
         ClientLevel level = minecraft.level;
-        if (level == null) return;
+        if (level == null || MathematicalMissileVisuals.find(payload.uuid()) != null) return;
         ensureLevel(level);
         boolean countermeasure = COUNTERMEASURE_TYPE.equals(payload.entityType());
         if (payload.df26()) DF26_MISSILE_IDS.add(payload.uuid());
@@ -210,11 +218,13 @@ public final class MissileLongRangeEffects {
     public static void removeRemote(com.hooya.stabilizedturret.network.MissileRemoteRemovalPayload payload) {
         ClientLevel level = Minecraft.getInstance().level;
         if (level == null || !level.dimension().location().equals(payload.dimension())) return;
-        RemoteVisual visual = REMOTE_VISUALS.remove(payload.uuid());
-        if (visual != null) {
-            LAST_TRAIL_TICK.remove(visual.entity.getId());
-            visual.entity.discard();
-        }
+        discardRemote(REMOTE_VISUALS.remove(payload.uuid()));
+    }
+
+    private static void discardRemote(RemoteVisual visual) {
+        if (visual == null) return;
+        LAST_TRAIL_TICK.remove(visual.entity.getId());
+        visual.entity.discard();
     }
 
     /** Ballistic proxies rendered independently of ClientLevel chunk sections. */
@@ -239,7 +249,8 @@ public final class MissileLongRangeEffects {
     }
 
     public static boolean shouldSuppressDuplicateAirMissile(Entity model) {
-        if (!MianbaoMissileExhaust.handles(model)) return false;
+        if (!MianbaoAircraftCompat.isAirToAir(MianbaoAircraftCompat.typeOf(model))
+                && !MianbaoMissileExhaust.handles(model)) return false;
         UUID id = exhaustOwner(model);
         if (model.getPersistentData().hasUUID(EXHAUST_OWNER_TAG) && ClientWeaponViewState.observes(id)) return true;
         Entity mathematicalModel = MathematicalMissileVisuals.find(id);
@@ -262,6 +273,7 @@ public final class MissileLongRangeEffects {
         EXPLOSION_EMITTERS.clear();
         ROCKET_EXPLOSION_VISUALS.clear();
         nuclearFlashTicks = 0;
+        countermeasureFarDistance = 0;
         LAST_TRAIL_TICK.clear();
         CLIENT_FIRST_SEEN_TICK.clear();
         missileRenderBlocks = Set.of();
@@ -273,6 +285,7 @@ public final class MissileLongRangeEffects {
     public static void onClientTick(ClientTickEvent.Post event) {
         Minecraft minecraft = Minecraft.getInstance();
         ClientLevel level = minecraft.level;
+        countermeasureFarDistance = 0;
         if (level == null) {
             missileRenderBlocks = Set.of();
             REMOTE_VISUALS.clear();
@@ -317,7 +330,16 @@ public final class MissileLongRangeEffects {
                 }
             }
             if (visual.detachedFromClientChunks) {
-                onMissileRendered(visual.entity);
+                if (visual.chaff) {
+                    Vec3 position = missile.position();
+                    Vec3 camera = minecraft.gameRenderer.getMainCamera().getPosition();
+                    updateCountermeasureRenderDistance(position, camera);
+                    if (((now + missile.getId()) & 1L) == 0) {
+                        VirtualRocketParticles.chaff(level, position, missile.getDeltaMovement(), camera);
+                    }
+                } else {
+                    onMissileRendered(missile);
+                }
             }
         }
         // Vanilla does not consistently submit its current camera entity to
@@ -591,8 +613,9 @@ public final class MissileLongRangeEffects {
         if (previous != null && previous == tick) return;
 
         if (remote) {
-            VirtualRocketParticles.countermeasure(level, position,
-                    minecraft.gameRenderer.getMainCamera().getPosition());
+            Vec3 camera = minecraft.gameRenderer.getMainCamera().getPosition();
+            updateCountermeasureRenderDistance(position, camera);
+            VirtualRocketParticles.countermeasure(level, position, camera);
             return;
         }
         if (trailParticlesRemaining <= 0) return;
@@ -626,6 +649,13 @@ public final class MissileLongRangeEffects {
                     (random.nextDouble() - 0.5) * 0.35,
                     (random.nextDouble() - 0.5) * 0.35,
                     (random.nextDouble() - 0.5) * 0.35);
+        }
+    }
+
+    private static void updateCountermeasureRenderDistance(Vec3 position, Vec3 camera) {
+        double distance = position.distanceToSqr(camera);
+        if (distance <= CountermeasureSalvoPayload.VISUAL_RANGE_SQR) {
+            countermeasureFarDistance = Math.max(countermeasureFarDistance, (float) Math.sqrt(distance) + 24.0F);
         }
     }
 
@@ -1425,12 +1455,22 @@ public final class MissileLongRangeEffects {
         for (Entity candidate : level.entitiesForRendering()) {
             if (!candidate.getUUID().equals(missileId)
                     || candidate.getPersistentData().getBoolean(REMOTE_VISUAL_TAG)) continue;
-            return new Vec3(
-                    Mth.lerp(partialTick, candidate.xo, candidate.getX()),
-                    Mth.lerp(partialTick, candidate.yo, candidate.getY()),
-                    Mth.lerp(partialTick, candidate.zo, candidate.getZ()));
+            return candidate.getPosition(partialTick);
         }
         return fallback;
+    }
+
+    static Vec3 takeHandoffPosition(ClientLevel level, UUID missileId, boolean includeNative) {
+        RemoteVisual visual = REMOTE_VISUALS.remove(missileId);
+        if (visual == null || visual.entity.isRemoved()) {
+            discardRemote(visual);
+            return includeNative ? nativeRenderedPosition(level, missileId, null) : null;
+        }
+        float partial = Mth.clamp(Minecraft.getInstance().getTimer()
+                .getGameTimeDeltaPartialTick(true), 0.0F, 1.0F);
+        Vec3 position = visual.entity.getPosition(partial);
+        discardRemote(visual);
+        return position;
     }
 
     private static float yaw(Vec3 velocity) {
@@ -1592,6 +1632,7 @@ public final class MissileLongRangeEffects {
     }
 
     private static final class RemoteVisual {
+        private boolean chaff;
         private final Entity entity;
         private final boolean detachedFromClientChunks;
         private long lastUpdateTick;
@@ -1665,7 +1706,7 @@ public final class MissileLongRangeEffects {
                 Vec3 predictedVelocity = authoritativeVelocity;
                 for (int index = 0; index < predictionTicks; index++) {
                     desired = desired.add(predictedVelocity);
-                    predictedVelocity = predictedVelocity.scale((double) 0.99F).add(0, -0.02, 0);
+                    predictedVelocity = MianbaoCountermeasureManager.advanceVelocity(predictedVelocity, chaff);
                 }
             }
             Vec3 current = entity.position();

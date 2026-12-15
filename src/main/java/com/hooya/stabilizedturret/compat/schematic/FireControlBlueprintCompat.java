@@ -6,6 +6,7 @@ import com.hooya.stabilizedturret.content.controller.BindingSlot;
 import com.hooya.stabilizedturret.content.controller.StabilizerControllerBlockEntity;
 import com.hooya.stabilizedturret.content.display.ConnectedDisplayBlockEntity;
 import com.hooya.stabilizedturret.content.loader.CannonAutoLoader;
+import com.hooya.stabilizedturret.content.controller.RemoteControllerCompat;
 import com.hooya.stabilizedturret.content.turbine.GasTurbineBlockEntity;
 import com.hooya.stabilizedturret.registry.ModBlockEntities;
 import dev.rew1nd.sableschematicapi.api.blueprint.BlueprintBlockPlaceContext;
@@ -54,6 +55,10 @@ public final class FireControlBlueprintCompat {
                 new LoaderMapper()
         );
         SableBlueprintMapperRegistry.register(
+                ModBlockEntities.MZ_LOADER_NEW.get(),
+                new LoaderMapper()
+        );
+        SableBlueprintMapperRegistry.register(
                 ModBlockEntities.TYPE_10_LOADER.get(),
                 new LoaderMapper()
         );
@@ -73,6 +78,7 @@ public final class FireControlBlueprintCompat {
         SableBlueprintMapperRegistry.register(ModBlockEntities.WIRELESS_SIGNAL_PROCESSOR.get(),new ProcessorMapper());
         SableBlueprintMapperRegistry.register(ModBlockEntities.WIRELESS_LECTERN_CONTROLLER.get(),new LecternMapper());
         SableBlueprintEventRegistry.register(new ControllerConnectionBlueprintEvent());
+        SableBlueprintEventRegistry.register(new FoldingMagazineBlueprintEvent());
         SableBlueprintEventRegistry.register(new PlacementStabilityEvent());
         ResourceLocation swivelBearingId = ResourceLocation.fromNamespaceAndPath(
                 "simulated", "swivel_bearing");
@@ -380,29 +386,43 @@ public final class FireControlBlueprintCompat {
             result.remove("AutomaticCloseAtTick");
             result.remove("AutomaticCannon");
             result.remove("AutomaticBreechOpenedByLoader");
-            BindingRef binding = loader.getCannonMountBinding();
-            if (binding == null) {
-                result.remove(BINDING);
-                return result;
-            }
+            result.remove("MzActiveSlot");
+            saveRef(context, result, BINDING, PORTABLE, loader.getCannonMountBinding());
+            saveRef(context, result, "MzProcessor", "create_fire_control:portable_mz_processor",
+                    loader.selection().terminal(RemoteControllerCompat.Type.WIRELESS));
+            saveRef(context, result, "MzAdvancedHub", "create_fire_control:portable_mz_advanced",
+                    loader.selection().terminal(RemoteControllerCompat.Type.ADVANCED));
+            return result;
+        }
+
+        private static void saveRef(BlueprintBlockSaveContext context, CompoundTag result, String key,
+                                    String portableKey, BindingRef binding) {
+            result.remove(key);
+            result.remove(portableKey);
+            if (binding == null) return;
             Optional<BlueprintBlockRef> mapped = context.blockRef(binding.pos());
-            result.remove(BINDING);
-            if (mapped.isEmpty()) return result;
+            if (mapped.isEmpty()) return;
             CompoundTag portable = new CompoundTag();
             portable.putInt("SubLevelId", mapped.get().subLevelId());
             portable.putLong("LocalPos", mapped.get().localPos().asLong());
             CompoundTag saved = binding.save();
             if (saved.contains("Block")) portable.putString("Block", saved.getString("Block"));
             portable.putBoolean("HasBlockEntity", saved.getBoolean("HasBlockEntity"));
-            result.put(PORTABLE, portable);
-            return result;
+            copyProcessorIdentity(saved, portable);
+            result.put(portableKey, portable);
         }
 
         @Override
         public void beforeLoadBlockEntity(BlueprintBlockPlaceContext context, CompoundTag tag) {
-            tag.remove(BINDING);
-            if (!tag.contains(PORTABLE)) return;
-            CompoundTag portable = tag.getCompound(PORTABLE);
+            loadRef(context, tag, BINDING, PORTABLE);
+            loadRef(context, tag, "MzProcessor", "create_fire_control:portable_mz_processor");
+            loadRef(context, tag, "MzAdvancedHub", "create_fire_control:portable_mz_advanced");
+        }
+
+        private static void loadRef(BlueprintBlockPlaceContext context, CompoundTag tag, String key, String portableKey) {
+            tag.remove(key);
+            if (!tag.contains(portableKey)) return;
+            CompoundTag portable = tag.getCompound(portableKey);
             int subLevelId = portable.getInt("SubLevelId");
             BlockPos mapped = context.mapBlock(new BlueprintBlockRef(
                     subLevelId, BlockPos.of(portable.getLong("LocalPos"))));
@@ -415,9 +435,10 @@ public final class FireControlBlueprintCompat {
                 binding.putBoolean("HasBlockEntity", portable.getBoolean("HasBlockEntity"));
                 ServerSubLevel placed = context.session().placedSubLevel(subLevelId);
                 if (placed != null) binding.putUUID("SubLevel", placed.getUniqueId());
-                tag.put(BINDING, binding);
+                remapProcessorIdentity(context, portable, binding);
+                tag.put(key, binding);
             }
-            tag.remove(PORTABLE);
+            tag.remove(portableKey);
         }
     }
 

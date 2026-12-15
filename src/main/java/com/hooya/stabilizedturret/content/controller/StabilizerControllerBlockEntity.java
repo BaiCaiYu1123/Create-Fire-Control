@@ -2,6 +2,8 @@ package com.hooya.stabilizedturret.content.controller;
 
 import com.hooya.stabilizedturret.content.iff.FireControlMissileOwnership;
 import com.hooya.stabilizedturret.content.iff.IffIdentification;
+import com.hooya.stabilizedturret.content.loader.MzLoaderAutomation;
+import com.hooya.stabilizedturret.content.loader.MzLoaderAutomation.ScopeAmmo;
 import com.hooya.stabilizedturret.content.missile.MissileManager;
 import com.hooya.stabilizedturret.content.missile.VirtualMissile;
 import com.simibubi.create.Create;
@@ -19,6 +21,8 @@ import com.hooya.stabilizedturret.registry.ModBlockEntities;
 import com.hooya.stabilizedturret.network.AimGroupSessionPayload;
 import com.hooya.stabilizedturret.network.AircraftRadarControlPayload.Action;
 import com.hooya.stabilizedturret.content.remote.ControllerInput;
+import com.hooya.stabilizedturret.content.remote.ControllerChords;
+import com.hooya.stabilizedturret.content.remote.ControllerSessions;
 import com.hooya.stabilizedturret.network.ScopeOrientationPayload;
 import com.hooya.stabilizedturret.network.TargetLockTelemetry;
 import com.hooya.stabilizedturret.network.RemoteInputStatePayload.RangeSample;
@@ -53,26 +57,29 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Entity;
-import rbasamoyai.createbigcannons.cannon_control.contraption.PitchOrientedContraptionEntity;
 import net.minecraft.world.phys.AABB;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Vector3d;
 import org.joml.Quaterniond;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.BitSet;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumMap;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 
 public class StabilizerControllerBlockEntity extends BlockEntity implements BlockEntitySubLevelActor {
     private static final long OPTICAL_OCCLUSION_GRACE_TICKS = 40L;
@@ -80,6 +87,8 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
     private static final long OWN_SUB_LEVEL_CACHE_TICKS = 20L;
     private static final long RADAR_TOPOLOGY_CACHE_TICKS = 200L;
     private static final int RADAR_TOPOLOGY_SUBLEVEL_BUDGET = 2;
+    private static final int COUNTERMEASURE_HOLD_TICKS = 10;
+    private static final int COUNTERMEASURE_REPEAT_TICKS = 2;
     /** Reuse expensive ammunition/trajectory analysis briefly while preserving per-tick aiming. */
     private static final long POD_CANNON_SOLUTION_CACHE_TICKS = 2L;
 
@@ -98,7 +107,6 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
     private final List<BindingRef> cannonTurretPods = new ArrayList<>();
     private final List<BindingRef> countermeasureLaunchers = new ArrayList<>();
     /** UUIDs of flares launched by this controller while they remain active. */
-    private final Set<UUID> launchedCountermeasures = new HashSet<>();
     private final List<BindingRef> remoteWeaponStations = new ArrayList<>();
     private final Map<BindingRef, Vec3> remoteWeaponStationHoldDirections =
             new HashMap<>();
@@ -115,6 +123,7 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
     private final WirelessPulseReceiver aaMissileFireReceiver = new WirelessPulseReceiver(this, ignored -> fireSelectedGroundWeapon());
     private final WirelessPulseReceiver radarLockReceiver = new WirelessPulseReceiver(this, ignored -> toggleRadarLockFromWireless());
     private final WirelessPulseReceiver aircraftMissileFireReceiver = new WirelessPulseReceiver(this, ignored -> fireNextAircraftMissile());
+    private final WirelessPulseReceiver seekerReceiver = new WirelessPulseReceiver(this, ignored -> pressAircraftSeeker());
     private final WirelessPulseReceiver aircraftWeaponCycleReceiver = new WirelessPulseReceiver(this, ignored -> cycleAircraftWeapon());
     private final WirelessPulseReceiver aircraftWeaponCycleUpReceiver = new WirelessPulseReceiver(this, ignored -> cycleAircraftWeapon(-1));
     private final WirelessPulseReceiver groundTargetCycleReceiver = new WirelessPulseReceiver(this, ignored -> cycleGroundRadarTarget());
@@ -123,7 +132,7 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
     private final WirelessPulseReceiver airToGroundLockReceiver =
             new WirelessPulseReceiver(this, ignored -> toggleAirToGroundLockFromWireless());
     private final WirelessPulseReceiver countermeasureFireReceiver =
-            new WirelessPulseReceiver(this, ignored -> fireNextCountermeasure());
+            new WirelessPulseReceiver(this, ignored -> fireNextCountermeasure(false));
     private final WirelessPulseReceiver freeLookReceiver =
             new WirelessPulseReceiver(this, ignored -> { });
     private final WirelessPulseReceiver televisionGuidanceReceiver =
@@ -143,7 +152,12 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
     public static final int INPUT_ACTION_FREE_LOOK = 12;
     public static final int INPUT_ACTION_TELEVISION_GUIDANCE = 13;
     public static final int INPUT_ACTION_COUNT = WIRELESS_INPUT_ACTION_COUNT;
+    public static final String RADAR_INPUT_SETTINGS_TAG = "AircraftRadarInputs";
     private final WirelessPulseReceiver[] weaponSelectionReceivers = createWeaponSelectionReceivers();
+    private final BitSet radarRedstonePresses = new BitSet();
+    private final BitSet radarAdvancedPressed = new BitSet();
+    private final WirelessPulseReceiver[] radarReceivers = createRadarReceivers();
+    private final Map<Action, String> radarAdvancedKeys = new EnumMap<>(Action.class);
     private @Nullable FireControlWeaponInputs.GroundWeapon selectedGroundWeapon;
     private final Map<BindingRef, LaserRangeCompensation> laserRanges = new HashMap<>();
     private @Nullable RangeSample pendingLaserRange;
@@ -152,6 +166,7 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
     private final String[] wirelessRemoteKeys = new String[INPUT_ACTION_COUNT];
     private final Set<String> wirelessChordKeys = new HashSet<>();
     private final BitSet wirelessInputPresses = new BitSet(INPUT_ACTION_COUNT);
+    private @Nullable UUID radarInputPilot;
     private final String[] normalRemoteKeys = new String[INPUT_ACTION_COUNT];
     private final String[] advancedRemoteKeys = new String[INPUT_ACTION_COUNT];
     private final boolean[] remoteInputPressed = new boolean[INPUT_ACTION_COUNT];
@@ -265,17 +280,20 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
     private int aircraftMissileFireCursor;
     private int aircraftRocketFireCursor;
     private int countermeasureFireCursor;
+    private long countermeasureRepeatAt = Long.MAX_VALUE;
     private long lastAircraftRocketRepeatTick = Long.MIN_VALUE;
     private MianbaoAircraftCompat.WeaponType selectedAircraftWeapon = MianbaoAircraftCompat.WeaponType.FAR;
     private boolean aircraftWeaponSelectionActive = true;
     private int infraredSelectionEpoch;
-    private boolean infraredAmmoAvailable;
+    // A seeker belongs to one selection and one round. Never persist a live session.
+    private boolean aircraftSeekerEnabled;
+    private long lastSeekerInputTick = Long.MIN_VALUE;
 
     private void selectAircraftWeapon(MianbaoAircraftCompat.WeaponType weapon) {
         if (selectedAircraftWeapon != weapon || !aircraftWeaponSelectionActive) {
-            InfraredTargeting.clear(this);
+            resetAircraftSeeker();
             AntiRadiationTargeting.clear(this);
-            infraredSelectionEpoch++;
+            rocketImpactPredictionTick = Long.MIN_VALUE;
         }
         aircraftWeaponSelectionActive = true;
         selectedAircraftWeapon = weapon;
@@ -285,14 +303,56 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
         return aircraftWeaponSelectionActive && MianbaoAircraftCompat.isInfrared(selectedAircraftWeapon);
     }
     public boolean isInfraredWeaponArmed() {
-        if (!isInfraredWeaponSelected()) return false;
-        boolean available = getAircraftAmmoCount(MianbaoAircraftCompat.WeaponType.CLOSE) > 0;
-        if (available != infraredAmmoAvailable) {
-            infraredAmmoAvailable = available;
-            InfraredTargeting.clear(this);
-            infraredSelectionEpoch++;
+        return isInfraredWeaponSelected() && isAircraftSeekerEnabled();
+    }
+
+    public boolean isAircraftSeekerEnabled() {
+        if (aircraftSeekerEnabled && (!aircraftWeaponSelectionActive || getAircraftAmmoCount(selectedAircraftWeapon) <= 0
+                || MianbaoAircraftCompat.isRadarGuided(selectedAircraftWeapon) && !isAircraftRadarActive())) {
+            resetAircraftSeeker();
         }
-        return available;
+        return aircraftSeekerEnabled;
+    }
+
+    private void resetAircraftSeeker() {
+        aircraftSeekerEnabled = false;
+        InfraredTargeting.clear(this);
+        infraredSelectionEpoch++;
+    }
+
+    public void closeAircraftSeeker() {
+        if (!aircraftSeekerEnabled) return;
+        resetAircraftSeeker();
+        publishInfraredState();
+    }
+
+    void toggleAircraftSeeker() {
+        if (level == null || level.isClientSide || !aircraftWeaponSelectionActive
+                || !MianbaoAircraftCompat.isAirToAir(selectedAircraftWeapon)) return;
+        if (aircraftSeekerEnabled) {
+            closeAircraftSeeker();
+            return;
+        }
+        if (getAircraftAmmoCount(selectedAircraftWeapon) <= 0) {
+            notifyMissileOperator(Component.translatable("message.create_fire_control.aircraft_missile.selected_depleted"));
+            return;
+        }
+        if (MianbaoAircraftCompat.isRadarGuided(selectedAircraftWeapon) && getRadarSeekerContact() == null) {
+            notifyMissileOperator(Component.translatable(isAircraftRadarActive()
+                    ? "message.create_fire_control.aircraft_missile.target_missing"
+                    : "message.create_fire_control.aircraft_missile.radar_inactive"));
+            return;
+        }
+        InfraredTargeting.clear(this);
+        infraredSelectionEpoch++;
+        aircraftSeekerEnabled = true;
+        publishInfraredState();
+    }
+
+    private void pressAircraftSeeker() {
+        if (level == null || lastSeekerInputTick == level.getGameTime()) return;
+        lastSeekerInputTick = level.getGameTime();
+        toggleAircraftSeeker();
     }
     public boolean isAntiRadiationWeaponSelected() {
         return aircraftWeaponSelectionActive && MianbaoAircraftCompat.isAntiRadiation(selectedAircraftWeapon);
@@ -324,15 +384,8 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
         Vector3d axis = body.logicalPose().transformNormal(new Vector3d(0, 0, -1));
         return new Vec3(axis.x, axis.y, axis.z).normalize();
     }
-    public void resetInfraredLockAfterLaunch() {
-        if (!isInfraredWeaponSelected()) return;
-        InfraredTargeting.clear(this);
-        infraredSelectionEpoch++;
-        publishInfraredState();
-    }
     public void publishInfraredState() {
         if (level == null || level.isClientSide) return;
-        isInfraredWeaponArmed();
         ServerPlayer operator = getAircraftMissileOperator();
         if (operator != null) PacketDistributor.sendToPlayer(operator,
                 com.hooya.stabilizedturret.network.InfraredStatePayload.from(this));
@@ -353,6 +406,11 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
     private Set<UUID> airToGroundLockedMembers = Set.of();
     private long airToGroundSearchUntil = Long.MIN_VALUE;
     private List<RadarContact> radarContacts = List.of();
+    private static final double CHAFF_CLOSING_RATE = 15.0;
+    private static final int CHAFF_INTERFERENCE_TICKS = 100;
+    // These tracks can provide a display marker or a frozen launch cue while the real contact is suppressed.
+    private final Map<UUID, RadarChaffTrack> radarChaffTracks = new LinkedHashMap<>();
+    private @Nullable UUID chaffGroundLockId;
     private final RadarVisibility radarVisibility = new RadarVisibility();
     private final RadarVisibility missileLockVisibility = new RadarVisibility();
     private final Map<UUID, Vec3> previousRadarCenters = new java.util.HashMap<>();
@@ -389,6 +447,7 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
             Create.REDSTONE_LINK_NETWORK_HANDLER.addToNetwork(level, aaMissileFireReceiver);
             Create.REDSTONE_LINK_NETWORK_HANDLER.addToNetwork(level, radarLockReceiver);
             Create.REDSTONE_LINK_NETWORK_HANDLER.addToNetwork(level, aircraftMissileFireReceiver);
+            Create.REDSTONE_LINK_NETWORK_HANDLER.addToNetwork(level, seekerReceiver);
             Create.REDSTONE_LINK_NETWORK_HANDLER.addToNetwork(level, aircraftWeaponCycleReceiver);
             Create.REDSTONE_LINK_NETWORK_HANDLER.addToNetwork(level, aircraftWeaponCycleUpReceiver);
             Create.REDSTONE_LINK_NETWORK_HANDLER.addToNetwork(level, groundTargetCycleReceiver);
@@ -402,13 +461,15 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
             Create.REDSTONE_LINK_NETWORK_HANDLER.addToNetwork(level, laserRangeReceiver);
             for (WirelessPulseReceiver receiver : weaponSelectionReceivers)
                 Create.REDSTONE_LINK_NETWORK_HANDLER.addToNetwork(level, receiver);
+            for (WirelessPulseReceiver receiver : radarReceivers)
+                Create.REDSTONE_LINK_NETWORK_HANDLER.addToNetwork(level, receiver);
         }
     }
 
     @Override
     public void setRemoved() {
         ControllerTracker.remove(this);
-        InfraredTargeting.clear(this);
+        resetAircraftSeeker();
         if (level != null && !level.isClientSide) {
             Create.REDSTONE_LINK_NETWORK_HANDLER.removeFromNetwork(level, scopeReceiver);
             Create.REDSTONE_LINK_NETWORK_HANDLER.removeFromNetwork(level, thermalReceiver);
@@ -417,6 +478,7 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
             Create.REDSTONE_LINK_NETWORK_HANDLER.removeFromNetwork(level, aaMissileFireReceiver);
             Create.REDSTONE_LINK_NETWORK_HANDLER.removeFromNetwork(level, radarLockReceiver);
             Create.REDSTONE_LINK_NETWORK_HANDLER.removeFromNetwork(level, aircraftMissileFireReceiver);
+            Create.REDSTONE_LINK_NETWORK_HANDLER.removeFromNetwork(level, seekerReceiver);
             Create.REDSTONE_LINK_NETWORK_HANDLER.removeFromNetwork(level, aircraftWeaponCycleReceiver);
             Create.REDSTONE_LINK_NETWORK_HANDLER.removeFromNetwork(level, aircraftWeaponCycleUpReceiver);
             Create.REDSTONE_LINK_NETWORK_HANDLER.removeFromNetwork(level, groundTargetCycleReceiver);
@@ -429,6 +491,8 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
             Create.REDSTONE_LINK_NETWORK_HANDLER.removeFromNetwork(level, machineGunFireReceiver);
             Create.REDSTONE_LINK_NETWORK_HANDLER.removeFromNetwork(level, laserRangeReceiver);
             for (WirelessPulseReceiver receiver : weaponSelectionReceivers)
+                Create.REDSTONE_LINK_NETWORK_HANDLER.removeFromNetwork(level, receiver);
+            for (WirelessPulseReceiver receiver : radarReceivers)
                 Create.REDSTONE_LINK_NETWORK_HANDLER.removeFromNetwork(level, receiver);
         }
         super.setRemoved();
@@ -586,9 +650,8 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
         var aircraft = FireControlWeaponInputs.aircraftWeapon(action);
         Component name;
         if (ground != null && boundGroundWeapons().contains(ground)) {
-            InfraredTargeting.clear(this);
+            resetAircraftSeeker();
             AntiRadiationTargeting.clear(this);
-            infraredSelectionEpoch++;
             aircraftWeaponSelectionActive = false;
             selectedGroundWeapon = ground;
             name = ground.displayName();
@@ -673,11 +736,11 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
     }
 
     /** Fires one flare from one launcher, even when many launchers are bound. */
-    private void fireNextCountermeasure() {
-        if (!hasInputConfigured(11) || level == null) return;
+    private void fireNextCountermeasure(boolean repeating) {
+        if (level == null || !hasInputConfigured(FireControlWeaponInputs.COUNTERMEASURE)) return;
         removeInvalidBindings();
         if (countermeasureLaunchers.isEmpty()) {
-            notifyMissileOperator(Component.translatable(
+            if (!repeating) notifyMissileOperator(Component.translatable(
                     "message.create_fire_control.countermeasure_launcher_missing"));
             return;
         }
@@ -690,18 +753,15 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
             if (!MianbaoCountermeasureCompat.canFire(level, launcher)) continue;
 
             countermeasureFireCursor = (index + 1) % size;
-            Entity launched = MianbaoCountermeasureCompat.fireOne(level, launcher);
-            boolean fired = launched != null
-                    || MianbaoCountermeasureManager.hasPendingLaunch(level, launcher.pos());
-            if (fired) launchedCountermeasures.add(launched.getUUID());
+            boolean fired = MianbaoCountermeasureCompat.fireOne(level, launcher, repeating);
             setChanged();
-            if (!fired) {
+            if (!fired && !repeating) {
                 notifyMissileOperator(Component.translatable(
                         "message.create_fire_control.countermeasure_fire_failed"));
             }
             return;
         }
-        notifyMissileOperator(Component.translatable(
+        if (!repeating) notifyMissileOperator(Component.translatable(
                 "message.create_fire_control.countermeasures_depleted"));
     }
 
@@ -759,19 +819,25 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
             notifyMissileOperator(Component.translatable("message.create_fire_control.aircraft_missile.rack_missing"));
             return;
         }
+        if (MianbaoAircraftCompat.isAirToAir(selectedAircraftWeapon)) {
+            // One edge can arrive through a frequency and a mapped key in the same tick.
+            if (!aircraftWeaponSelectionActive || lastSeekerInputTick == level.getGameTime()) return;
+            lastSeekerInputTick = level.getGameTime();
+            if (!isAircraftSeekerEnabled()) {
+                toggleAircraftSeeker();
+                return;
+            }
+        }
         if (MianbaoAircraftCompat.isInfrared(selectedAircraftWeapon)
-                && InfraredTargeting.launchTarget(this) == null) {
+                && !isAircraftWeaponGuidanceReady(selectedAircraftWeapon)) {
             notifyMissileOperator(Component.translatable("message.create_fire_control.infrared_lock_required"));
             return;
         }
         if (MianbaoAircraftCompat.isRadarGuided(selectedAircraftWeapon)
-                && !isAircraftRadarActive()) {
-            notifyMissileOperator(Component.translatable("message.create_fire_control.aircraft_missile.radar_inactive"));
-            return;
-        }
-        if (MianbaoAircraftCompat.isRadarGuided(selectedAircraftWeapon)
-                && getAircraftGuidanceTargetId() == null) {
-            notifyMissileOperator(Component.translatable("message.create_fire_control.aircraft_missile.target_missing"));
+                && !isAircraftWeaponGuidanceReady(selectedAircraftWeapon)) {
+            notifyMissileOperator(Component.translatable(getRadarSeekerContact() == null
+                    ? "message.create_fire_control.aircraft_missile.target_missing"
+                    : "message.create_fire_control.aircraft_missile.outside_seeker"));
             return;
         }
         if (MianbaoAircraftCompat.isAirToGround(selectedAircraftWeapon)
@@ -806,16 +872,18 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
             var weapon = selectedAircraftWeapon;
             aircraftMissileFireCursor = (index + 1) % size;
             setChanged();
+            int epoch = infraredSelectionEpoch;
             if (level instanceof ServerLevel server && FoldingMagazineLaunches.defer(server, rack,
-                    () -> fireDeferredAircraftRack(rack, weapon), this::notifyAircraftRackFireFailed)) return;
+                    () -> fireDeferredAircraftRack(rack, weapon, epoch), this::notifyAircraftRackFireFailed)) return;
             fireAircraftRack(rack, weapon);
             return;
         }
         notifyMissileOperator(Component.translatable("message.create_fire_control.aircraft_missile.selected_depleted"));
     }
 
-    private void fireDeferredAircraftRack(BindingRef rack, MianbaoAircraftCompat.WeaponType weapon) {
+    private void fireDeferredAircraftRack(BindingRef rack, MianbaoAircraftCompat.WeaponType weapon, int epoch) {
         if (isRemoved() || level == null || !aircraftMissileRacks.contains(rack) || selectedAircraftWeapon != weapon
+                || MianbaoAircraftCompat.isAirToAir(weapon) && epoch != infraredSelectionEpoch
                 || !MianbaoBombCompat.isBomb(weapon) && !isAircraftWeaponGuidanceReady(weapon)
                 || MianbaoAircraftCompat.isOpticalGuided(weapon) && MianbaoOpticalMissileHandler.hasActiveMissile(this)
                 || MianbaoAircraftRackCompat.ammoCount(level, rack, weapon) <= 0) {
@@ -830,9 +898,18 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
             notifyAircraftRackFireFailed();
             return;
         }
-        if (MianbaoAircraftCompat.isInfrared(weapon)) publishInfraredState();
         if (MianbaoAircraftCompat.isAirToGround(weapon)) clearAirToGroundLock();
+        if (MianbaoAircraftCompat.isAirToAir(weapon)) closeAircraftSeeker();
         bombSightTick = Long.MIN_VALUE;
+        updateAircraftSelectionAfterShot(weapon);
+    }
+
+    private void updateAircraftSelectionAfterShot(MianbaoAircraftCompat.WeaponType firedWeapon) {
+        if (aircraftWeaponSelectionActive && selectedAircraftWeapon == firedWeapon
+                && getAircraftAmmoCount(firedWeapon) == 0) {
+            selectNextLoadedAircraftWeapon(1, true);
+        }
+        if (MianbaoAircraftCompat.isAirToAir(firedWeapon) || isInfraredWeaponSelected()) publishInfraredState();
     }
 
     private void notifyAircraftRackFireFailed() {
@@ -866,7 +943,9 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
                 fired = MianbaoRocketPodCompat.fireOne(level, pod);
                 setChanged();
             }
-            if (!fired && notifyFailure) {
+            if (fired) {
+                updateAircraftSelectionAfterShot(MianbaoAircraftCompat.WeaponType.ROCKET_POD);
+            } else if (notifyFailure) {
                 notifyMissileOperator(Component.translatable(
                         "message.create_fire_control.aircraft_rocket_fire_failed"));
             }
@@ -883,17 +962,28 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
     }
     private void cycleAircraftWeapon(int direction) {
         if (!hasInputConfigured(direction < 0 ? INPUT_ACTION_AIRCRAFT_WEAPON_UP : 7) || level == null) return;
-        MianbaoAircraftCompat.WeaponType[] values = MianbaoAircraftCompat.WeaponType.values();
-        for (int step = 1; step <= values.length; step++) {
-            MianbaoAircraftCompat.WeaponType candidate = values[Math.floorMod(selectedAircraftWeapon.ordinal() + direction * step, values.length)];
-            if (getAircraftAmmoCount(candidate) > 0) {
-                selectAircraftWeapon(candidate);
-                setChanged();
-                notifyMissileOperator(Component.translatable("message.create_fire_control.aircraft_weapon.selected", candidate.displayName()));
-                return;
-            }
+        if (!selectNextLoadedAircraftWeapon(direction, false)) {
+            notifyMissileOperator(Component.translatable("message.create_fire_control.aircraft_missile.depleted"));
         }
-        notifyMissileOperator(Component.translatable("message.create_fire_control.aircraft_missile.depleted"));
+    }
+
+    private boolean selectNextLoadedAircraftWeapon(int direction, boolean preferSameCategory) {
+        var values = MianbaoAircraftCompat.WeaponType.values();
+        MianbaoAircraftCompat.WeaponType next = null;
+        for (int step = 1; step <= values.length; step++) {
+            var candidate = values[Math.floorMod(selectedAircraftWeapon.ordinal() + direction * step, values.length)];
+            if (getAircraftAmmoCount(candidate) <= 0) continue;
+            if (!preferSameCategory || MianbaoAircraftCompat.isSameWeaponCategory(selectedAircraftWeapon, candidate)) {
+                next = candidate;
+                break;
+            }
+            if (next == null) next = candidate;
+        }
+        if (next == null) return false;
+        selectAircraftWeapon(next);
+        setChanged();
+        notifyMissileOperator(Component.translatable("message.create_fire_control.aircraft_weapon.selected", next.displayName()));
+        return true;
     }
 
     private void cycleGroundRadarTarget() {
@@ -904,14 +994,17 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
         setChanged();
     }
 
-    private void cycleAircraftRadarTarget(ServerPlayer pilot, Vec3 direction, @Nullable Vec3 origin) {
-        if (getAircraftRadarMode() != AircraftRadarMode.SEARCH || !isAircraftRadarActive()) return;
-        Vec3 playerPosition = MianbaoMissileCompat.getWorldPosition(pilot);
-        Vec3 sightOrigin = origin != null && isFinite(origin) && origin.distanceToSqr(playerPosition) <= 512 * 512
-                ? origin : MianbaoMissileCompat.getWorldPosition(pilot, pilot.getEyePosition());
-        Vec3 sightDirection = isFinite(direction) && direction.lengthSqr() >= 0.99 && direction.lengthSqr() <= 1.01
-                ? direction.normalize() : pilot.getLookAngle();
-        var sight = new AircraftRadarSight(sightOrigin, sightDirection);
+    private void cycleAircraftRadarTarget() {
+        if (!isAircraftRadarActive()) return;
+        if (aircraftTracking && getAircraftChaffLaunchContact() != null) {
+            UUID frozenSelection = aircraftSelectedTargetId;
+            aircraftTracking = false;
+            setAircraftRadarSearchMode(AircraftRadarMode.SEARCH);
+            aircraftSelectedTargetId = frozenSelection;
+            updateRadarScan(true);
+        }
+        if (getAircraftRadarMode() != AircraftRadarMode.SEARCH) return;
+        var sight = aircraftSight(getRadarOrigin());
         List<RadarContact> candidates = radarContacts;
         if (aircraftTwsRequiresSelection) {
             Vec3 radarOrigin = getRadarOrigin();
@@ -1550,6 +1643,7 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
     public UUID getRadarCameraAcquisitionId() { return radarCameraAcquisitionId; }
 
     private void setRadarLockedTarget(@Nullable UUID target) {
+        chaffGroundLockId = null;
         RadarLockMemory.clearLock(this);
         if (!java.util.Objects.equals(target, radarLockedSubLevelId)) radarCameraAcquisitionId = UUID.randomUUID();
         radarLockedSubLevelId = target;
@@ -1584,18 +1678,20 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
             Vec3 target, Vec3 velocity
     ) {
         if (level == null) return TargetLockTelemetry.UNAVAILABLE;
-        BindingRef observer = bindings.get(BindingSlot.AIRCRAFT_RADAR);
-        if (observer == null) observer = bindings.get(BindingSlot.RADAR_BEARING);
-        BlockPos observerPos = observer == null ? worldPosition : observer.pos();
         Vec3 origin = getRadarOrigin();
-        Vec3 ownVelocity = CannonBallisticsCompat.sampleBodyVelocity(
-                level, Sable.HELPER.getContaining(level, observerPos), origin);
         Level root = SubLevelContainer.getContainer(level).getLevel();
         double groundHeight = root instanceof ServerLevel serverLevel
                 ? MathematicalMissileManager.groundHeight(serverLevel, target.x, target.z)
                 : Double.NaN;
         return TargetLockTelemetry.measure(
-                origin, ownVelocity, target, velocity, groundHeight);
+                origin, radarObserverVelocity(origin), target, velocity, groundHeight);
+    }
+
+    private Vec3 radarObserverVelocity(Vec3 origin) {
+        BindingRef observer = bindings.get(BindingSlot.AIRCRAFT_RADAR);
+        if (observer == null) observer = bindings.get(BindingSlot.RADAR_BEARING);
+        BlockPos observerPos = observer == null ? worldPosition : observer.pos();
+        return CannonBallisticsCompat.sampleBodyVelocity(level, Sable.HELPER.getContaining(level, observerPos), origin);
     }
 
     /** World-space bounds used to locate the target on the HUD. */
@@ -2202,6 +2298,7 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
                 clearOpticalLock();
             } else if (channel == 5) {
                 radarLockedSubLevelId = null;
+                chaffGroundLockId = null;
             } else if (channel == 9) {
                 podViewUserId = null;
             } else if (channel == 10) {
@@ -2218,6 +2315,7 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
         removeInvalidBindings();
         CompoundTag state = new CompoundTag();
         aircraftRadarKeys.save(state);
+        saveAircraftRadarInputs(state, level.registryAccess());
         saveRemoteKeys(state, "WirelessRemoteKeys", wirelessRemoteKeys);
         saveRemoteKeys(state, "NormalRemoteKeys", normalRemoteKeys);
         saveRemoteKeys(state, "AdvancedRemoteKeys", advancedRemoteKeys);
@@ -2255,12 +2353,13 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
             case 4 -> aaMissileFireReceiver;
             case 5 -> radarLockReceiver;
             case 6 -> aircraftMissileFireReceiver;
+            case FireControlWeaponInputs.TOGGLE_SEEKER -> seekerReceiver;
             case 7 -> aircraftWeaponCycleReceiver;
             case INPUT_ACTION_AIRCRAFT_WEAPON_UP -> aircraftWeaponCycleUpReceiver;
             case INPUT_ACTION_GROUND_TARGET_CYCLE -> groundTargetCycleReceiver;
             case 9 -> podViewReceiver;
             case 10 -> airToGroundLockReceiver;
-            case 11 -> countermeasureFireReceiver;
+            case FireControlWeaponInputs.COUNTERMEASURE -> countermeasureFireReceiver;
             case INPUT_ACTION_FREE_LOOK -> freeLookReceiver;
             case INPUT_ACTION_TELEVISION_GUIDANCE -> televisionGuidanceReceiver;
             case FireControlWeaponInputs.WEAPON_VIEW -> weaponViewReceiver;
@@ -2277,6 +2376,43 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
             receivers[index] = new WirelessPulseReceiver(this, ignored -> selectBoundWeapon(action));
         }
         return receivers;
+    }
+
+    private WirelessPulseReceiver[] createRadarReceivers() {
+        var receivers = new WirelessPulseReceiver[AircraftRadarKeys.ACTIONS.size()];
+        for (int index = 0; index < receivers.length; index++) {
+            int actionIndex = index;
+            receivers[index] = new WirelessPulseReceiver(this, ignored -> radarRedstonePresses.set(actionIndex));
+        }
+        return receivers;
+    }
+
+    public boolean setAircraftRadarFrequency(Action action, ItemStack first, ItemStack second) {
+        int index = AircraftRadarKeys.ACTIONS.indexOf(action);
+        if (index < 0) return false;
+        WirelessPulseReceiver receiver = radarReceivers[index];
+        if (ItemStack.isSameItemSameComponents(first, receiver.getFrequency(true))
+                && ItemStack.isSameItemSameComponents(second, receiver.getFrequency(false))) return true;
+        if (level != null && !level.isClientSide)
+            Create.REDSTONE_LINK_NETWORK_HANDLER.removeFromNetwork(level, receiver);
+        radarRedstonePresses.clear(index);
+        receiver.setFrequency(true, first);
+        receiver.setFrequency(false, second);
+        if (level != null && !level.isClientSide)
+            Create.REDSTONE_LINK_NETWORK_HANDLER.addToNetwork(level, receiver);
+        setChanged();
+        return true;
+    }
+
+    public boolean setAircraftRadarAdvancedKey(Action action, String key) {
+        int index = AircraftRadarKeys.ACTIONS.indexOf(action);
+        if (index < 0 || (!key.isEmpty() && !DriveByWireCompat.accepts(RemoteControllerCompat.Type.ADVANCED, key)))
+            return false;
+        if (key.isEmpty()) radarAdvancedKeys.remove(action);
+        else radarAdvancedKeys.put(action, key);
+        radarAdvancedPressed.clear(index);
+        setChanged();
+        return true;
     }
 
     private boolean hasInputConfigured(int action) {
@@ -2318,6 +2454,7 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
                 clearOpticalLock();
             } else if (action == 5) {
                 radarLockedSubLevelId = null;
+                chaffGroundLockId = null;
             } else if (action == 9) {
                 podViewUserId = null;
             } else if (action == 10) {
@@ -2330,11 +2467,19 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
     }
 
     /** Keep press edges until the next fire-control tick, even when a key is already released. */
-    public void queueWirelessInput(BlockPos processor, Set<String> before, Set<String> pressed) {
-        if (RemoteTerminalDetector.ownsTerminal(this, level, processor, RemoteControllerCompat.Type.WIRELESS)) {
-            com.hooya.stabilizedturret.content.remote.ControllerChords.queueBindingPresses(
-                    wirelessRemoteKeys, before, pressed, wirelessChordKeys, wirelessInputPresses);
+    public void queueWirelessInput(ServerPlayer operator, BlockPos processor, Set<String> before, Set<String> pressed) {
+        if (!RemoteTerminalDetector.ownsTerminal(this, level, processor, RemoteControllerCompat.Type.WIRELESS)) return;
+        String[] bindings = wirelessRemoteKeys;
+        if (hasAircraftRadar() && isSeat(operator.getVehicle())) {
+            if (!operator.getUUID().equals(radarInputPilot)) clearAircraftRadarInput();
+            radarInputPilot = operator.getUUID();
+            bindings = Arrays.copyOf(wirelessRemoteKeys, INPUT_ACTION_COUNT + AircraftRadarKeys.ACTIONS.size());
+            for (int index = 0; index < AircraftRadarKeys.ACTIONS.size(); index++) {
+                Action action = AircraftRadarKeys.ACTIONS.get(index);
+                bindings[INPUT_ACTION_COUNT + index] = acceptsAircraftRadarKey(action) ? aircraftRadarKeys.key(action) : "";
+            }
         }
+        ControllerChords.queueBindingPresses(bindings, before, pressed, wirelessChordKeys, wirelessInputPresses);
     }
 
     private void tickRemoteInputs() {
@@ -2353,6 +2498,7 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
                 && RemoteTerminalDetector.hasTerminal(this, level, RemoteControllerCompat.Type.ADVANCED);
         Map<?, ?> normalSignals = normalValid ? FireControlInputRouter.signals(level, normalHub.pos(), RemoteControllerCompat.Type.NORMAL) : Map.of();
         Map<?, ?> advancedSignals = advancedValid ? FireControlInputRouter.signals(level, advancedHub.pos(), RemoteControllerCompat.Type.ADVANCED) : Map.of();
+        tickAircraftRadarInputs(wirelessValid ? wirelessHub : null, wirelessSignals, wirelessPresses, advancedSignals);
         // Apply direct selection before firing when both inputs rise on the same tick.
         for (int index = 0; index < INPUT_ACTION_COUNT; index++) {
             int action = (index + FireControlWeaponInputs.FIRST_GROUND_SELECTION) % INPUT_ACTION_COUNT;
@@ -2384,6 +2530,64 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
             }
             remoteInputPressed[action] = active;
         }
+    }
+
+    private void clearAircraftRadarInput() {
+        radarInputPilot = null;
+        wirelessInputPresses.clear(INPUT_ACTION_COUNT, INPUT_ACTION_COUNT + AircraftRadarKeys.ACTIONS.size());
+    }
+
+    private void tickAircraftRadarInputs(@Nullable BindingRef processor, Map<?, ?> wirelessSignals,
+                                         BitSet wirelessPresses, Map<?, ?> advancedSignals) {
+        if (!hasAircraftRadar()) {
+            clearAircraftRadarInput();
+            radarRedstonePresses.clear();
+            radarAdvancedPressed.clear();
+            return;
+        }
+        ServerPlayer pilot = radarInputPilot == null ? null : findSeatedGunner();
+        boolean keyboardActive = processor != null && pilot != null && radarInputPilot.equals(pilot.getUUID())
+                && ControllerSessions.controls(pilot, processor.pos());
+        if (!keyboardActive && radarInputPilot != null) clearAircraftRadarInput();
+
+        var commands = EnumSet.noneOf(Action.class);
+        int horizontal = 0;
+        int vertical = 0;
+        for (int index = 0; index < AircraftRadarKeys.ACTIONS.size(); index++) {
+            Action action = AircraftRadarKeys.ACTIONS.get(index);
+            boolean advancedHeld = ControllerInput.signal(advancedSignals, radarAdvancedKeys.get(action)) > 0;
+            boolean pressed = (advancedHeld && !radarAdvancedPressed.get(index)) || radarRedstonePresses.get(index)
+                    || (keyboardActive && wirelessPresses.get(INPUT_ACTION_COUNT + index));
+            radarAdvancedPressed.set(index, advancedHeld);
+            if (!action.movesScan()) {
+                if (pressed) commands.add(action);
+                continue;
+            }
+            if (!acceptsAircraftRadarKey(action)) continue;
+            String key = aircraftRadarKeys.key(action);
+            boolean keyboardHeld = keyboardActive && !wirelessChordKeys.contains(key)
+                    && ControllerInput.signal(wirelessSignals, key) > 0;
+            if (!pressed && !advancedHeld && !radarReceivers[index].isPowered() && !keyboardHeld) continue;
+            switch (action) {
+                case SCAN_LEFT -> horizontal--;
+                case SCAN_RIGHT -> horizontal++;
+                case SCAN_DOWN -> vertical--;
+                case SCAN_UP -> vertical++;
+            }
+        }
+        radarRedstonePresses.clear();
+        if (horizontal != 0 || vertical != 0) moveAircraftRadarScan(new Vec3(horizontal, vertical, 0));
+
+        for (Action action : commands) {
+            if (acceptsAircraftRadarKey(action)) handleAircraftRadarInput(action);
+        }
+    }
+
+    private boolean acceptsAircraftRadarKey(Action action) {
+        if (action.movesScan() || action == Action.CYCLE_TARGET) {
+            return aircraftRadarPowered && getAircraftRadarMode() == AircraftRadarMode.SEARCH;
+        }
+        return action == Action.TOGGLE_POWER || aircraftRadarPowered;
     }
 
     public boolean isFreeLookHeld(@Nullable ServerPlayer player) {
@@ -2422,6 +2626,17 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
         if (held) fireNextAircraftRocket(false);
     }
 
+    private void tickCountermeasureRepeat() {
+        if (!remoteInputPressed[FireControlWeaponInputs.COUNTERMEASURE]) {
+            countermeasureRepeatAt = Long.MAX_VALUE;
+            return;
+        }
+        long now = level.getGameTime();
+        if (now < countermeasureRepeatAt) return;
+        countermeasureRepeatAt = now + COUNTERMEASURE_REPEAT_TICKS;
+        fireNextCountermeasure(true);
+    }
+
     private void activateInput(int action, @Nullable ServerPlayer operator) {
         if (FireControlWeaponInputs.isSelection(action)) {
             selectBoundWeapon(action);
@@ -2434,12 +2649,16 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
             case 3, 4 -> fireSelectedGroundWeapon();
             case 5 -> toggleRadarLockFromWireless();
             case 6 -> fireNextAircraftMissile();
+            case FireControlWeaponInputs.TOGGLE_SEEKER -> pressAircraftSeeker();
             case 7 -> cycleAircraftWeapon();
             case INPUT_ACTION_AIRCRAFT_WEAPON_UP -> cycleAircraftWeapon(-1);
             case INPUT_ACTION_GROUND_TARGET_CYCLE -> cycleGroundRadarTarget();
             case 9 -> togglePodView(operator);
             case 10 -> toggleAirToGroundLock(operator);
-            case 11 -> fireNextCountermeasure();
+            case FireControlWeaponInputs.COUNTERMEASURE -> {
+                countermeasureRepeatAt = level.getGameTime() + COUNTERMEASURE_HOLD_TICKS + 1;
+                fireNextCountermeasure(false);
+            }
             case INPUT_ACTION_TELEVISION_GUIDANCE -> {
                 if (operator != null) MianbaoOpticalMissileHandler.toggleView(operator, this);
             }
@@ -2501,19 +2720,18 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
     }
 
     /** Use the same turret group as the scope camera, never a different bound gun. */
-    public int getScopeApfsdsReserve() {
+    public ScopeAmmo getScopeAmmo() {
         BindingRef pitch = getScopePitchBinding();
         if (level != null && pitch != null) {
             for (TurretGroup group : turretGroups()) {
                 if (!pitch.equals(group.pitch())) continue;
                 for (BindingRef mount : group.cannonMounts()) {
                     if (CannonMountCompat.hasAssembledCannon(level, mount))
-                        return com.hooya.stabilizedturret.content.loader.MzLoaderAutomation
-                                .getScopeApfsdsReserve(level, mount);
+                        return MzLoaderAutomation.getScopeAmmo(level, mount);
                 }
             }
         }
-        return -1;
+        return ScopeAmmo.EMPTY;
     }
 
     public ScopeOrientationPayload getScopeOrientation() {
@@ -2680,14 +2898,15 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
             if (laserRanges.keySet().retainAll(weapons)) setChanged();
         }
         applyStabilizerImplementation();
-        launchedCountermeasures.removeIf(id -> !MianbaoCountermeasureManager.isTrackedId(id));
         syncBearingHeadVisibility();
         tickRemoteInputs();
         applyPendingLaserRange();
         tickMachineGunFire();
         tickAircraftRocketRepeat();
+        tickCountermeasureRepeat();
         updateAircraftVelocity();
         updateRadarScan();
+        if (aircraftSeekerEnabled) isAircraftSeekerEnabled();
         if (airToGroundLockedSubLevelId != null) {
             getAirToGroundTargetSnapshot();
         }
@@ -2719,8 +2938,8 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
 
     public void bind(BindingSlot slot, BindingRef target) {
         if (slot == BindingSlot.LASER_DESIGNATOR) return;
+        var custom = target.resolveCustomBearing(level);
         if (target.isCustomBearing()) {
-            var custom = target.resolveCustomBearing(level);
             if (custom == null || (slot != BindingSlot.BEARING && !isAssignableBearingRole(slot))
                     || hasBearingBinding(target) || !custom.fireControl().bind(this)) return;
             if (slot == BindingSlot.BEARING) slot = custom.fireControl().defaultRole();
@@ -2789,7 +3008,9 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
         if (slot == BindingSlot.YAW || slot == BindingSlot.PITCH) syncLegacyBearingBindings();
         if (slot == BindingSlot.PITCH) pitchCalibrationAttempted.remove(target);
         invalidateOwnSubLevelCache();
-        if ((slot == BindingSlot.YAW || slot == BindingSlot.PITCH)
+        if (custom != null) {
+            custom.fireControl().maintain(this, customStabilizerSettings(target, isYawSlot(slot), stabilizerEnabled));
+        } else if ((slot == BindingSlot.YAW || slot == BindingSlot.PITCH)
                 && level != null
                 && target.resolve(level) instanceof SwivelBearingBlockEntity bearing) {
             // Apply the bound-body defaults immediately instead of waiting for
@@ -2810,6 +3031,7 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
                     ? yawBearingHeadHidden : pitchBearingHeadHidden);
         }
         if (slot == BindingSlot.WIRELESS_CONTROLLER_HUB) {
+            clearAircraftRadarInput();
             if (previousKeyboardHub != null) com.hooya.stabilizedturret.content.remote.ControllerSessions
                     .mappingsChanged(level, previousKeyboardHub.pos());
             com.hooya.stabilizedturret.content.remote.ControllerSessions.mappingsChanged(level, target.pos());
@@ -2973,7 +3195,9 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
         syncLegacyBearingBindings();
         if (role == BindingSlot.PITCH) pitchCalibrationAttempted.remove(selected);
 
-        if (selectedBearing != null) {
+        if (custom != null) {
+            custom.fireControl().maintain(this, customStabilizerSettings(selected, isYawSlot(role), stabilizerEnabled));
+        } else if (selectedBearing != null) {
             BearingStabilizer.setImplementation(selectedBearing,stabilizerReactionEnabled);
             BearingStabilizer.maintainBinding(
                 selectedBearing,
@@ -3584,12 +3808,20 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
 
     public boolean isAircraftWeaponGuidanceReady(MianbaoAircraftCompat.WeaponType type) {
         if (type == null || level == null) return false;
-        if (MianbaoAircraftCompat.isInfrared(type)) return InfraredTargeting.launchTarget(this) != null;
+        if (MianbaoAircraftCompat.isAirToAir(type)
+                && (type != selectedAircraftWeapon || !aircraftWeaponSelectionActive || !aircraftSeekerEnabled)) return false;
+        if (MianbaoAircraftCompat.isInfrared(type)) {
+            return (type == MianbaoAircraftCompat.WeaponType.AIM_9X
+                    && (getAim9xLaunchContact() != null || getAircraftChaffLaunchContact() != null))
+                    || InfraredTargeting.launchTarget(this) != null;
+        }
         if (MianbaoAircraftCompat.isAntiRadiation(type)) return AntiRadiationTargeting.target(this) != null;
         if (type == MianbaoAircraftCompat.WeaponType.ROCKET_POD) return true;
         if (MianbaoAircraftCompat.isOpticalGuided(type)) return true;
-        if (MianbaoAircraftCompat.isAirToAir(type)) {
-            return isAircraftRadarActive() && getAircraftGuidanceTargetId() != null;
+        if (MianbaoAircraftCompat.isRadarGuided(type)) {
+            RadarContact contact = getRadarSeekerContact();
+            return contact != null && InfraredGeometry.inRadarView(getInfraredAircraftOrigin(),
+                    getInfraredAircraftForward(), contact.center());
         }
         if (MianbaoAircraftCompat.isAirToGround(type)) {
             return getAirToGroundLaunchTargetSnapshot() != null;
@@ -4715,14 +4947,11 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
         }
         for (BindingRef mount : cannonMounts) {
             Entity assembled = CannonMountCompat.getMountedCannonEntity(level, mount);
-            if (assembled instanceof PitchOrientedContraptionEntity cannonEntity
-                    && MountedHeavyMachineGunCompat.hasAttachments(cannonEntity)) {
-                MountedHeavyMachineGunCompat.tickFireControl(cannonEntity, trigger);
-            }
+            if (assembled != null) MountedHeavyMachineGunCompat.tickFireControl(assembled, trigger);
         }
     }
 
-    public boolean controlsCannonContraption(PitchOrientedContraptionEntity cannon) {
+    public boolean controlsCannonContraption(Entity cannon) {
         if (level == null || cannon == null || cannon.isRemoved()) return false;
         for (BindingRef mount : cannonMounts) {
             if (CannonMountCompat.getMountedCannonEntity(level, mount) == cannon) return true;
@@ -5415,6 +5644,108 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
         return radarContacts;
     }
 
+    private record RadarChaffTrack(RadarContact marker, long expiresAt, long flickerUntil) {}
+
+    public record RadarChaffDisplay(UUID id, @Nullable RadarContact marker) {}
+
+    void tryChaffInterference(Set<UUID> carrierIds, BooleanSupplier roll) {
+        RadarContact contact = radarContacts.stream()
+                .filter(candidate -> !candidate.missile() && !Collections.disjoint(candidate.memberIds(), carrierIds))
+                .findFirst().orElse(null);
+        RadarChaffTrack existing = radarChaffTracks.values().stream()
+                .filter(track -> !Collections.disjoint(track.marker().memberIds(), carrierIds))
+                .findFirst().orElse(null);
+        if (existing != null) contact = existing.marker();
+        if (contact == null) return;
+        Vec3 origin = getRadarOrigin();
+        if (!(radarChaffClosingRate(contact, origin, radarObserverVelocity(origin)) < CHAFF_CLOSING_RATE)
+                || !roll.getAsBoolean()) return;
+
+        long now = level.getGameTime();
+        UUID id = contact.subLevelId();
+        if (existing != null) {
+            radarChaffTracks.put(id, new RadarChaffTrack(contact, now + CHAFF_INTERFERENCE_TICKS, existing.flickerUntil()));
+            return;
+        }
+        boolean locked = getRadarContact(radarLockedSubLevelId) == contact;
+        boolean selected = getRadarContact(aircraftSelectedTargetId) == contact;
+        long flickerUntil = !locked && !selected && isAircraftRadarMode()
+                && getAircraftRadarMode() == AircraftRadarMode.SEARCH
+                ? now + RadarContactMemory.AIRCRAFT_TICKS : now;
+        RadarContact marker = new RadarContact(id, contact.center(), Vec3.ZERO, contact.bounds(), contact.memberIds());
+        radarChaffTracks.put(id, new RadarChaffTrack(marker, now + CHAFF_INTERFERENCE_TICKS, flickerUntil));
+        radarContacts = radarContacts.stream()
+                .filter(candidate -> Collections.disjoint(candidate.memberIds(), marker.memberIds())).toList();
+        if (locked) {
+            setRadarLockedTarget(null);
+            if (!isAircraftRadarMode()) chaffGroundLockId = id;
+        }
+        MianbaoAircraftGuidanceHandler.onRadarChaffInterference(this, marker);
+    }
+
+    private double radarChaffClosingRate(RadarContact target, Vec3 origin, Vec3 ownVelocity) {
+        var container = SubLevelContainer.getContainer(level);
+        AABB bounds = null;
+        SubLevel body = null;
+        for (UUID member : target.memberIds()) {
+            SubLevel part = container.getSubLevel(member);
+            if (part == null || part.isRemoved() || !hasUsableRadarBounds(part)) continue;
+            AABB partBounds = subLevelWorldBounds(part);
+            if (!isFinite(partBounds)) continue;
+            bounds = bounds == null ? partBounds : unionBounds(bounds, partBounds);
+            if (body == null || member.equals(target.subLevelId())) body = part;
+        }
+        if (bounds == null) return Double.NaN;
+        Vec3 center = bounds.getCenter();
+        Vec3 velocity = CannonBallisticsCompat.sampleBodyVelocity(level, body, center);
+        return TargetLockTelemetry.measure(origin, ownVelocity, center, velocity, Double.NaN).closingRate();
+    }
+
+    private Set<UUID> recoverRadarChaffTracks(long now, Vec3 origin) {
+        if (radarChaffTracks.isEmpty()) return Set.of();
+        Set<UUID> recovered = new HashSet<>();
+        Vec3 ownVelocity = radarObserverVelocity(origin);
+        radarChaffTracks.values().removeIf(track -> {
+            boolean restored = now >= track.expiresAt()
+                    || radarChaffClosingRate(track.marker(), origin, ownVelocity) > CHAFF_CLOSING_RATE;
+            if (restored) recovered.addAll(track.marker().memberIds());
+            return restored;
+        });
+        return recovered;
+    }
+
+    @Nullable RadarContact getInterferedRadarContact(@Nullable UUID id) {
+        if (id == null) return null;
+        RadarChaffTrack direct = radarChaffTracks.get(id);
+        if (direct != null) return direct.marker();
+        return radarChaffTracks.values().stream().map(RadarChaffTrack::marker)
+                .filter(marker -> marker.memberIds().contains(id)).findFirst().orElse(null);
+    }
+
+    @Nullable RadarContact getAircraftChaffLaunchContact() {
+        return isAircraftRadarActive() ? getInterferedRadarContact(aircraftCueId()) : null;
+    }
+
+    @Nullable UUID getRadarChaffDisplayLock() {
+        if (aircraftTracking) {
+            RadarContact marker = getAircraftChaffLaunchContact();
+            if (marker != null) return marker.subLevelId();
+        }
+        return chaffGroundLockId;
+    }
+
+    public List<RadarChaffDisplay> getRadarChaffDisplay() {
+        if (radarChaffTracks.isEmpty()) return List.of();
+        long now = level.getGameTime();
+        return radarChaffTracks.values().stream().map(track -> {
+            RadarContact marker = track.marker();
+            UUID id = marker.subLevelId();
+            boolean show = id.equals(chaffGroundLockId) || id.equals(aircraftSelectedTargetId)
+                    || getAircraftRadarMode() == AircraftRadarMode.SEARCH && now < track.flickerUntil();
+            return new RadarChaffDisplay(id, show ? marker : null);
+        }).toList();
+    }
+
     public @Nullable UUID getRadarLockedSubLevelId() {
         return radarLockedSubLevelId;
     }
@@ -5450,10 +5781,36 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
 
     public boolean isAircraftRadarMode() { return isAircraftRadarActive(); }
 
-    /** Aircraft controls use their selected TWS contact directly; no second lock state is required. */
+    private @Nullable UUID aircraftCueId() {
+        return aircraftTracking && radarLockedSubLevelId != null ? radarLockedSubLevelId : aircraftSelectedTargetId;
+    }
+
+    public @Nullable RadarContact getRadarSeekerContact() {
+        if (!isAircraftRadarActive()) return null;
+        UUID id = aircraftCueId();
+        RadarContact marker = getInterferedRadarContact(id);
+        return marker != null ? marker : getRadarContact(id);
+    }
+
+    /** Use the live track or the selected search contact, never a memory-only marker. */
     public @Nullable UUID getAircraftGuidanceTargetId() {
-        RadarContact selected = getRadarContact(aircraftSelectedTargetId);
+        RadarContact selected = getRadarContact(aircraftCueId());
         return selected == null ? null : selected.subLevelId();
+    }
+
+    @Nullable RadarContact getAim9xLaunchContact() {
+        return getAircraftDatalinkContact(aircraftTracking ? radarLockedSubLevelId : aircraftSelectedTargetId);
+    }
+
+    @Nullable RadarContact getAircraftDatalinkContact(@Nullable UUID target) {
+        if (target == null || level == null || !isAircraftRadarActive()) return null;
+        long now = level.getGameTime();
+        if (lastRadarScanTick == Long.MIN_VALUE || now < lastRadarScanTick
+                || now - lastRadarScanTick > RADAR_SCAN_INTERVAL_TICKS) return null;
+        AircraftRadarMode mode = getAircraftRadarMode();
+        if (mode != AircraftRadarMode.SEARCH && mode != AircraftRadarMode.TRACK) return null;
+        RadarContact contact = getRadarContact(target);
+        return mode == AircraftRadarMode.SEARCH || contact == getRadarContact(radarLockedSubLevelId) ? contact : null;
     }
 
     /** Suppresses tank-only head-aim HUD whenever this computer belongs to an aircraft installation. */
@@ -5473,6 +5830,9 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
     public boolean setAircraftRadarKey(Action action, String key) {
         if (!AircraftRadarKeys.ACTIONS.contains(action) || !AircraftRadarKeys.accepts(key)) return false;
         aircraftRadarKeys = aircraftRadarKeys.with(action, key);
+        wirelessInputPresses.clear(INPUT_ACTION_COUNT + AircraftRadarKeys.ACTIONS.indexOf(action));
+        BindingRef processor = getBinding(BindingSlot.WIRELESS_CONTROLLER_HUB);
+        if (processor != null) ControllerSessions.mappingsChanged(level, processor.pos());
         setChanged();
         return true;
     }
@@ -5601,8 +5961,7 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
             return;
         }
         if (radarLockedSubLevelId != null || RadarLockMemory.displayLock(this) != null) {
-            RadarLockMemory.clearLock(this);
-            radarLockedSubLevelId = null;
+            setRadarLockedTarget(null);
             setChanged();
             return;
         }
@@ -5638,8 +5997,7 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
             return;
         }
         if (requestedTarget == null || requestedTarget.equals(RadarLockMemory.displayLock(this))) {
-            RadarLockMemory.clearLock(this);
-            radarLockedSubLevelId = null;
+            setRadarLockedTarget(null);
             setChanged();
             return;
         }
@@ -5651,12 +6009,8 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
         }
     }
 
-    public void handleAircraftRadarInput(ServerPlayer pilot, Action action,
-            Vec3 sightDirection, @Nullable Vec3 sightOrigin) {
-        if (pilot == null || pilot != findSeatedGunner() || !hasAircraftRadar()
-                || (!aircraftRadarPowered && action != Action.TOGGLE_POWER)) return;
+    private void handleAircraftRadarInput(Action action) {
         switch (action) {
-            case AIM -> updateAircraftRadarAim(pilot, sightDirection, sightOrigin);
             case CYCLE_SEARCH -> {
                 if (aircraftSearchMode.isAcquisition()) return;
                 aircraftRadarPresets = aircraftRadarPresets.nextSearch();
@@ -5674,12 +6028,8 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
                     if (aircraftSearchMode == AircraftRadarMode.SEARCH) updateRadarScan(true);
                 }
             }
-            case LOCK -> {
-                updateAircraftRadarAim(pilot, sightDirection, sightOrigin);
-                toggleAircraftTrack();
-            }
-            case SLEW_SCAN -> moveAircraftRadarScan(sightDirection);
-            case CYCLE_TARGET -> cycleAircraftRadarTarget(pilot, sightDirection, sightOrigin);
+            case LOCK -> toggleAircraftTrack();
+            case CYCLE_TARGET -> cycleAircraftRadarTarget();
             case TOGGLE_POWER -> toggleAircraftRadarPower();
         }
     }
@@ -5714,8 +6064,8 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
         setChanged();
     }
 
-    private void updateAircraftRadarAim(ServerPlayer pilot, Vec3 sightDirection, @Nullable Vec3 sightOrigin) {
-        if (!aircraftSearchMode.isAcquisition() || aircraftTracking || !isFinite(sightDirection)
+    public void updateAircraftRadarAim(ServerPlayer pilot, Vec3 sightDirection, @Nullable Vec3 sightOrigin) {
+        if (pilot != findSeatedGunner() || !isAircraftRadarActive() || aircraftTracking || !isFinite(sightDirection)
                 || sightDirection.lengthSqr() < 0.99 || sightDirection.lengthSqr() > 1.01) return;
         aircraftAimPilot = pilot.getUUID();
         aircraftRadarAimTick = level.getGameTime();
@@ -5755,7 +6105,8 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
         setRadarLockedTarget(null);
         if (mode == AircraftRadarMode.SEARCH && suspendedAircraftTwsSearch != null) {
             aircraftRadarSector = suspendedAircraftTwsSearch.sector();
-            aircraftSelectedTargetId = suspendedAircraftTwsSearch.selectedTarget();
+            UUID previous = suspendedAircraftTwsSearch.selectedTarget();
+            if (getInterferedRadarContact(previous) == null) aircraftSelectedTargetId = previous;
             suspendedAircraftTwsSearch = null;
         } else {
             centerAircraftRadarSearch();
@@ -5825,8 +6176,9 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
         if (manual && aircraftSearchMode == AircraftRadarMode.DOGFIGHT) aircraftAcquisitionInhibit = oldTarget;
     }
 
-    private boolean refreshAircraftTrack(Vec3 origin, AircraftRadarSector.Frame frame, long elapsed) {
-        RadarContact previous = getRadarContact(radarLockedSubLevelId);
+    private boolean refreshAircraftTrack(Vec3 origin, AircraftRadarSector.Frame frame, long elapsed,
+                                         @Nullable RadarContact recovered) {
+        RadarContact previous = recovered == null ? getRadarContact(radarLockedSubLevelId) : recovered;
         if (previous == null) return false;
         var container = SubLevelContainer.getContainer(level);
         Set<UUID> own = getOwnControlledSubLevelIds();
@@ -5853,7 +6205,8 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
                 if (isFinite(part)) bounds = bounds == null ? part : unionBounds(bounds, part);
             }
             if (bounds == null || !isFinite(bounds)) return false;
-            velocity = bounds.getCenter().subtract(previous.center()).scale(1.0 / elapsed);
+            velocity = recovered == null ? bounds.getCenter().subtract(previous.center()).scale(1.0 / elapsed)
+                    : getLockTargetVelocity(id, bounds.getCenter());
         }
         Vec3 center = bounds.getCenter();
         double range = getAircraftRadarRange();
@@ -5882,19 +6235,30 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
             radarVisibility.clear();
             previousRadarCenters.clear();
             radarLockedSubLevelId = null;
+            chaffGroundLockId = null;
+            radarChaffTracks.values().removeIf(track -> now >= track.expiresAt());
             resetAircraftRadarSearch();
             return;
         }
-        if (!force && lastRadarScanTick != Long.MIN_VALUE && now - lastRadarScanTick < RADAR_SCAN_INTERVAL_TICKS) return;
+        boolean scanDue = force || lastRadarScanTick == Long.MIN_VALUE
+                || now - lastRadarScanTick >= RADAR_SCAN_INTERVAL_TICKS;
+        if (!scanDue && radarChaffTracks.isEmpty()) return;
+        Vec3 origin = getRadarOrigin();
+        RadarContact frozenTrack = aircraftTracking ? getAircraftChaffLaunchContact() : null;
+        Set<UUID> recoveredChaff = recoverRadarChaffTracks(now, origin);
+        if (!scanDue && recoveredChaff.isEmpty()) return;
         boolean sameTick = now == lastRadarScanTick;
         long elapsed = lastRadarScanTick == Long.MIN_VALUE ? RADAR_SCAN_INTERVAL_TICKS : Math.max(1L, now - lastRadarScanTick);
         lastRadarScanTick = now;
-        Vec3 origin = getRadarOrigin();
         boolean aircraft = isAircraftRadarMode();
         AircraftRadarSector.Frame aircraftFrame = aircraft
                 ? AircraftRadarSector.Frame.horizonAligned(getAircraftRadarForward()) : null;
         if (aircraftTracking) {
-            if (aircraft && refreshAircraftTrack(origin, aircraftFrame, elapsed)) return;
+            if (frozenTrack != null && getAircraftChaffLaunchContact() != null) return;
+            if (aircraft && refreshAircraftTrack(origin, aircraftFrame, elapsed, frozenTrack)) {
+                if (frozenTrack != null) setRadarLockedTarget(frozenTrack.subLevelId());
+                return;
+            }
             endAircraftTrack(false);
         }
         UUID trackedId = aircraftSelectedTargetId != null ? aircraftSelectedTargetId : radarLockedSubLevelId;
@@ -5928,6 +6292,8 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
 
         for (Set<UUID> members : radarConnectedClusters(loaded, byId.keySet())) {
             if (members.stream().anyMatch(own::contains)) continue;
+            if (!radarChaffTracks.isEmpty() && radarChaffTracks.values().stream()
+                    .anyMatch(track -> !Collections.disjoint(track.marker().memberIds(), members))) continue;
             if (com.hooya.stabilizedturret.content.iff.IffIdentification
                     .sharesEnabledChannel(level, iffChannels, members)) continue;
             AABB bounds = null;
@@ -5944,8 +6310,13 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
             UUID representative = members.stream().min(java.util.Comparator.comparing(UUID::toString)).orElseThrow();
             Vec3 previous = previousRadarCenters.get(representative);
             RadarContact sameTickContact = sameTick ? getRadarContact(representative) : null;
-            Vec3 velocity = sameTickContact != null ? sameTickContact.velocity()
-                    : previous == null ? Vec3.ZERO : center.subtract(previous).scale(1.0 / elapsed);
+            Vec3 velocity;
+            if (!recoveredChaff.isEmpty() && !Collections.disjoint(members, recoveredChaff)) {
+                velocity = getLockTargetVelocity(representative, center);
+            } else {
+                velocity = sameTickContact != null ? sameTickContact.velocity()
+                        : previous == null ? Vec3.ZERO : center.subtract(previous).scale(1.0 / elapsed);
+            }
             currentCenters.put(representative, center);
             if (aircraft && velocity.length() * 20.0 < aircraftRadarMinimumTargetSpeed) continue;
             contacts.add(new RadarContact(representative, center, velocity, bounds, Set.copyOf(members)));
@@ -5978,8 +6349,10 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
                 cancelAircraftHelmetSearch();
             }
         } else {
-            if (aircraft && !aircraftTwsRequiresSelection && getRadarContact(trackedId) == null) centerAircraftRadarSearch();
-            aircraftSelectedTargetId = RadarLockMemory.updateSelection(this, aircraftSelectedTargetId, now);
+            if (getInterferedRadarContact(aircraftSelectedTargetId) == null) {
+                if (aircraft && !aircraftTwsRequiresSelection && getRadarContact(trackedId) == null) centerAircraftRadarSearch();
+                aircraftSelectedTargetId = RadarLockMemory.updateSelection(this, aircraftSelectedTargetId, now);
+            }
             if (aircraft && pendingAircraftTargetCycle != null) {
                 if (now > pendingAircraftTargetCycle.expiresAt()) pendingAircraftTargetCycle = null;
                 else if (!radarContacts.isEmpty()) {
@@ -5992,6 +6365,10 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
         aircraftLockRequested = false;
         previousRadarCenters.clear();
         previousRadarCenters.putAll(currentCenters);
+        if (chaffGroundLockId != null && getInterferedRadarContact(chaffGroundLockId) == null) {
+            RadarContact restored = getRadarContact(chaffGroundLockId);
+            setRadarLockedTarget(restored == null ? null : restored.subLevelId());
+        }
         UUID previousLock = radarLockedSubLevelId;
         radarLockedSubLevelId = RadarLockMemory.updateLock(this, radarLockedSubLevelId, now);
         if (!java.util.Objects.equals(previousLock, radarLockedSubLevelId)) {
@@ -6770,6 +7147,7 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
         aaMissileFireReceiver.save(tag, "AaMissileFireWireless", registries);
         radarLockReceiver.save(tag, "RadarLockWireless", registries);
         aircraftMissileFireReceiver.save(tag, "AircraftMissileFireWireless", registries);
+        seekerReceiver.save(tag, "AircraftSeekerWireless", registries);
         aircraftWeaponCycleReceiver.save(tag, "AircraftWeaponCycleWireless", registries);
         aircraftWeaponCycleUpReceiver.save(tag, "AircraftWeaponCycleUpWireless", registries);
         groundTargetCycleReceiver.save(tag, "GroundTargetCycleWireless", registries);
@@ -6783,6 +7161,7 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
         laserRangeReceiver.save(tag, "LaserRangeWireless", registries);
         for (int index = 0; index < weaponSelectionReceivers.length; index++)
             weaponSelectionReceivers[index].save(tag, "WeaponSelectionWireless" + index, registries);
+        saveAircraftRadarInputs(tag, registries);
         ListTag rangeTags = new ListTag();
         for (var entry : laserRanges.entrySet()) {
             CompoundTag saved = new CompoundTag();
@@ -6795,6 +7174,40 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
         saveRemoteKeys(tag, "WirelessRemoteKeys", wirelessRemoteKeys);
         saveRemoteKeys(tag, "NormalRemoteKeys", normalRemoteKeys);
         saveRemoteKeys(tag, "AdvancedRemoteKeys", advancedRemoteKeys);
+    }
+
+    private void saveAircraftRadarInputs(CompoundTag tag, HolderLookup.Provider registries) {
+        CompoundTag inputs = new CompoundTag();
+        for (int index = 0; index < radarReceivers.length; index++) {
+            Action action = AircraftRadarKeys.ACTIONS.get(index);
+            String key = action.bindingTag();
+            radarReceivers[index].save(inputs, key, registries);
+            inputs.getCompound(key).putString("AdvancedKey", radarAdvancedKeys.getOrDefault(action, ""));
+        }
+        tag.put(RADAR_INPUT_SETTINGS_TAG, inputs);
+    }
+
+    private void loadAircraftRadarInputs(CompoundTag tag, HolderLookup.Provider registries) {
+        CompoundTag inputs = tag.getCompound(RADAR_INPUT_SETTINGS_TAG);
+        radarAdvancedKeys.clear();
+        radarAdvancedPressed.clear();
+        radarRedstonePresses.clear();
+        for (int index = 0; index < radarReceivers.length; index++) {
+            Action action = AircraftRadarKeys.ACTIONS.get(index);
+            String key = action.bindingTag();
+            var receiver = radarReceivers[index];
+            receiver.setFrequency(true, ItemStack.EMPTY);
+            receiver.setFrequency(false, ItemStack.EMPTY);
+            String advanced = inputs.getCompound(key).getString("AdvancedKey");
+            if (action == Action.CYCLE_TARGET && !inputs.contains(key, Tag.TAG_COMPOUND)) {
+                receiver.load(tag, "AircraftTargetCycleWireless", registries);
+                advanced = tag.getCompound("AdvancedRemoteKeys").getString(Integer.toString(LEGACY_AIRCRAFT_TARGET_CYCLE));
+            } else {
+                receiver.load(inputs, key, registries);
+            }
+            if (DriveByWireCompat.accepts(RemoteControllerCompat.Type.ADVANCED, advanced))
+                radarAdvancedKeys.put(action, advanced);
+        }
     }
 
     private static void saveRemoteKeys(CompoundTag owner, String key, String[] values) {
@@ -6977,8 +7390,8 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
                 MianbaoAircraftCompat.WeaponType.values().length - 1);
         selectedAircraftWeapon = MianbaoAircraftCompat.WeaponType.values()[selectedOrdinal];
         aircraftWeaponSelectionActive = !tag.contains("AircraftWeaponSelectionActive") || tag.getBoolean("AircraftWeaponSelectionActive");
-        InfraredTargeting.clear(this);
-        infraredSelectionEpoch++;
+        resetAircraftSeeker();
+        lastSeekerInputTick = Long.MIN_VALUE;
         selectedGroundWeapon = java.util.Arrays.stream(FireControlWeaponInputs.GroundWeapon.values())
                 .filter(type -> type.name().equals(tag.getString("SelectedGroundWeapon")))
                 .findFirst().orElse(null);
@@ -7122,6 +7535,7 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
         aaMissileFireReceiver.load(tag, "AaMissileFireWireless", registries);
         radarLockReceiver.load(tag, "RadarLockWireless", registries);
         aircraftMissileFireReceiver.load(tag, "AircraftMissileFireWireless", registries);
+        seekerReceiver.load(tag, "AircraftSeekerWireless", registries);
         aircraftWeaponCycleReceiver.load(tag, "AircraftWeaponCycleWireless", registries);
         aircraftWeaponCycleUpReceiver.load(tag, "AircraftWeaponCycleUpWireless", registries);
         groundTargetCycleReceiver.load(tag, "GroundTargetCycleWireless", registries);
@@ -7135,6 +7549,7 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
         laserRangeReceiver.load(tag, "LaserRangeWireless", registries);
         for (int index = 0; index < weaponSelectionReceivers.length; index++)
             weaponSelectionReceivers[index].load(tag, "WeaponSelectionWireless" + index, registries);
+        loadAircraftRadarInputs(tag, registries);
         if (!missileFireReceiver.hasConfiguredFrequency() && aaMissileFireReceiver.hasConfiguredFrequency()) {
             missileFireReceiver.setFrequency(true, aaMissileFireReceiver.getFrequency(true));
             missileFireReceiver.setFrequency(false, aaMissileFireReceiver.getFrequency(false));
@@ -7158,10 +7573,12 @@ public class StabilizerControllerBlockEntity extends BlockEntity implements Bloc
         advancedRemoteKeys[LEGACY_AIRCRAFT_TARGET_CYCLE] = "";
         wirelessChordKeys.clear();
         wirelessInputPresses.clear();
+        radarInputPilot = null;
         FireControlWeaponInputs.migrateGroundFireKeys(wirelessRemoteKeys);
         FireControlWeaponInputs.migrateGroundFireKeys(normalRemoteKeys);
         FireControlWeaponInputs.migrateGroundFireKeys(advancedRemoteKeys);
         java.util.Arrays.fill(remoteInputPressed, false);
+        countermeasureRepeatAt = Long.MAX_VALUE;
         freeLookUserId = null;
     }
 }

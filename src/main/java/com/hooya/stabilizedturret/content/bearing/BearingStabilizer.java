@@ -5,6 +5,7 @@ import com.hooya.stabilizedturret.compat.synaxis.SynaxisNoContactCompat;
 import com.hooya.stabilizedturret.compat.synaxis.SynaxisWeldCompat;
 import com.hooya.stabilizedturret.compat.simulated.SimulatedMergingGlueCompat;
 import com.hooya.stabilizedturret.compat.simulated.SimulatedPhysicsStaffCompat;
+import com.hooya.stabilizedturret.content.bearing.custom.CustomBearingConnections;
 import com.hooya.stabilizedturret.mixin.SwivelBearingBlockEntityAccessor;
 import dev.ryanhcode.sable.Sable;
 import dev.ryanhcode.sable.api.block.BlockEntitySubLevelActor;
@@ -195,7 +196,9 @@ public final class BearingStabilizer {
                 new BoundState(level, childId, yawAxis, decouplePhysics, level.getGameTime()));
         if (previousBinding == null || previousBinding.level != level
                 || !previousBinding.childId.equals(childId) || previousBinding.yawAxis != yawAxis) {
-            LAST_PITCH_COLLISION_REFRESH.remove(rootServerLevel(level));
+            ServerLevel root = rootServerLevel(level);
+            LAST_PITCH_COLLISION_REFRESH.remove(root);
+            LAST_NO_CONTACT_REFRESH.remove(root);
         }
         if (usesLegacyImplementation(bearing)) {
             LegacyBearingStabilizer.maintainBinding(bearing,yawAxis,decouplePhysics,stabilizeWorld,
@@ -290,6 +293,13 @@ public final class BearingStabilizer {
                 depressionLimitDegrees, elevationLimitDegrees, localOffset, targets, operatorDirection, stabilizeWorld);
     }
 
+    public static void commandAutomaticAim(StabilizerAxis bearing, Vec3 measuredWorldDirection,
+            Vec3 requestedWorldDirection, boolean yawAxis, double maxDegreesPerSecond,
+            double depressionLimitDegrees, double elevationLimitDegrees, Vec3 localOffset) {
+        commandAim(bearing, measuredWorldDirection, requestedWorldDirection, yawAxis, maxDegreesPerSecond,
+                depressionLimitDegrees, elevationLimitDegrees, localOffset, List.of(), null, false, true);
+    }
+
     public static Vec3 scaleAimDirection(Vector3d axis, Vec3 measured, Vec3 requested, double scale) {
         if (Math.abs(scale - 1.0) < 1e-9 || axis.lengthSquared() < 1e-8) return requested;
         var current = new Vector3d(measured.x, measured.y, measured.z).normalize();
@@ -305,6 +315,15 @@ public final class BearingStabilizer {
             Vec3 requestedWorldDirection, boolean yawAxis, double maxDegreesPerSecond,
             double depressionLimitDegrees, double elevationLimitDegrees, Vec3 localOffset,
             List<FiniteAimTarget> targets, Vec3 operatorDirection, boolean stabilizeWorld) {
+        commandAim(bearing, measuredWorldDirection, requestedWorldDirection, yawAxis, maxDegreesPerSecond,
+                depressionLimitDegrees, elevationLimitDegrees, localOffset, targets, operatorDirection, stabilizeWorld,
+                false);
+    }
+
+    private static void commandAim(StabilizerAxis bearing, Vec3 measuredWorldDirection,
+            Vec3 requestedWorldDirection, boolean yawAxis, double maxDegreesPerSecond,
+            double depressionLimitDegrees, double elevationLimitDegrees, Vec3 localOffset,
+            List<FiniteAimTarget> targets, Vec3 operatorDirection, boolean stabilizeWorld, boolean automaticTraverse) {
         Level level = bearing.getLevel();
         if (level == null || level.isClientSide || !bearing.isAssembled()
                 || measuredWorldDirection.lengthSqr() < 1.0e-8
@@ -323,6 +342,7 @@ public final class BearingStabilizer {
         AxisLock lock = ACTIVE.get(bearing);
         if (lock != null && lock.initialize(bearing)) {
             lock.maxDegreesPerSecond = Math.max(0.0, maxDegreesPerSecond);
+            lock.automaticTraverse = automaticTraverse;
             lock.aimAtDirection(
                     bearing,
                     measuredWorldDirection.normalize(),
@@ -755,6 +775,9 @@ public final class BearingStabilizer {
                 && !STAFF_CARRIER_HOLDS.containsKey(level) && !STAFF_TURRET_HOLDS.containsKey(level)) return;
         PhysicsPipeline pipeline = physicsSystem.getPipeline();
         Map<UUID, ServerSubLevel> directChildren = collectLiveChildren(level);
+        // A new binding must isolate the whole chain before the first solve, including
+        // legacy joints which no longer have the original hinge's contact filter.
+        if (!LAST_NO_CONTACT_REFRESH.containsKey(level)) reconcileNoContacts(level);
         reconcilePitchCollisions(level);
         restoreUnboundGravityTags(level, directChildren.keySet());
 
@@ -1803,6 +1826,9 @@ public final class BearingStabilizer {
         for (UUID parentId : liveBodyIds) {
             SubLevel candidate = container.getSubLevel(parentId);
             if (!(candidate instanceof ServerSubLevel parent) || parent.isRemoved()) continue;
+            for (SubLevel child : CustomBearingConnections.children(parent)) {
+                addBodyEdge(graph, parentId, child.getUniqueId());
+            }
             List<BlockEntitySubLevelActor> actors = new ArrayList<>();
             for (BlockEntitySubLevelActor actor : parent.getPlot().getBlockEntityActors()) {
                 actors.add(actor);
@@ -2415,6 +2441,7 @@ public final class BearingStabilizer {
         private long lastAimCommandTick = Long.MIN_VALUE;
         private String lastServoPlanning="unplanned";
         private double maxDegreesPerSecond;
+        private boolean automaticTraverse;
         private double nativeZeroDegrees;
         private double elevationAmplitude = 1.0;
         private double lastNativeZeroDegrees = Double.NaN;
@@ -2628,14 +2655,13 @@ public final class BearingStabilizer {
             next = finiteAxisDirection(bearing, targets, next);
             next=limitAimDirection(next,parentOrientation(bearing,new Quaterniond()));
             if (!stabilizeWorld) {
-                // Manual aiming is sampled in parent coordinates. A physics
+                // Unstabilized aiming is sampled in parent coordinates. A physics
                 // substep must not turn this request into carrier compensation.
                 long now = bearing.getLevel().getGameTime();
                 if (!BearingServoMath.liveAimCommand(lastAimCommandTick,now)) {
                     operatorMotion.reset();
                 }
-                // Head aim remains a live target even when the operator keeps
-                // the view unchanged. All correction uses the manual ramp.
+                // The reference remains live between repeated aim commands.
                 parentAimTarget.set(next, parentOrientation(bearing, new Quaterniond()));
                 sightCompensation.request(compensationAngle(bearing,
                         new Vector3d(requested.x, requested.y, requested.z),targets),false);
@@ -2652,22 +2678,32 @@ public final class BearingStabilizer {
                 finiteCompensationActive = false;
                 finiteModeRecoveryRemaining = 0.5;
             }
+            Vec3 inputDirection = operatorDirection == null ? null : operatorDirection.normalize();
+            boolean sameInput = inputDirection != null && finiteOperatorDirection != null
+                    && inputDirection.distanceToSqr(finiteOperatorDirection) < 1e-12;
             boolean sameSources = finiteTargets.size() == targets.size() && !targets.isEmpty();
             boolean samePoint = sameSources;
-            boolean sameSurface = sameSources;
+            boolean sameSurface = sameSources && sameInput;
             for (int i = 0; sameSources && i < targets.size(); i++) {
-                sameSources = finiteTargets.get(i).sameSource(targets.get(i))
-                        && finiteTargets.get(i).compensateCarrierVelocity() == targets.get(i).compensateCarrierVelocity()
-                        && finiteTargets.get(i).fixedElevation() == targets.get(i).fixedElevation()
-                        && finiteTargets.get(i).elevationCorrection() == targets.get(i).elevationCorrection()
-                        && (finiteTargets.get(i).parallelSight() == null) == (targets.get(i).parallelSight() == null);
-                samePoint &= finiteTargets.get(i).worldTarget().distanceToSqr(targets.get(i).worldTarget()) < 1e-12;
-                MovingAimRay previous=finiteTargets.get(i).movingRay(),current=targets.get(i).movingRay();
-                // Older/optical aim sources do not report a physical sight face.
-                sameSurface &= previous==null && current==null || previous!=null && previous.sameSurface(current);
+                FiniteAimTarget previous = finiteTargets.get(i), current = targets.get(i);
+                sameSources = previous.sameSource(current)
+                        && previous.compensateCarrierVelocity() == current.compensateCarrierVelocity()
+                        && previous.fixedElevation() == current.fixedElevation()
+                        && previous.elevationCorrection() == current.elevationCorrection()
+                        && (previous.parallelSight() == null) == (current.parallelSight() == null);
+                samePoint &= previous.worldTarget().distanceToSqr(current.worldTarget()) < 1e-12;
+                if (sameSurface) {
+                    if (previous.movingRay() != null || current.movingRay() != null) {
+                        sameSurface = previous.movingRay() != null && previous.movingRay().sameSurface(current.movingRay());
+                    } else {
+                        // Without a tracked face, preserve lateral camera motion. A point
+                        // that jumps along the same sight ray is a new depth to acquire.
+                        Vec3 displacement = current.worldTarget().subtract(previous.worldTarget());
+                        double alongSight = displacement.dot(inputDirection);
+                        sameSurface = displacement.lengthSqr() > 1.01 * alongSight * alongSight;
+                    }
+                }
             }
-            boolean sameInput = operatorDirection != null && finiteOperatorDirection != null
-                    && operatorDirection.normalize().distanceToSqr(finiteOperatorDirection) < 1e-12;
             boolean parallel = !targets.isEmpty() && targets.stream().allMatch(target -> target.parallelSight() != null);
             boolean continuing = sameSources && (operatorDirection==null ? samePoint
                     : sameInput && (samePoint || sameSurface || parallel));
@@ -2679,7 +2715,7 @@ public final class BearingStabilizer {
             } else requestedAimDirection.set(next);
             if (!continuing) finiteCompensationActive = false;
             finiteTargets = List.copyOf(targets);
-            finiteOperatorDirection = operatorDirection == null ? null : operatorDirection.normalize();
+            finiteOperatorDirection = inputDirection;
             lastAimCommandTick = bearing.getLevel().getGameTime();
         }
 
@@ -3280,6 +3316,8 @@ public final class BearingStabilizer {
             double commandedDegrees = staffParentHolding || recoveringYaw ? 0.0 : mechanicalDegreesPerSecond * timeStep;
             double operatorVelocity = staffParentHolding || recoveringYaw ? 0.0 : Math.toRadians(mechanicalDegreesPerSecond);
             boolean parentRelativeTraverse = false;
+            // A player's view ray is present even for direction-only head aim.
+            boolean directHeadAim = stabilizeWorld && finiteOperatorDirection != null;
             Vector3d compensatedAimDirection = new Vector3d(heldAimDirection);
             if (directionReferenceInitialized && stabilizeWorld) {
                 Vector3d axis = worldAxis(bearing, new Vector3d(), null);
@@ -3292,7 +3330,7 @@ public final class BearingStabilizer {
                 if (!recoveringYaw && BearingServoMath.liveAimCommand(lastAimCommandTick,level.getGameTime())) {
                     double maxRate = Math.toRadians(maxDegreesPerSecond);
                     double error = operatorError(bearing, heldAimDirection, requestedAimDirection);
-                    if (BearingServoMath.followParentDuringTraverse(error, maxRate, timeStep)) {
+                    if (BearingServoMath.followParentDuringTraverse(error, maxRate, timeStep, directHeadAim)) {
                         Quaterniond currentParent = parentOrientation(bearing, new Quaterniond());
                         Vector3d carried = parentTraverse.carriedDirection(heldAimDirection, currentParent);
                         double inherited = BearingServoMath.boundParentTraverse(error,
@@ -3308,13 +3346,17 @@ public final class BearingStabilizer {
                         error = operatorError(bearing, heldAimDirection, requestedAimDirection);
                         parentRelativeTraverse = Math.abs(error) > 1e-8;
                     }
-                    double step = operatorMotion.advance(error, maxRate, timeStep);
+                    double step = directHeadAim
+                            ? operatorMotion.advanceAtSpeed(error, maxRate, timeStep)
+                            : operatorMotion.advance(error, maxRate, timeStep);
                     Vector3d next = yawAxis ? BearingServoMath.rotateAimDirection(heldAimDirection,
                             requestedAimDirection, axis, step)
                             : advancePitchAim(bearing,heldAimDirection,requestedAimDirection,axis,step);
                     commandedDegrees = Math.toDegrees(operatorError(bearing,heldAimDirection,next));
                     sightCompensation.advance(error,Math.toRadians(commandedDegrees));
                     operatorVelocity = operatorMotion.velocity();
+                    // The final direct step acquires a world direction and ends carrier follow-through.
+                    parentRelativeTraverse &= !directHeadAim || operatorVelocity != 0.0;
                     heldAimDirection.set(next);
                     heldAimDirection.set(limitAimDirection(heldAimDirection,parentOrientation(bearing,new Quaterniond())));
                 } else if (Math.abs(commandedDegrees) > 1e-8) {
@@ -3343,8 +3385,12 @@ public final class BearingStabilizer {
                     motorTarget.reset();
                     motorResidual.reset();
                 }
-                commandedDegrees = Math.toDegrees(operatorMotion.advanceDamped(error,
-                        Math.toRadians(maxDegreesPerSecond), timeStep));
+                double maxRate = Math.toRadians(maxDegreesPerSecond);
+                // Use the short traverse ramp with the existing parent-relative
+                // reference and landing brake during automatic acquisition.
+                commandedDegrees = Math.toDegrees(automaticTraverse
+                        ? operatorMotion.advance(error, maxRate, timeStep)
+                        : operatorMotion.advanceDamped(error, maxRate, timeStep));
                 sightCompensation.advance(error,Math.toRadians(commandedDegrees));
                 operatorVelocity = operatorMotion.velocity();
                 rotateMechanically(bearing, commandedDegrees);
@@ -3363,10 +3409,8 @@ public final class BearingStabilizer {
 
             // Offset changes move the anchor along a bounded path, never snap the body.
             Vector3d desiredAnchor = bearing.parentAnchor().add(localOffset);
-            Vector3d shift = desiredAnchor.sub(parentLocalAnchor, new Vector3d());
-            double maxShift = Math.max(0.0, timeStep); // one local block/second
-            if (shift.length() > maxShift) shift.normalize(maxShift);
-            parentLocalAnchor.add(shift);
+            boolean movingAnchor = parentLocalAnchor.distanceSquared(desiredAnchor) > 1e-12;
+            BearingHinge.advanceAnchor(parentLocalAnchor, desiredAnchor, timeStep);
             joint.hinge().setFrame1(parentLocalAnchor, frameA);
 
             double measured = Math.toRadians(canonicalJointAngleDegrees(bearing,
@@ -3503,8 +3547,26 @@ public final class BearingStabilizer {
                     aimParent, localAimAxis, timeStep)
                     : aimVelocity.sample(aimParent.transformInverse(new Vector3d(actualForward)),
                             aimParent.transformInverse(new Vector3d(axis)), timeStep);
-            if (landingToAim && !(yawAxis && yawLimits.enabled()
-                    && Math.abs(operatorError(bearing, actualForward, requestedAimDirection)) > Math.PI)) {
+            boolean legalLanding = landingToAim && !(yawAxis && yawLimits.enabled()
+                    && Math.abs(operatorError(bearing, actualForward, requestedAimDirection)) > Math.PI);
+            if (legalLanding && directHeadAim && !externalStaff) {
+                double aimGoal = measured + operatorError(bearing, actualForward, requestedAimDirection);
+                if (!yawAxis) aimGoal = Math.clamp(aimGoal, pitchStops.min(), pitchStops.max());
+                double remaining = BearingServoMath.wrapRadians(aimGoal - measured);
+                double endpoint = BearingServoMath.wrapRadians(aimGoal - motorReference);
+                if (operatorVelocity == 0.0 || Math.abs(remaining) <= Math.abs(worldTraverseRate) * timeStep) {
+                    // Brake against the final physical ray as soon as it is within reach.
+                    // The native motor's torque limit and attachment still apply.
+                    motor = motor.forHeadAimStop();
+                    double actualRate = -BearingServoMath.stabilizationRate(actualForward, axis,
+                            physicsSystem.getPipeline().getAngularVelocity(child, new Vector3d()));
+                    motorGoal = BearingServoMath.brakeAimMotorGoal(endpoint, remaining, actualRate, timeStep, motor);
+                } else {
+                    // Leave the cruise feed-forward in place up to the final pose.
+                    double motorAdvance = BearingServoMath.wrapRadians(motorGoal - (measured - motorReference));
+                    if (motorAdvance * remaining > remaining * remaining) motorGoal = endpoint;
+                }
+            } else if (legalLanding) {
                 double stabilizationCorrection = stabilizeWorld
                         ? operatorError(bearing, actualForward, compensatedAimDirection) : 0.0;
                 if (stabilizeWorld && !yawAxis) stabilizationCorrection = Math.clamp(measured + stabilizationCorrection,
@@ -3536,17 +3598,19 @@ public final class BearingStabilizer {
                 boolean atPitchStop = (!finiteTargets.isEmpty() || staffParentHolding
                         || BearingServoMath.liveAimCommand(lastAimCommandTick,level.getGameTime())) && !yawAxis
                         && (goal<=pitchStops.min()+1e-5 || goal>=pitchStops.max()-1e-5);
-                boolean eligible = modelReady && directionReferenceInitialized && heldPrediction && !atPitchStop
+                boolean operatorOwnsMotor = (directHeadAim || finiteTargets.isEmpty()) && (movingOperator || landingToAim);
+                // Finite-point inverse compensation can take over once the head-aim motor has landed.
+                // Letting it replace that motor only on ray hits changes the response at every hit/miss.
+                boolean eligible = !operatorOwnsMotor && modelReady && directionReferenceInitialized && heldPrediction && !atPitchStop
                         && !(yawAxis && yawLimits.enabled() && (goal <= yawStops.min() + 1e-5 || goal >= yawStops.max() - 1e-5))
-                        && Math.abs(BearingServoMath.wrapRadians(goal-measured))<Math.toRadians(10)
-                        && (!finiteTargets.isEmpty() || !movingOperator && !landingToAim);
+                        && Math.abs(BearingServoMath.wrapRadians(goal-measured))<Math.toRadians(10);
                 servoStep = new ServoStep(bearing, this, parent, child, carrierBody,
                         new Quaterniond(frameA), yawAxis
                         ? BearingServoMath.yawMotorFrame(frameB, motorReference) : new Quaterniond(frameB),
                         motorGoal, motor, modelReady, eligible);
             }
             if (Math.abs(BearingServoMath.wrapRadians(goal - measured)) > 1.0e-6
-                    || shift.lengthSquared() > 1.0e-12) {
+                    || movingAnchor) {
                 physicsSystem.getPipeline().wakeUp(child);
                 if (parent != null) physicsSystem.getPipeline().wakeUp(parent);
             }
@@ -3669,6 +3733,9 @@ public final class BearingStabilizer {
                         SubLevel descendant = container.getSubLevel(bearing.getSubLevelID());
                         if (descendant instanceof ServerSubLevel child) pending.addLast(child);
                     }
+                }
+                for (SubLevel descendant : CustomBearingConnections.children(body)) {
+                    if (descendant instanceof ServerSubLevel child) pending.addLast(child);
                 }
                 for (UUID id : SynaxisWeldCompat.expandFixedWeldedSublevels(level, Set.of(body.getUniqueId()))) {
                     if (visited.contains(id)) continue;

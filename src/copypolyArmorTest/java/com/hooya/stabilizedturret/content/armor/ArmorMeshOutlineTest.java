@@ -45,6 +45,30 @@ class ArmorMeshOutlineTest {
         assertEquals(6, ArmorMeshOutline.build(disjoint).size());
     }
 
+    @Test void roundedSlopeHidesItsTriangulationButKeepsAnActualFold() {
+        var a = new Polyhedron.Point(0,2,0);
+        var b = new Polyhedron.Point(16,9,0);
+        var c = new Polyhedron.Point(16,9,16);
+        var d = new Polyhedron.Point(15.9,8.957,16);
+        var triangles = List.of(new Polyhedron.Triangle(0,1,2),new Polyhedron.Triangle(0,2,3));
+        var rounded = Polyhedron.surface(List.of(a,b,c,d),triangles);
+        assertEquals(4,rounded.edges().size());
+        assertFalse(rounded.edges().contains(new Polyhedron.Edge(a,c)));
+        assertEquals(4,selectionLineCount(rounded));
+
+        d = new Polyhedron.Point(15.9,8.94,16);
+        var folded = Polyhedron.surface(List.of(a,b,c,d),triangles);
+        assertTrue(folded.edges().contains(new Polyhedron.Edge(a,c)));
+        assertEquals(5,selectionLineCount(folded));
+    }
+
+    private static int selectionLineCount(Polyhedron poly) {
+        var outline = ArmorSelectionShape.create(ArmorMesh.of(poly));
+        int[] count = {0};
+        outline.forAllEdges((x0,y0,z0,x1,y1,z1) -> count[0]++);
+        return count[0];
+    }
+
     @Test void complexRuntimeSelectionDoesNotDependOnEditorMeshLimits() {
         var faces = new ArrayList<ArmorMesh.Face>();
         int n = 40;

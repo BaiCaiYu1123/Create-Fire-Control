@@ -40,6 +40,7 @@ public final class PolyArmorGameTests {
     @SubscribeEvent public static void register(RegisterGameTestsEvent event){event.register(PolyArmorGameTests.class);event.register(CannonBoreGameTests.class);event.register(ArmorSeamGameTests.class);event.register(EquivalentArmorGameTests.class);event.register(AutocannonHoleGameTests.class);}
     @SubscribeEvent public static void registerCompositeArmor(RegisterGameTestsEvent event) {
         event.register(CompositeArmorGameTests.class);
+        event.register(ArmorGroupGameTests.class);
     }
     private static final BlockPos P=new BlockPos(2,3,2);
     private static PolyBlockEntity armor(GameTestHelper h){h.setBlock(P,Copypoly.POLY.get());return h.getBlockEntity(P);}

@@ -1,7 +1,6 @@
 package com.hooya.stabilizedturret.client.renderer;
 
 import com.hooya.stabilizedturret.client.MzCannonBreechClient;
-import com.hooya.stabilizedturret.compat.yuushya.YuushyaCannonRecoilAnimation;
 import com.hooya.stabilizedturret.content.cannon.MzCannonBreechBlockEntity;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
@@ -60,14 +59,7 @@ public final class MzCannonBreechRenderer
         // Blockbench MZ/group/group and MZ/co travel rearward together during firing.
         // The co frame also carries its independent breech-opening translation.
         poseStack.pushPose();
-        YuushyaCannonRecoilAnimation recoilAnimation = blockEntity;
-        Direction recoilDirection = recoilAnimation.stabilizedTurret$getRecoilDirection();
-        float recoil = recoilAnimation.stabilizedTurret$getRecoilOffset(partialTicks);
-        poseStack.translate(
-                -recoilDirection.getStepX() * recoil,
-                -recoilDirection.getStepY() * recoil,
-                -recoilDirection.getStepZ() * recoil
-        );
+        MediumCannonBarrelRenderer.applyRecoil(blockEntity, partialTicks, poseStack, vertices, light);
         orientModel(poseStack, state.getValue(MediumcannonBreechBlock.FACING));
         SuperByteBuffer recoilBody = CachedBuffers.partial(MzCannonBreechClient.RECOIL_BODY, state);
         recoilBody.light(light).renderInto(poseStack, vertices);

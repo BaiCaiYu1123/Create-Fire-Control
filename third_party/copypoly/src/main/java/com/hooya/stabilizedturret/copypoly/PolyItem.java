@@ -21,16 +21,24 @@ public class PolyItem extends BlockItem {
             if(poly==Polyhedron.CUBE)tag.remove("PolyPoints");else tag.putIntArray("PolyPoints", poly.packed());
             if(poly.freeform())tag.putIntArray("PolyFaces",poly.packedTriangles());else tag.remove("PolyFaces");
             tag.remove("PolyGraph");
+            tag.remove("SurfaceCollision");
+            tag.remove("SurfaceUnchecked");
         });
     }
     public static void saveDocument(ItemStack stack,PolyShape shape) {
+        saveDocument(stack,shape,null);
+    }
+    static void saveDocument(ItemStack stack,PolyShape shape,List<Polyhedron.Box> collision) {
         Polyhedron geometry;boolean unchecked=false;
         try{geometry=shape.compile().geometry();}
         catch(IllegalArgumentException incomplete){geometry=shape.uncheckedGeometry();unchecked=true;}
         saveShape(stack,geometry);
-        boolean confirmed=unchecked;
-        CustomData.update(DataComponents.CUSTOM_DATA,stack,tag->tag.putBoolean("SurfaceUnchecked",confirmed));
-        if(shape.managed())CustomData.update(DataComponents.CUSTOM_DATA,stack,tag->tag.putIntArray("PolyGraph",shape.packed()));
+        boolean confirmed=unchecked||collision!=null;
+        CustomData.update(DataComponents.CUSTOM_DATA,stack,tag->{
+            tag.putBoolean("SurfaceUnchecked",confirmed);
+            PolyBlockEntity.writeSurfaceCollision(tag,collision);
+            if(shape.managed()||collision!=null)tag.putIntArray("PolyGraph",shape.packed());
+        });
     }
     public static PolyShape readDocument(ItemStack stack) {
         var tag=stack.getOrDefault(DataComponents.CUSTOM_DATA,CustomData.EMPTY).copyTag();
@@ -40,8 +48,17 @@ public class PolyItem extends BlockItem {
     }
     public static Polyhedron readShape(ItemStack stack) {
         CompoundTag tag = stack.getOrDefault(DataComponents.CUSTOM_DATA, CustomData.EMPTY).copyTag();
-        if(tag.contains("PolyGraph")){var document=readDocument(stack);return tag.getBoolean("SurfaceUnchecked")?document.uncheckedGeometry():document.compile().geometry();}
+        if(tag.contains("PolyGraph")){
+            var document=readDocument(stack);
+            var collision=readSurfaceCollision(tag);
+            var shape=tag.getBoolean("SurfaceUnchecked")?document.uncheckedGeometry():document.compile().geometry();
+            return collision==null?shape:shape.withCollisionBoxes(collision);
+        }
         return readLegacyShape(tag);
+    }
+    static List<Polyhedron.Box> readSurfaceCollision(CompoundTag tag) {
+        try { return PolyBlockEntity.readSurfaceCollision(tag); }
+        catch (IllegalArgumentException malformed) { return null; }
     }
     private static Polyhedron readLegacyShape(CompoundTag tag) {
         try { return tag.contains("PolyPoints") ? Polyhedron.fromPacked(tag.getIntArray("PolyPoints"),tag.getIntArray("PolyFaces")) : Polyhedron.CUBE; }

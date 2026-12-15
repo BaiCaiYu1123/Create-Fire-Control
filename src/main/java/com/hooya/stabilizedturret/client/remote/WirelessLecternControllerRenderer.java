@@ -15,9 +15,9 @@ public final class WirelessLecternControllerRenderer implements BlockEntityRende
         if(mounted.controller().isEmpty()||mounted.getLevel()==null)return;
         pose.pushPose();
         transform(pose,mounted.getBlockState().getValue(WirelessLecternControllerBlock.FACING));
-        double time=mounted.animationTime(mounted.getLevel().getGameTime()+partial,KeyboardControllerModel.animationLength());
-        KeyboardControllerModel.renderAt(pose,buffer,light,overlay,time,mounted.inUse()&&time==0,
-                mounted.inUse()?mounted.visualPressed():Set.of(),ControllerSettings.color(ControllerSettings.data(mounted.controller())));
+        KeyboardControllerModel.render(pose, buffer, light, overlay,
+                mounted.inUse() ? mounted.visualPressed() : Set.of(),
+                ControllerSettings.color(ControllerSettings.data(mounted.controller())), false);
         pose.popPose();
     }
     static void transform(PoseStack pose,Direction facing) {

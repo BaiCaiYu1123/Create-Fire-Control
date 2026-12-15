@@ -4,6 +4,7 @@
 
 package com.hooya.stabilizedturret.copypoly;
 
+import com.hooya.stabilizedturret.content.armor.ArmorGroups;
 import com.simibubi.create.AllItems;
 import com.simibubi.create.content.decoration.copycat.*;
 import net.minecraft.core.*;
@@ -62,6 +63,11 @@ public class PolyBlock extends CopycatBlock {
         level.destroyBlock(pos, false);
         com.simibubi.create.content.equipment.wrench.IWrenchable.playRemoveSound(level, pos);
         return InteractionResult.SUCCESS;
+    }
+    @Override public void onRemove(BlockState state, Level level, BlockPos pos, BlockState nextState, boolean moving) {
+        if (!state.is(nextState.getBlock()) && level instanceof ServerLevel server
+                && level.getBlockEntity(pos) instanceof PolyBlockEntity block) ArmorGroups.blockRemoved(server, block);
+        super.onRemove(state, level, pos, nextState, moving);
     }
     @Override public BlockEntityType<? extends CopycatBlockEntity> getBlockEntityType() { return Copypoly.ENTITY.get(); }
     @Override public boolean canConnectTexturesToward(BlockAndTintGetter world, BlockPos from, BlockPos to, BlockState state) {
@@ -147,7 +153,8 @@ public class PolyBlock extends CopycatBlock {
                 var tag = stack.getOrDefault(DataComponents.CUSTOM_DATA,CustomData.EMPTY).copyTag();
                 if (tag.contains(PolyBlockEntity.DISABLE_CONNECTED_TEXTURES))
                     be.setConnectedTextures(!tag.getBoolean(PolyBlockEntity.DISABLE_CONNECTED_TEXTURES));
-                be.setDocument(PolyItem.readDocument(stack),tag.getBoolean("SurfaceUnchecked"));
+                be.stageDocument(PolyItem.readDocument(stack),tag.getBoolean("SurfaceUnchecked"),PolyItem.readSurfaceCollision(tag));
+                be.publishGeometryChange();
             }
             super.setPlacedBy(level,pos,state,placer,stack);
         }
@@ -164,7 +171,7 @@ public class PolyBlock extends CopycatBlock {
         return stack;
     }
     private static void saveItem(ItemStack stack, PolyBlockEntity be) {
-        PolyItem.saveDocument(stack,be.document());
+        PolyItem.saveDocument(stack,be.document(),be.surfaceCollision());
         if (!be.connectedTextures()) CustomData.update(DataComponents.CUSTOM_DATA,stack,
             tag -> tag.putBoolean(PolyBlockEntity.DISABLE_CONNECTED_TEXTURES,true));
     }

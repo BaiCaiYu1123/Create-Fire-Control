@@ -118,9 +118,7 @@ public final class ConnectedDisplayInteractionHandler {
                 display.getBlockPos(),
                 reference.subLevelId(),
                 display.isAutomaticAttack(),
-                display.isScanningStructures(),
-                display.isScanningLiving(),
-                display.isScanningMissiles(),
+                AutoDefenseSettingsPayload.KEEP_TARGET_FILTERS,
                 display.isAutomaticMissileDefense(),
                 defenseRange,
                 proximityRange,
@@ -133,6 +131,7 @@ public final class ConnectedDisplayInteractionHandler {
                 display.isPitchReversed(),
                 display.getCannonFireRange(),
                 display.getCannonFirePower(),
+                AutoDefenseSettingsPayload.KEEP_CANNON_TRAJECTORY,
                 display.getMapUpdateIntervalSeconds(),
                 display.getMapResolution()
         ));

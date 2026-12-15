@@ -51,18 +51,13 @@ public class AzLoaderBlockEntity extends BlockEntity
     private final AnimatableInstanceCache cache = GeckoLibUtil.createInstanceCache(this);
     private boolean wasPowered;
     private boolean powerStateInitialized;
-    /** Occupancy bits by Blockbench slot number (bit 0 = slot 1, bit 23 = slot 24). */
-    private int slots;
-    private final LoaderAmmunition ammunition = new LoaderAmmunition();
+    private final MzRack rack = new MzRack();
+    private final LoaderSelection selection = new LoaderSelection(this, rack, this::sync);
     /** Casing bits persist after their corresponding live rounds are consumed. */
     private int casingSlots;
-    /** Prevents topping up after the first cycle until the carousel is empty again. */
-    private boolean loadingLocked;
     private boolean detonating;
     private long playUntilTick;
     private boolean consumePending;
-    /** Persistent 15-degree carousel step count. */
-    private int wheelIndex;
     private @Nullable BindingRef cannonMountBinding;
     private boolean automaticOpenPending;
     private long automaticOpenAtTick;
@@ -76,7 +71,8 @@ public class AzLoaderBlockEntity extends BlockEntity
 
     private boolean animating;
     private String currentAnimName = ANIM_LOAD;
-    private boolean consumePendingClient;
+    private float animationElapsed;
+    private final LoaderCycleSound cycleSound = new LoaderCycleSound();
 
     public AzLoaderBlockEntity(BlockPos pos, BlockState state) {
         super(ModBlockEntities.AZ_LOADER.get(), pos, state);
@@ -89,20 +85,20 @@ public class AzLoaderBlockEntity extends BlockEntity
     }
 
     public int getSlots() {
-        return slots;
+        return rack.slots();
     }
 
     public int getSlotCount() {
-        return Integer.bitCount(slots);
+        return Integer.bitCount(rack.slots());
     }
 
     @Override
-    public int getApfsdsCount() {
-        int remaining = ammunition.standardCount(slots);
+    public int getReserveCount(MzAmmo type) {
+        int remaining = rack.count(type);
         // The visual rack keeps the inserted round until the automatic animation ends.
         boolean transferAwaitingAnimationEnd = consumePending && !automaticLoadPending
                 && automaticLoadAtTick == playUntilTick - ANIM_TICKS + INSERT_TICKS;
-        if (transferAwaitingAnimationEnd && LoaderAmmunition.isStandard(getNextCartridge())) {
+        if (transferAwaitingAnimationEnd && rack.active() >= 0 && rack.type(rack.active()) == type) {
             return remaining - 1;
         }
         return remaining;
@@ -110,7 +106,7 @@ public class AzLoaderBlockEntity extends BlockEntity
 
     @Override
     public ItemStack getNextCartridge() {
-        return ammunition.cartridge(Integer.lowestOneBit(slots));
+        return rack.nextStack();
     }
 
     public int getCasingSlots() {
@@ -118,12 +114,30 @@ public class AzLoaderBlockEntity extends BlockEntity
     }
 
     public int getWheelIndex() {
-        return wheelIndex;
+        return rack.wheel();
+    }
+
+    @Override public LoaderSelection selection() { return selection; }
+    @Override public int count(MzAmmo type) { return rack.count(type); }
+    public @Nullable MzAmmo ammoAt(int slot) { return rack.type(slot); }
+
+    public void sampleAnimationTime(float partialTick) {
+        animationElapsed = level == null ? 0 : Math.clamp(
+                level.getGameTime() - (playUntilTick - ANIM_TICKS) + partialTick, 0f, ANIM_TICKS);
+    }
+
+    public float carouselRotationDegrees() {
+        float angle = 15f + rack.wheel() * 15f;
+        if (rack.active() < 0) return angle;
+        // Follow the original progression at 0.48 seconds and stop at 1.12 seconds.
+        float progress = animationElapsed <= 9.6f ? (animationElapsed / 9.6f) * (2f / 3f)
+                : 2f / 3f + Math.clamp((animationElapsed - 9.6f) / 12.8f, 0f, 1f) / 3f;
+        return angle + MzRack.signedSteps(rack.wheel(), rack.active()) * 15f * progress;
     }
 
     @Override
     public boolean beginDetonation() {
-        if (detonating || slots == 0) return false;
+        if (detonating || rack.slots() == 0) return false;
         detonating = true;
         return true;
     }
@@ -151,11 +165,11 @@ public class AzLoaderBlockEntity extends BlockEntity
     @Override
     public boolean startAutomaticCycle(UUID cannonId, int openDelayTicks) {
         if (level == null || level.isClientSide || cannonId == null
-                || level.getGameTime() < playUntilTick || isBusy() || slots == 0
-                || automaticOpenPending || automaticLoadPending
-                || automaticClosePending || automaticCannonId != null) {
+                || isBusy() || rack.slots() == 0) {
             return false;
         }
+        selection.pollAdvanced();
+        rack.start();
         long now = level.getGameTime();
         playUntilTick = now + ANIM_TICKS;
         automaticOpenAtTick = now + Math.max(0, openDelayTicks);
@@ -167,7 +181,6 @@ public class AzLoaderBlockEntity extends BlockEntity
         automaticClosePending = false;
         automaticBreechOpenedByLoader = false;
         consumePending = false;
-        loadingLocked = true;
         sync();
         syncAnimationStart();
         return true;
@@ -178,8 +191,13 @@ public class AzLoaderBlockEntity extends BlockEntity
         return ResourceLocation.fromNamespaceAndPath("create_fire_control", "az_cannon_breech");
     }
 
-    public boolean isBusy() {
+    public boolean isAnimationPlaying() {
         return level != null && level.getGameTime() < playUntilTick;
+    }
+
+    @Override
+    public boolean isBusy() {
+        return isAnimationPlaying() || rack.active() >= 0 || automaticCannonId != null;
     }
 
     public boolean insertRound() {
@@ -187,47 +205,21 @@ public class AzLoaderBlockEntity extends BlockEntity
     }
 
     public boolean insertRound(ItemStack cartridge) {
-        if (!LoaderAmmunition.isSupported(cartridge)) return false;
-        if (loadingLocked || getSlotCount() >= MAX_LOADED) return false;
-        int emptySlot = firstEmptySlot(slots);
-        slots = insertIntoFirstEmptySlot(slots);
-        ammunition.insert(1 << emptySlot, cartridge);
-        casingSlots |= 1 << emptySlot;
+        MzAmmo type = MzAmmo.of(cartridge);
+        int previousSlots = rack.slots();
+        if (type == null || isAnimationPlaying() || !rack.insert(type, cartridge)) return false;
+        casingSlots |= rack.slots() & ~previousSlots;
+        selection.discover(type);
         sync();
         return true;
     }
 
-    private void consumeRound() {
-        if (slots == 0) return;
-        slots = consumeFrontSlot(slots);
-        ammunition.retain(slots);
-        if (slots == 0) {
-            wheelIndex = advanceWheelIndex(wheelIndex, slots);
-            loadingLocked = false;
-        } else {
-            wheelIndex = advanceWheelIndex(wheelIndex, slots);
-        }
+    private void finishRound(boolean consumed) {
+        rack.finish(consumed);
         sync();
     }
 
-    static int firstEmptySlot(int occupiedSlots) {
-        int mask = (1 << MAX_LOADED) - 1;
-        return Integer.numberOfTrailingZeros(~occupiedSlots & mask);
-    }
-
-    static int insertIntoFirstEmptySlot(int occupiedSlots) {
-        return occupiedSlots | 1 << firstEmptySlot(occupiedSlots);
-    }
-
-    static int consumeFrontSlot(int occupiedSlots) {
-        return occupiedSlots == 0 ? 0 : occupiedSlots & (occupiedSlots - 1);
-    }
-
-    static int advanceWheelIndex(int currentWheelIndex, int remainingSlots) {
-        return remainingSlots == 0 ? 0 : (currentWheelIndex + 1) % MAX_LOADED;
-    }
-
-    static String animationNameForWheelIndex(int currentWheelIndex) {
+    static String animationNameForSlot(int currentWheelIndex) {
         return "AZ_" + (Math.floorMod(currentWheelIndex, MAX_LOADED) + 1);
     }
 
@@ -251,8 +243,8 @@ public class AzLoaderBlockEntity extends BlockEntity
         SubLevel containing = Sable.HELPER.getContaining(this);
         UUID subLevelId = containing == null ? null : containing.getUniqueId();
         AzLoaderAnimationPayload payload = new AzLoaderAnimationPayload(
-                worldPosition, subLevelId, playUntilTick, slots, casingSlots,
-                wheelIndex, consumePending);
+                worldPosition, subLevelId, playUntilTick, rack.visualTypes(), casingSlots,
+                rack.wheel(), rack.active(), consumePending);
         if (containing instanceof ServerSubLevel subLevel) {
             for (UUID playerId : subLevel.getTrackingPlayers()) {
                 if (subLevel.getLevel().getPlayerByUUID(playerId) instanceof ServerPlayer player) {
@@ -288,6 +280,7 @@ public class AzLoaderBlockEntity extends BlockEntity
     private void serverTick() {
         if (level == null) return;
         long now = level.getGameTime();
+        selection.tick();
         MzLoaderAutomation.track(this);
         if (cannonMountBinding != null
                 && level.hasChunkAt(cannonMountBinding.pos())
@@ -302,7 +295,7 @@ public class AzLoaderBlockEntity extends BlockEntity
         }
         if (consumePending && now >= playUntilTick) {
             consumePending = false;
-            consumeRound();
+            finishRound(true);
         }
 
         if (automaticOpenPending && now >= automaticOpenAtTick) {
@@ -354,15 +347,18 @@ public class AzLoaderBlockEntity extends BlockEntity
             automaticPhaseProcessedTick = now;
         }
 
+        if (!isAnimationPlaying() && !consumePending && !automaticLoadPending && rack.active() >= 0) {
+            finishRound(false);
+        }
         MzLoaderAutomation.tickBoundLoader(this);
 
         boolean powered = level.hasNeighborSignal(worldPosition);
         boolean powerStateChanged = !powerStateInitialized || powered != wasPowered;
         if (powerStateInitialized && powered && !wasPowered
-                && now >= playUntilTick && slots != 0) {
+                && !isBusy() && rack.slots() != 0) {
+            rack.start();
             playUntilTick = now + ANIM_TICKS;
             consumePending = true;
-            loadingLocked = true;
             sync();
             syncAnimationStart();
         }
@@ -383,11 +379,9 @@ public class AzLoaderBlockEntity extends BlockEntity
     protected void saveAdditional(CompoundTag tag, HolderLookup.Provider registries) {
         super.saveAdditional(tag, registries);
         tag.putInt("AzStateVersion", STATE_VERSION);
-        tag.putInt("Slots", slots);
-        ammunition.save(tag);
+        rack.save(tag, registries);
+        selection.save(tag);
         tag.putInt("CasingSlots", casingSlots);
-        tag.putInt("WheelIndex", wheelIndex);
-        tag.putBoolean("LoadingLocked", loadingLocked);
         tag.putLong("PlayUntilTick", playUntilTick);
         tag.putBoolean("WasPowered", wasPowered);
         tag.putBoolean("PowerStateInitialized", powerStateInitialized);
@@ -409,11 +403,9 @@ public class AzLoaderBlockEntity extends BlockEntity
     protected void loadAdditional(CompoundTag tag, HolderLookup.Provider registries) {
         super.loadAdditional(tag, registries);
         if (tag.getInt("AzStateVersion") != STATE_VERSION) {
-            slots = 0;
-            ammunition.retain(0);
+            rack.load(new CompoundTag(), registries);
+            selection.load(new CompoundTag());
             casingSlots = 0;
-            wheelIndex = 0;
-            loadingLocked = false;
             playUntilTick = 0L;
             wasPowered = false;
             powerStateInitialized = false;
@@ -421,11 +413,9 @@ public class AzLoaderBlockEntity extends BlockEntity
             return;
         }
         int mask = (1 << MAX_LOADED) - 1;
-        slots = tag.getInt("Slots") & mask;
-        ammunition.load(tag, slots);
+        rack.load(tag, registries);
+        selection.load(tag);
         casingSlots = tag.getInt("CasingSlots") & mask;
-        wheelIndex = Math.floorMod(tag.getInt("WheelIndex"), MAX_LOADED);
-        loadingLocked = tag.getBoolean("LoadingLocked");
         playUntilTick = tag.getLong("PlayUntilTick");
         wasPowered = tag.getBoolean("WasPowered");
         powerStateInitialized = tag.getBoolean("PowerStateInitialized")
@@ -458,57 +448,60 @@ public class AzLoaderBlockEntity extends BlockEntity
                              HolderLookup.Provider registries) {
         long previousPlayUntilTick = playUntilTick;
         super.onDataPacket(net, packet, registries);
-        CompoundTag tag = packet.getTag();
-        if (tag == null) return;
-        long syncedPlayUntilTick = tag.getLong("PlayUntilTick");
-        slots = tag.getInt("Slots") & ((1 << MAX_LOADED) - 1);
-        casingSlots = tag.getInt("CasingSlots") & ((1 << MAX_LOADED) - 1);
-        wheelIndex = Math.floorMod(tag.getInt("WheelIndex"), MAX_LOADED);
-        playUntilTick = syncedPlayUntilTick;
-        consumePendingClient = tag.getBoolean("ConsumePending");
-        if (syncedPlayUntilTick > previousPlayUntilTick) animating = false;
+        if (playUntilTick > previousPlayUntilTick) {
+            animating = false;
+            playCycleSound(true);
+        }
     }
 
-    public void acceptAnimationSync(long untilTick, int syncedSlots, int syncedCasingSlots,
-                                    int syncedWheelIndex,
-                                    boolean syncedConsumePending) {
+    public void acceptAnimationSync(long untilTick, byte[] types, int syncedCasingSlots,
+                                    int syncedWheelIndex, int target, boolean syncedConsumePending) {
         if (level == null || !level.isClientSide || untilTick <= level.getGameTime()
-                || untilTick <= playUntilTick) {
+                || untilTick < playUntilTick || types.length != MAX_LOADED) return;
+        if (untilTick == playUntilTick) {
+            playCycleSound(true);
             return;
         }
-        slots = syncedSlots & ((1 << MAX_LOADED) - 1);
-        casingSlots = syncedCasingSlots & ((1 << MAX_LOADED) - 1);
-        wheelIndex = Math.floorMod(syncedWheelIndex, MAX_LOADED);
-        consumePendingClient = syncedConsumePending;
+        rack.loadVisuals(types, syncedWheelIndex, target);
+        casingSlots = syncedCasingSlots & MzRack.MASK;
+        consumePending = syncedConsumePending;
         playUntilTick = untilTick;
         animating = false;
+        playCycleSound(true);
+    }
+
+    private void playCycleSound(boolean fromSync) {
+        if (level != null && level.isClientSide
+                && cycleSound.start(level.getGameTime(), playUntilTick, ANIM_TICKS, fromSync)) {
+            AzLoaderClientSound.play(this);
+        }
     }
 
     @Override
     public void registerControllers(AnimatableManager.ControllerRegistrar controllers) {
-        controllers.add(new AnimationController<>(this, CONTROLLER, 0, this::predicate)
-                .setSoundKeyframeHandler(event ->
-                        AzLoaderClientSound.play(event.getAnimatable())));
+        controllers.add(new AnimationController<AzLoaderBlockEntity>(this, CONTROLLER, 0, this::predicate) {
+            @Override protected double adjustTick(double tick) {
+                double local = super.adjustTick(tick);
+                return getAnimationState() == State.RUNNING && isAnimationPlaying()
+                        ? Math.min(animationElapsed, 133.59) : local;
+            }
+        }.setSoundKeyframeHandler(event -> playCycleSound(false)));
     }
 
     private <E extends GeoBlockEntity> PlayState predicate(AnimationState<E> event) {
-        if (level != null && level.getGameTime() < playUntilTick) {
+        if (isAnimationPlaying() && rack.active() >= 0) {
             if (!animating) {
-                currentAnimName = animationNameForWheelIndex(wheelIndex);
-                consumePendingClient = consumePending;
+                currentAnimName = animationNameForSlot(rack.active());
                 event.getController().forceAnimationReset();
                 animating = true;
             }
             event.getController().setAnimation(RawAnimation.begin().thenPlay(currentAnimName));
             return PlayState.CONTINUE;
         }
-        if (animating) {
-            animating = false;
-            if (level != null && level.isClientSide && consumePendingClient && slots != 0) {
-                slots = consumeFrontSlot(slots);
-                wheelIndex = advanceWheelIndex(wheelIndex, slots);
-            }
-            consumePendingClient = false;
+        animating = false;
+        if (level != null && level.isClientSide && consumePending && rack.active() >= 0) {
+            rack.finish(true);
+            consumePending = false;
         }
         return PlayState.STOP;
     }

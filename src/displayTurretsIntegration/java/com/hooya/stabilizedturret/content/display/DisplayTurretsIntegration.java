@@ -34,6 +34,8 @@ import org.joml.Vector3d;
 import rbasamoyai.createbigcannons.cannon_control.cannon_mount.CannonMountBlockEntity;
 import rbasamoyai.createbigcannons.cannon_control.contraption.*;
 import rbasamoyai.createbigcannons.cannons.autocannon.breech.AbstractAutocannonBreechBlockEntity;
+import rbasamoyai.createbigcannons.cannons.autocannon.material.AutocannonMaterial;
+import rbasamoyai.createbigcannons.cannons.autocannon.material.AutocannonMaterialProperties;
 import rbasamoyai.createbigcannons.munitions.autocannon.AbstractAutocannonProjectile;
 import java.lang.reflect.Field;
 import java.nio.file.*;
@@ -53,6 +55,14 @@ public final class DisplayTurretsIntegration {
     private static final List<AbstractAutocannonBreechBlockEntity> breeches=new ArrayList<>();
     private static final List<Entity> projectiles=new ArrayList<>();
     private static final double[] idle=new double[6];
+    private static Vec3 closeLockPivot, closeLockMuzzle, closeLockBore;
+    private static ConnectedDisplayBlockEntity.Contact closeLock;
+    private static ConnectedDisplayBlockEntity.Contact highArcContact;
+    private static int roundsBeforeHighArc;
+    private static int projectilesBeforeHighArc;
+    private static double lastAutomaticYaw, lastAutomaticPitch;
+    private static double peakAutomaticYaw, peakAutomaticPitch;
+    private static double settledYaw, settledPitch;
     private static int age;
     private static boolean done;
     private static final StringBuilder trace=new StringBuilder("tick,gun,error,heading,rounds,projectiles\n");
@@ -173,8 +183,18 @@ public final class DisplayTurretsIntegration {
                 require(tag.getList("BearingNeutralAngles",10).size()==6,"all six parent-local defaults persisted");
                 var copy=new ConnectedDisplayBlockEntity(display.getBlockPos(),display.getBlockState());copy.setLevel(level);copy.loadWithComponents(tag,level.registryAccess());
                 require(copy.saveWithoutMetadata(level.registryAccess()).getList("BearingNeutralAngles",10).equals(tag.getList("BearingNeutralAngles",10)),"defaults survive save/load");
-                finish(null);
+                BindingRef gun = guns.getFirst();
+                closeLockMuzzle = CannonBallisticsCompat.getMuzzlePosition(level, gun);
+                closeLockBore = CannonMountCompat.getAssembledCannonDirection(level, gun).normalize();
+                closeLockPivot = dev.ryanhcode.sable.Sable.HELPER.projectOutOfSubLevel(level,
+                        Vec3.atCenterOf(yaws.getFirst().getBlockPos()));
+                selectCloseContact(0.35, -12);
             }
+            if (age == 1080) selectCloseContact(-2, 12);
+            if (age >= 900 && age < 1260) checkCloseContact();
+            if (age == 1259) configureHighArcCannon();
+            if (age >= 1260) checkHighArc();
+            if (age == 1580) finish(null);
             if(age>=140&&age%10==0)for(int i=0;i<guns.size();i++) {
                 Vec3 ray=CannonMountCompat.getAssembledCannonDirection(level,guns.get(i));
                 trace.append(age).append(',').append(i).append(',').append(error(guns.get(i))).append(',')
@@ -182,6 +202,149 @@ public final class DisplayTurretsIntegration {
             }
         } catch(Throwable failure){finish(failure);}
     }
+
+    private static void selectCloseContact(double clearance, double yawDegrees) throws Exception {
+        Vec3 target = closeLockMuzzle.add(closeLockBore.scale(clearance)).subtract(closeLockPivot)
+                .yRot((float) Math.toRadians(yawDegrees)).add(closeLockPivot);
+        var key = new ConnectedDisplayBlockEntity.TargetKey(UUID.randomUUID(), false);
+        closeLock = new ConnectedDisplayBlockEntity.Contact(key, Set.of(), target, Vec3.ZERO,
+                new AABB(target, target).inflate(0.25), target.distanceTo(closeLockPivot), 0, false);
+        set(ConnectedDisplayBlockEntity.class, display, "contacts", List.of(closeLock));
+        display.handleConsoleMapInteraction(key.id(), key.living(), target.x, target.z);
+    }
+
+    private static void checkCloseContact() throws Exception {
+        // Keep a stationary contact selected so this exercises the real display ticker
+        // and physical axes without depending on the radar's next acquisition scan.
+        set(ConnectedDisplayBlockEntity.class, display, "lastScan", level.getGameTime());
+        require(closeLock.key().equals(display.getSelectedTarget()), "nearby target stays selected");
+        if (age == 1000 || age == 1180) {
+            settledYaw = joint(yaws.getFirst());
+            settledPitch = joint(pitches.getFirst());
+        }
+        boolean reachable = age > 1000 && age < 1080;
+        if (!reachable && age <= 1180) return;
+        near(joint(yaws.getFirst()), settledYaw, 0.1, "stationary near lock holds yaw");
+        near(joint(pitches.getFirst()), settledPitch, 0.1, "stationary near lock holds pitch");
+        if (reachable) {
+            BindingRef gun = guns.getFirst();
+            var profile = CannonBallisticsCompat.analyze(level, gun);
+            Vec3 direction = CannonBallisticsCompat.solveLaunchDirection(profile, closeLock.center());
+            Vec3 bore = CannonMountCompat.getAssembledCannonDirection(level, gun);
+            require(direction != null && bore.normalize().dot(direction.normalize()) > Math.cos(Math.toRadians(1)),
+                    "reachable near lock converges at the muzzle");
+        }
+    }
+
+    private static void checkHighArc() throws Exception {
+        set(ConnectedDisplayBlockEntity.class, display, "lastScan", level.getGameTime());
+        BindingRef gun = guns.getFirst();
+        if (age == 1260) {
+            var tag = display.saveWithoutMetadata(level.registryAccess());
+            tag.remove("CannonHighArc");
+            var copy = new ConnectedDisplayBlockEntity(display.getBlockPos(), display.getBlockState());
+            copy.loadWithComponents(tag, level.registryAccess());
+            require(!copy.isCannonHighArc() && !display.isCannonHighArc(), "legacy displays default to low arc");
+            display.setCannonHighArc(true);
+            copy.loadWithComponents(display.saveWithoutMetadata(level.registryAccess()), level.registryAccess());
+            require(copy.isCannonHighArc(), "high arc survives display save/load");
+
+            for (int index = 0; index < pitches.size(); index++) setElevation(index, 15);
+            var profile = CannonBallisticsCompat.analyze(level, gun);
+            Vec3 horizontal = new Vec3(closeLockBore.x, 0, closeLockBore.z).normalize()
+                    .yRot((float) Math.toRadians(82));
+            double radians = Math.toRadians(68);
+            Vec3 launch = horizontal.scale(Math.cos(radians)).add(0, Math.sin(radians), 0);
+            Vec3 target = simulateReturnToMuzzleHeight(profile, launch);
+            var key = new ConnectedDisplayBlockEntity.TargetKey(UUID.randomUUID(), false);
+            highArcContact = new ConnectedDisplayBlockEntity.Contact(key, Set.of(), target, Vec3.ZERO,
+                    new AABB(target, target).inflate(0.25), target.distanceTo(profile.muzzle()), 0, false);
+            set(ConnectedDisplayBlockEntity.class, display, "contacts", List.of(highArcContact));
+            display.handleConsoleMapInteraction(key.id(), key.living(), target.x, target.z);
+            roundsBeforeHighArc = breeches.getFirst().getInputBuffer().size();
+            projectilesBeforeHighArc = projectiles.size();
+        }
+        require(highArcContact.key().equals(display.getSelectedTarget()), "high-arc target stays selected");
+        if (age == 1360) require(display.requestContextFire(), "limited cannon receives fire request");
+        if (age == 1400) {
+            require(projectiles.size() == projectilesBeforeHighArc, "elevation stop prevents high-arc shots");
+            display.clearSelectedTarget();
+            Vec3 target = highArcContact.center();
+            display.handleConsoleMapInteraction(highArcContact.key().id(), false, target.x, target.z);
+            setElevation(0, 88);
+            breeches.getFirst().getInputBuffer().clear();
+            display.setSettings(true, 2000, 120, 120, 80, 80, false, false, 2000, 1, 512);
+            lastAutomaticYaw = joint(yaws.getFirst());
+            lastAutomaticPitch = joint(pitches.getFirst());
+        }
+        if (age > 1400 && age < 1440) {
+            double yaw = joint(yaws.getFirst());
+            double pitch = joint(pitches.getFirst());
+            peakAutomaticYaw = Math.max(peakAutomaticYaw, Math.abs(net.minecraft.util.Mth.wrapDegrees(yaw - lastAutomaticYaw)) * 20);
+            peakAutomaticPitch = Math.max(peakAutomaticPitch, Math.abs(net.minecraft.util.Mth.wrapDegrees(pitch - lastAutomaticPitch)) * 20);
+            lastAutomaticYaw = yaw;
+            lastAutomaticPitch = pitch;
+        }
+        if (age == 1530) {
+            var profile = CannonBallisticsCompat.analyze(level, gun);
+            var aim = CannonBallisticsCompat.solveHighArc(profile, highArcContact.center(), Vec3.ZERO);
+            Vec3 bore = CannonMountCompat.getAssembledCannonDirection(level, gun).normalize();
+            require(aim != null && bore.y > 0.85 && bore.dot(aim.launchDirection()) > Math.cos(Math.toRadians(1.5)),
+                    "physical barrel converges on selected high arc: bore=" + bore + " aim=" + aim);
+            require(peakAutomaticYaw >= 110 && peakAutomaticPitch >= 110,
+                    "both axes approach configured 120 deg/s: yaw=" + peakAutomaticYaw + " pitch=" + peakAutomaticPitch);
+            require(projectiles.size() == projectilesBeforeHighArc && automaticFireStartedAt() == Long.MIN_VALUE,
+                    "aimed but empty cannon must not start the automatic structure timer");
+            for (int round = 0; round < roundsBeforeHighArc; round++) {
+                breeches.getFirst().getInputBuffer().add(rbasamoyai.createbigcannons.index.CBCItems.AP_AUTOCANNON_ROUND
+                        .get().getCreativeTabCartridgeItem());
+            }
+        }
+        if (age == 1580) {
+            require(projectiles.size() > projectilesBeforeHighArc, "high arc spawns real CBC rounds");
+            require(breeches.getFirst().getInputBuffer().size() < roundsBeforeHighArc, "aligned high arc consumes ammo");
+            require(automaticFireStartedAt() != Long.MIN_VALUE, "first real CBC projectile starts the structure timer");
+        }
+    }
+
+    private static long automaticFireStartedAt() throws Exception {
+        Field field = ConnectedDisplayBlockEntity.class.getDeclaredField("automaticStructureFireStartedAt");
+        field.setAccessible(true);
+        return field.getLong(display);
+    }
+
+    private static void setElevation(int index, double elevation) {
+        display.setPreviewBearingSettings(BindingSlot.PITCH, BindingRef.capture(level, pitches.get(index).getBlockPos()),
+                new PreviewBearingSettings(80, elevation, 120, false, false, Vec3.ZERO, YawLimits.UNLIMITED));
+    }
+
+    private static void configureHighArcCannon() throws Exception {
+        // The stock steel autocannon's 60-tick lifetime expires before a
+        // steep AP round descends. Give this assembled test gun a slower,
+        // longer-lived CBC material so the real projectile can complete the arc.
+        var material = AutocannonMaterial.register(
+                ResourceLocation.fromNamespaceAndPath(StabilizedTurret.MOD_ID, "high_arc_test"),
+                AutocannonMaterialProperties.builder().maxBarrelLength(7).weight(2.5f)
+                        .baseSpread(0.0f).baseSpeed(3.0f).projectileLifetime(400).build());
+        var cannon = (PitchOrientedContraptionEntity) CannonMountCompat.getMountedCannonEntity(level, guns.getFirst());
+        set(MountedAutocannonContraption.class, cannon.getContraption(), "cannonMaterial", material);
+    }
+
+    private static Vec3 simulateReturnToMuzzleHeight(CannonBallisticsCompat.ShotProfile profile, Vec3 direction) {
+        Vec3 position = profile.muzzle();
+        Vec3 velocity = direction.scale(profile.muzzleSpeed()).add(profile.carrierVelocity());
+        for (int tick = 0; tick < profile.maxFlightTicks(); tick++) {
+            var next = CannonProjectileFlight.step(
+                    position, velocity, profile.gravity(), profile.drag(), profile.quadraticDrag());
+            if (next.position().y <= profile.muzzle().y && position.y > profile.muzzle().y) {
+                return position.lerp(next.position(), (position.y - profile.muzzle().y) / (position.y - next.position().y));
+            }
+            position = next.position();
+            velocity = next.velocity();
+        }
+        throw new AssertionError("fixture ammunition must have a descending high arc within its lifetime: " + profile);
+    }
+
     private static void checkGroups() throws Exception {
         var m=ConnectedDisplayBlockEntity.class.getDeclaredMethod("turretGroups");m.setAccessible(true);
         List<?> groups=(List<?>)m.invoke(display);require(groups.size()==3,"three independent turret groups: "+groups);
@@ -247,7 +410,7 @@ public final class DisplayTurretsIntegration {
     private static void require(boolean v,String message){if(!v)throw new AssertionError(message);}
     private static void finish(Throwable failure) {
         done=true;if(failure!=null)failure.printStackTrace();
-        try {Files.writeString(Path.of("display-turrets-result.txt"),failure==null?"PASS: three physical turrets, nine real loaded CBC cannons; binding preserves nonzero parent-local poses; independent groups; normal rotating radar and map aim; all nine barrels aligned; all nine guns consumed ammunition and spawned "+projectiles.size()+" projectiles; actual north/south limits; rotated parent; idle defaults and save/load\n":"FAIL: age="+age+" "+failure);
+        try {Files.writeString(Path.of("display-turrets-result.txt"),failure==null?"PASS: three physical turrets, nine real loaded CBC cannons; binding preserves nonzero parent-local poses; independent groups; normal rotating radar and map aim; all nine barrels aligned; all nine guns consumed ammunition and spawned "+projectiles.size()+" projectiles; actual north/south limits; rotated parent; idle defaults and save/load; stable near lock and unreachable target; persisted high arc, elevation stop and real high-arc fire\n":"FAIL: age="+age+" "+failure);
             Files.writeString(Path.of("display-turrets-trace.csv"),trace);
         }catch(Exception e){throw new RuntimeException(e);}finally{if(level!=null)level.getServer().halt(false);}
     }

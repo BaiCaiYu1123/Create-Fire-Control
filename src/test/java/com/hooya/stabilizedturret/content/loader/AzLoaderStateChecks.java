@@ -15,53 +15,6 @@ import java.util.Set;
 public final class AzLoaderStateChecks {
     public static void main(String[] args) throws IOException {
         checkModelResources();
-        int liveRounds = 0;
-        int casings = 0;
-        for (int slot = 0; slot < AzLoaderBlockEntity.MAX_LOADED; slot++) {
-            int insertedSlot = AzLoaderBlockEntity.firstEmptySlot(liveRounds);
-            if (insertedSlot != slot) {
-                throw new AssertionError("Expected Blockbench slot " + slot
-                        + " but selected " + insertedSlot);
-            }
-            liveRounds = AzLoaderBlockEntity.insertIntoFirstEmptySlot(liveRounds);
-            casings |= 1 << insertedSlot;
-        }
-
-        int fullMask = (1 << AzLoaderBlockEntity.MAX_LOADED) - 1;
-        if (liveRounds != fullMask || casings != fullMask) {
-            throw new AssertionError("Twenty-four insertions must fill every live/casing slot");
-        }
-
-        int wheel = 0;
-        for (int cycle = 0; cycle < AzLoaderBlockEntity.MAX_LOADED; cycle++) {
-            int expectedSlot = cycle;
-            String expectedAnimation = "AZ_" + (expectedSlot + 1);
-            String actualAnimation = AzLoaderBlockEntity.animationNameForWheelIndex(wheel);
-            if (!expectedAnimation.equals(actualAnimation)) {
-                throw new AssertionError("Expected " + expectedAnimation
-                        + " but selected " + actualAnimation);
-            }
-            // GeckoLib negates exported X/Y animation values while baking:
-            // the JSON -15 degree wheel step is +15 degrees internally.
-            int retainedParentRotation = wheel * 15;
-            int sourceAnimationStepInternal = 15;
-            if (retainedParentRotation != cycle * sourceAnimationStepInternal) {
-                throw new AssertionError("Retained wheel direction diverges from the source animation");
-            }
-            int selectedSlot = Integer.numberOfTrailingZeros(liveRounds);
-            if (selectedSlot != expectedSlot) {
-                throw new AssertionError("Expected cycle order slot " + expectedSlot
-                        + " but selected " + selectedSlot);
-            }
-            liveRounds = AzLoaderBlockEntity.consumeFrontSlot(liveRounds);
-            wheel = AzLoaderBlockEntity.advanceWheelIndex(wheel, liveRounds);
-            if (casings != fullMask) {
-                throw new AssertionError("Consuming a live round must not remove its casing");
-            }
-        }
-        if (liveRounds != 0 || wheel != 0 || casings != fullMask) {
-            throw new AssertionError("Empty carousel must reset its wheel and retain all casings");
-        }
     }
 
     private static void checkModelResources() throws IOException {
@@ -97,7 +50,14 @@ public final class AzLoaderStateChecks {
             // The retained Java rotation has the opposite sign to exported JSON Y.
             require(Math.abs(Math.IEEEremainder(rotation - slot * 15 - 30, 360)) < 1e-6,
                     "Rack does not arrive at the same loading position: " + rack);
-            JsonObject animation = animations.getAsJsonObject(AzLoaderBlockEntity.animationNameForWheelIndex(slot));
+            for (int origin = 0; origin < 24; origin++) {
+                int steps = MzRack.signedSteps(origin, slot);
+                require(Math.abs(steps) <= 12, "AZ took the long path");
+                double end = 15 + origin * 15 + steps * 15;
+                require(Math.abs(Math.IEEEremainder(end - rotation, 360)) < 1e-6,
+                        "AZ reverse rotation did not align its selected shell");
+            }
+            JsonObject animation = animations.getAsJsonObject(AzLoaderBlockEntity.animationNameForSlot(slot));
             require(animation != null, "Missing animation for rack " + rack);
             require((int) Math.ceil(animation.get("animation_length").getAsDouble() * 20)
                             == AzLoaderBlockEntity.ANIM_TICKS,

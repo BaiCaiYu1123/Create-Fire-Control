@@ -25,9 +25,11 @@ public final class ControllerActionRegistry {
             provider.input(entry.getKey().level(),entry.getKey().processor(),key,false);
     }
     public static Set<String> channels(ServerLevel level, BlockPos pos) {
-        Set<String> channels = new HashSet<>();
+        return channels(level, pos, KeyboardControllerInputs.channels(level, pos));
+    }
+    static Set<String> channels(ServerLevel level, BlockPos pos, Set<String> nativeChannels) {
+        Set<String> channels = new HashSet<>(nativeChannels);
         for (Provider provider : PROVIDERS) channels.addAll(provider.channels(level, pos));
-        channels.addAll(KeyboardControllerInputs.channels(level, pos));
         channels.removeIf(channel -> ControllerInput.fromChannel(channel) == null);
         return Set.copyOf(channels);
     }

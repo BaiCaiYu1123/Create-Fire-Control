@@ -94,35 +94,38 @@ public record ArmorMesh(List<Face> faces) {
 
     ArmorMesh union(ArmorMesh other) {
         Node a = groupTree(faces), b = groupTree(other.faces);
-        a.clipTo(b);
-        b.clipTo(a);
-        b.invert();
-        b.clipTo(a);
-        b.invert();
-        var result = a.all();
-        result.addAll(b.all());
+        // The partition trees classify surfaces. Starting with their stored polygons would
+        // also cut each operand against its own planes, creating unnecessary thin faces.
+        var result = b.clip(faces);
+        var remaining = a.clip(other.faces);
+        result.addAll(flipped(a.clip(flipped(remaining))));
         return new ArmorMesh(List.copyOf(result));
+    }
+
+    private static List<Face> flipped(List<Face> faces) {
+        return faces.stream().map(Face::flip).toList();
     }
 
     /** Reuses the edited solid's partition tree while intersecting individual cells. */
     static final class CellCutter {
-        private final Node solid;
-        CellCutter(ArmorMesh mesh) { solid = groupTree(mesh.faces); }
+        private final List<Face> reversedSurface;
+        private final Node outside;
+        CellCutter(ArmorMesh mesh) {
+            reversedSurface = flipped(mesh.faces);
+            outside = groupTree(mesh.faces);
+            outside.invert();
+        }
 
         ArmorMesh intersect(Vec3 min) {
             var box = new ArrayList<Face>();
             for (var face : Polyhedron.CUBE.faces()) {
                 box.add(new Face(face.vertices().stream().map(p -> min.add(p.x()/16,p.y()/16,p.z()/16)).toList()));
             }
-            Node a = solid.copy(), b = new Node(box);
-            a.invert();
-            b.clipTo(a);
-            b.invert();
-            a.clipTo(b);
-            b.clipTo(a);
-            var polygons = a.all();
-            polygons.addAll(b.all());
-            return new ArmorMesh(polygons.stream().map(Face::flip).toList());
+            Node insideBox = new Node(box);
+            insideBox.invert();
+            var polygons = insideBox.clip(reversedSurface);
+            polygons.addAll(outside.clip(flipped(outside.clip(box))));
+            return new ArmorMesh(flipped(polygons));
         }
     }
 
@@ -144,15 +147,6 @@ public record ArmorMesh(List<Face> faces) {
         Vec3 normal; double distance; List<Face> polygons = new ArrayList<>(); Node front, back;
         Node() {}
         Node(List<Face> faces) { build(faces); }
-        Node copy() {
-            var result = new Node();
-            result.normal = normal;
-            result.distance = distance;
-            result.polygons = new ArrayList<>(polygons);
-            if (front != null) result.front = front.copy();
-            if (back != null) result.back = back.copy();
-            return result;
-        }
         void invert() {
             polygons = new ArrayList<>(polygons.stream().map(Face::flip).toList());
             if (normal != null) { normal=normal.reverse(); distance=-distance; }

@@ -27,7 +27,11 @@ public final class FireControlWeaponInputChecks {
         }
         require(FireControlWeaponInputs.action(MianbaoAircraftCompat.WeaponType.FAR) == 20,
                 "First aircraft action must remain stable when aircraft types are appended");
-        require(ids.size() == FireControlWeaponInputs.ACTION_COUNT - 17 - 2, "Selection IDs must exclude ground cycle and weapon view");
+        require(ids.size() == FireControlWeaponInputs.ACTION_COUNT - 17 - 3, "Selection IDs must exclude the three reserved actions");
+        require(FireControlWeaponInputs.action(MianbaoAircraftCompat.WeaponType.AIM_9X) == 46
+                        && FireControlWeaponInputs.TOGGLE_SEEKER == 47
+                        && !FireControlWeaponInputs.isSelection(FireControlWeaponInputs.TOGGLE_SEEKER),
+                "Seeker toggle must not replace a saved weapon selection");
         require(FireControlWeaponInputs.action(MianbaoAircraftCompat.WeaponType.ANTI_RADIATION) == 44,
                 "Anti-radiation selection must append after ground target cycling without changing old keys");
         for (int invalid : new int[]{-1, 0, 3, 4, 16, FireControlWeaponInputs.ACTION_COUNT, Integer.MAX_VALUE}) {

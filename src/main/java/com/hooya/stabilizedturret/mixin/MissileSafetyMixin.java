@@ -5,6 +5,7 @@ import com.hooya.stabilizedturret.content.controller.AircraftHitEffects;
 import com.hooya.stabilizedturret.content.controller.MathematicalMissileManager;
 import com.hooya.stabilizedturret.content.controller.MianbaoAirDefenseCompat;
 import com.hooya.stabilizedturret.content.controller.MianbaoAircraftCompat;
+import com.hooya.stabilizedturret.content.controller.MianbaoAircraftGuidanceHandler;
 import com.hooya.stabilizedturret.content.controller.MianbaoCountermeasureCompat;
 import com.hooya.stabilizedturret.content.controller.MianbaoCruiseMissileCompat;
 import com.hooya.stabilizedturret.content.controller.MianbaoMissileCompat;
@@ -30,7 +31,9 @@ public abstract class MissileSafetyMixin {
 
     @Inject(method = "canHitEntity", at = @At("HEAD"), cancellable = true)
     private void createFireControl$ignoreLaunchCarrierEntities(Entity target, CallbackInfoReturnable<Boolean> cir) {
-        if (AircraftCarrierCollision.ignoresEntity(target, AircraftCarrierCollision.bodies((Entity) (Object) this))) {
+        Entity missile = (Entity) (Object) this;
+        if (MianbaoAircraftGuidanceHandler.isFollowingChaffCue(missile)
+                || AircraftCarrierCollision.ignoresEntity(target, AircraftCarrierCollision.bodies(missile))) {
             cir.setReturnValue(false);
         }
     }
@@ -41,7 +44,8 @@ public abstract class MissileSafetyMixin {
             CallbackInfoReturnable<ProjectileDeflection> cir
     ) {
         Entity missile = (Entity) (Object) this;
-        if (hitResult instanceof BlockHitResult block && AircraftCarrierCollision.ignoresBlock(missile, block.getBlockPos())
+        if (MianbaoAircraftGuidanceHandler.isFollowingChaffCue(missile)
+                || hitResult instanceof BlockHitResult block && AircraftCarrierCollision.ignoresBlock(missile, block.getBlockPos())
                 || hitResult instanceof EntityHitResult target
                 && AircraftCarrierCollision.ignoresEntity(target.getEntity(), AircraftCarrierCollision.bodies(missile))) {
             cir.setReturnValue(ProjectileDeflection.NONE);

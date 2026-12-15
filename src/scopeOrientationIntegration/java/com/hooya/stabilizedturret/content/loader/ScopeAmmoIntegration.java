@@ -1,6 +1,8 @@
 package com.hooya.stabilizedturret.content.loader;
 
 import com.hooya.stabilizedturret.content.controller.BindingRef;
+import com.hooya.stabilizedturret.content.controller.RemoteControllerCompat.Type;
+import com.hooya.stabilizedturret.content.loader.MzLoaderAutomation.ScopeAmmo;
 import com.hooya.stabilizedturret.registry.ModBlocks;
 import com.hooya.stabilizedturret.registry.ModCbcContent;
 import net.minecraft.core.BlockPos;
@@ -23,21 +25,40 @@ import riftyboi.cbcmodernwarfare.cannon_control.contraption.MountedMediumcannonC
 import riftyboi.cbcmodernwarfare.cannons.medium_cannon.breech.MediumcannonBreechBlockEntity;
 import riftyboi.cbcmodernwarfare.index.CBCModernWarfareMediumcannonMaterials;
 
+import java.util.Set;
+
 /** Real assembled CBC chambers and all three stock-bearing loader implementations. */
 public final class ScopeAmmoIntegration {
     public static void check(ServerLevel level) throws Exception {
-        for (int kind = 0; kind < 3; kind++) {
+        for (int kind = 0; kind < 4; kind++) {
             check(level, kind);
-            checkReloadContinuity(level, kind);
+            checkReloadContinuity(level, kind, MzAmmo.STANDARD);
+            checkReloadContinuity(level, kind, MzAmmo.HE);
+            checkSelection(level, kind);
         }
     }
 
+    private static Block loaderBlock(int kind) {
+        return switch (kind) {
+            case 0 -> ModBlocks.MZ_LOADER.get();
+            case 1 -> ModBlocks.AZ_LOADER.get();
+            case 2 -> ModBlocks.TYPE_10_LOADER.get();
+            default -> ModBlocks.MZ_LOADER_NEW.get();
+        };
+    }
+
+    private static Block breechBlock(int kind) {
+        return switch (kind) {
+            case 1 -> ModCbcContent.AZ_CANNON_BREECH.get();
+            case 2 -> ModCbcContent.TYPE_10_CANNON_BREECH.get();
+            default -> ModCbcContent.MZ_CANNON_BREECH.get();
+        };
+    }
+
     private static void check(ServerLevel level, int kind) throws Exception {
-        BlockPos origin = new BlockPos(16 + kind * 48, 220, 48);
-        Block loaderBlock = kind == 0 ? ModBlocks.MZ_LOADER.get()
-                : kind == 1 ? ModBlocks.AZ_LOADER.get() : ModBlocks.TYPE_10_LOADER.get();
-        Block breechBlock = kind == 0 ? ModCbcContent.MZ_CANNON_BREECH.get()
-                : kind == 1 ? ModCbcContent.AZ_CANNON_BREECH.get() : ModCbcContent.TYPE_10_CANNON_BREECH.get();
+        BlockPos origin = new BlockPos(16 + kind * 48, 220, 54);
+        Block loaderBlock = loaderBlock(kind);
+        Block breechBlock = breechBlock(kind);
         var gun = cannon(level, origin, breechBlock);
         var otherGun = cannon(level, origin.east(16), breechBlock);
         var binding = BindingRef.capture(level, origin);
@@ -51,84 +72,112 @@ public final class ScopeAmmoIntegration {
         for (int i = 0; i < 8; i++) require(insert(unrelated, standard), "unrelated stock failed");
         require(primary.getSlotCount() == 3 && primary.getApfsdsCount() == 2, "loader counts wrong cartridge types");
         gun.breech.setInputBuffer(standard.copy());
-        equal(7, MzLoaderAutomation.getScopeApfsdsReserve(level, binding), "include chamber and matching APFSDS reserves");
-        var consume = primary.getClass().getDeclaredMethod("consumeRound");
-        consume.setAccessible(true); consume.invoke(primary);
-        equal(6, MzLoaderAutomation.getScopeApfsdsReserve(level, binding), "stock removal not reflected");
-        consume.invoke(primary);
-        equal(6, MzLoaderAutomation.getScopeApfsdsReserve(level, binding), "other ammunition removal changed APFSDS count");
+        scope(level, binding, MzAmmo.STANDARD, 7, "include chamber and matching APFSDS reserves");
+        var rack = primary.selection().rack();
+        rack.start();
+        rack.finish(true);
+        scope(level, binding, MzAmmo.STANDARD, 6, "stock removal not reflected");
+        require(rack.request(MzAmmo.ANNIHILATION), "could not select the secondary test type");
+        rack.start();
+        rack.finish(true);
+        scope(level, binding, MzAmmo.STANDARD, 6, "other ammunition removal changed APFSDS count");
 
         BlockEntity old = (BlockEntity) primary;
         var restored = BlockEntity.loadStatic(old.getBlockPos(), old.getBlockState(),
                 old.saveWithFullMetadata(level.registryAccess()), level.registryAccess());
         require(restored instanceof CannonAutoLoader, "loader persistence failed");
         old.setRemoved(); level.setBlockEntity(restored);
-        equal(6, MzLoaderAutomation.getScopeApfsdsReserve(level, binding), "reloaded loader double-counted or lost");
+        scope(level, binding, MzAmmo.STANDARD, 6, "reloaded loader double-counted or lost");
         gun.breech.clearInputBuffer(); gun.breech.setInputBuffer(other.copy());
-        equal(-1, MzLoaderAutomation.getScopeApfsdsReserve(level, binding), "other cartridge should hide HUD");
+        scope(level, binding, MzAmmo.ANNIHILATION, 1, "selected chambered type excludes APFSDS reserves");
         gun.breech.clearInputBuffer();
-        equal(5, MzLoaderAutomation.getScopeApfsdsReserve(level, binding), "APFSDS supply remains visible with empty chamber");
+        scope(level, binding, MzAmmo.STANDARD, 5, "APFSDS supply remains visible with empty chamber");
         gun.breech.setInputBuffer(ModCbcContent.APFSDS_MEDIUM_CANNON_CASING.get().getDefaultInstance());
-        equal(5, MzLoaderAutomation.getScopeApfsdsReserve(level, binding), "spent casing contributes no live round");
+        scope(level, binding, MzAmmo.STANDARD, 5, "spent casing contributes no live round");
         gun.breech.clearInputBuffer(); gun.breech.setInputBuffer(standard.copy());
         level.removeBlock(origin.north(4), false); level.removeBlock(origin.north(6), false);
-        equal(1, MzLoaderAutomation.getScopeApfsdsReserve(level, binding), "last chambered round remains counted");
+        scope(level, binding, MzAmmo.STANDARD, 1, "last chambered round remains counted");
         level.removeBlock(origin, false);
-        equal(-1, MzLoaderAutomation.getScopeApfsdsReserve(level, binding), "removed mount should hide HUD");
+        require(MzLoaderAutomation.getScopeAmmo(level, binding).equals(ScopeAmmo.EMPTY), "removed mount should hide HUD");
         level.removeBlock(origin.north(8), false); level.removeBlock(origin.east(16), false);
         otherGun.entity.discard(); gun.entity.discard();
     }
 
-    private static void checkReloadContinuity(ServerLevel level, int kind) throws Exception {
-        BlockPos origin = new BlockPos(16 + kind * 48, 220, 80);
-        Block loaderBlock = kind == 0 ? ModBlocks.MZ_LOADER.get()
-                : kind == 1 ? ModBlocks.AZ_LOADER.get() : ModBlocks.TYPE_10_LOADER.get();
-        Block breechBlock = kind == 0 ? ModCbcContent.MZ_CANNON_BREECH.get()
-                : kind == 1 ? ModCbcContent.AZ_CANNON_BREECH.get() : ModCbcContent.TYPE_10_CANNON_BREECH.get();
-        int duration = kind == 0 ? MzLoaderBlockEntity.ANIM_TICKS
-                : kind == 1 ? AzLoaderBlockEntity.ANIM_TICKS : Type10LoaderBlockEntity.ANIM_TICKS;
-        int insertion = kind == 0 ? MzLoaderBlockEntity.INSERT_TICKS
-                : kind == 1 ? AzLoaderBlockEntity.INSERT_TICKS : Type10LoaderBlockEntity.INSERT_TICKS;
-        var gun = cannon(level, origin, breechBlock);
+    private static void checkReloadContinuity(ServerLevel level, int kind, MzAmmo type) throws Exception {
+        BlockPos origin = new BlockPos(16 + kind * 48, 220, 86);
+        int duration = kind == 1 ? AzLoaderBlockEntity.ANIM_TICKS
+                : kind == 2 ? Type10LoaderBlockEntity.ANIM_TICKS : MzLoaderBlockEntity.ANIM_TICKS;
+        int insertion = kind == 1 ? AzLoaderBlockEntity.INSERT_TICKS
+                : kind == 2 ? Type10LoaderBlockEntity.INSERT_TICKS : MzLoaderBlockEntity.INSERT_TICKS;
+        var gun = cannon(level, origin, breechBlock(kind));
         var binding = BindingRef.capture(level, origin);
-        var loader = loader(level, origin.north(4), loaderBlock, binding);
-        ItemStack standard = ModCbcContent.APFSDS_MEDIUM_CANNON_CARTRIDGE.get().getDefaultInstance();
-        for (int i = 0; i < 3; i++) require(insert(loader, standard), "reload fixture stock failed");
-        equal(3, MzLoaderAutomation.getScopeApfsdsReserve(level, binding), "opening scope during first load shows APFSDS supply");
-        gun.breech.setInputBuffer(standard.copy());
-        equal(4, MzLoaderAutomation.getScopeApfsdsReserve(level, binding), "initial chambered round counted once");
+        var loader = loader(level, origin.north(4), loaderBlock(kind), binding);
+        ItemStack cartridge = type.stack();
+        ItemStack casing = type == MzAmmo.STANDARD ? ModCbcContent.APFSDS_MEDIUM_CANNON_CASING.get().getDefaultInstance()
+                : BuiltInRegistries.ITEM.get(ResourceLocation.parse("cbcmodernwarfare:empty_mediumcannon_cartridge")).getDefaultInstance();
+        for (int i = 0; i < 3; i++) require(insert(loader, cartridge), "reload fixture stock failed");
+        scope(level, binding, type, 3, "opening scope during first load shows selected supply");
+        gun.breech.setInputBuffer(cartridge.copy());
+        scope(level, binding, type, 4, "initial chambered round counted once");
         for (int shot = 0; shot < 3; shot++) {
             gun.breech.clearInputBuffer();
-            gun.breech.setInputBuffer(ModCbcContent.APFSDS_MEDIUM_CANNON_CASING.get().getDefaultInstance());
+            gun.breech.setInputBuffer(casing.copy());
             MzLoaderAutomation.onCannonFired(gun.entity.getContraption(), gun.entity);
             require(loader.isBusy(), "actual firing callback starts reload");
             int expectedTotal = 3 - shot;
-            equal(expectedTotal, MzLoaderAutomation.getScopeApfsdsReserve(level, binding), "firing removes one live round");
+            scope(level, binding, type, expectedTotal, "firing removes one live round");
             for (int tick = 1; tick <= duration; tick++) {
                 level.getServer().getWorldData().overworldData().setGameTime(level.getGameTime() + 1);
                 gun.breech.tickFromContraption(level, gun.entity, BlockPos.ZERO);
                 tickLoader(level, loader);
-                equal(expectedTotal, MzLoaderAutomation.getScopeApfsdsReserve(level, binding),
+                scope(level, binding, type, expectedTotal,
                         "reload count changed at kind=" + kind + ", shot=" + shot + ", tick=" + tick);
                 if (shot == 0 && (tick == insertion - 1 || tick == insertion + 1 || tick == 121)) {
                     loader = reload(level, loader);
-                    equal(expectedTotal, MzLoaderAutomation.getScopeApfsdsReserve(level, binding),
+                    scope(level, binding, type, expectedTotal,
                             "saved reload lost or duplicated a live round");
                 }
             }
-            require(LoaderAmmunition.isStandard(gun.breech.getInputBuffer()), "reload failed to chamber APFSDS");
-            equal(2 - shot, loader.getApfsdsCount(), "completed reload reserve");
+            require(MzAmmo.of(gun.breech.getInputBuffer()) == type, "reload failed to chamber selected type");
+            equal(2 - shot, loader.getReserveCount(type), "completed reload reserve");
         }
-        equal(1, MzLoaderAutomation.getScopeApfsdsReserve(level, binding), "last live round is in the chamber");
+        scope(level, binding, type, 1, "last live round is in the chamber");
         gun.breech.clearInputBuffer();
-        gun.breech.setInputBuffer(ModCbcContent.APFSDS_MEDIUM_CANNON_CASING.get().getDefaultInstance());
+        gun.breech.setInputBuffer(casing.copy());
         MzLoaderAutomation.onCannonFired(gun.entity.getContraption(), gun.entity);
-        equal(0, MzLoaderAutomation.getScopeApfsdsReserve(level, binding), "last shot keeps zero visible");
+        scope(level, binding, type, 0, "last shot keeps zero visible");
         gun.breech.clearInputBuffer();
-        equal(0, MzLoaderAutomation.getScopeApfsdsReserve(level, binding), "empty depleted cannon keeps zero visible");
+        scope(level, binding, type, 0, "empty depleted cannon keeps zero visible");
         gun.entity.discard();
         level.removeBlock(origin.north(4), false);
         level.removeBlock(origin, false);
+    }
+
+    private static void checkSelection(ServerLevel level, int kind) throws Exception {
+        BlockPos origin = new BlockPos(16 + kind * 48, 220, 118);
+        BlockPos hub = origin.north(3);
+        var gun = cannon(level, origin, breechBlock(kind));
+        var binding = BindingRef.capture(level, origin);
+        var loader = loader(level, origin.north(4), loaderBlock(kind), binding);
+        level.setBlockAndUpdate(hub, ModBlocks.WIRELESS_SIGNAL_PROCESSOR.get().defaultBlockState());
+        loader.selection().bindTerminal(Type.WIRELESS, BindingRef.capture(level, hub));
+        require(insert(loader, MzAmmo.STANDARD.stack()) && insert(loader, MzAmmo.HE.stack())
+                && insert(loader, MzAmmo.HE.stack()) && insert(loader, MzAmmo.SMOKE.stack()), "mixed fixture stock failed");
+        gun.breech.setInputBuffer(MzAmmo.STANDARD.stack());
+        scope(level, binding, MzAmmo.STANDARD, 2, "initial chambered type");
+        MzLoaderAutomation.keyboardInput(level, hub, Set.of(), Set.of("key_50"));
+        scope(level, binding, MzAmmo.HE, 2, "queued HE immediately replaces APFSDS in the HUD");
+        gun.breech.clearInputBuffer();
+        require(loader.startAutomaticCycle(gun.entity.getUUID()), "mixed fixture did not start loading HE");
+        MzLoaderAutomation.keyboardInput(level, hub, Set.of(), Set.of("key_51"));
+        require(MzAmmo.of(loader.getNextCartridge()) == MzAmmo.HE, "shortcut replaced a round already being loaded");
+        scope(level, binding, MzAmmo.SMOKE, 1, "queued smoke is shown while HE loads");
+        loader = reload(level, loader);
+        scope(level, binding, MzAmmo.SMOKE, 1, "reload lost the pending selection");
+        level.removeBlock(loader.getBlockPos(), false);
+        level.removeBlock(hub, false);
+        level.removeBlock(origin, false);
+        gun.entity.discard();
     }
 
     private static void tickLoader(ServerLevel level, CannonAutoLoader loader) {
@@ -165,6 +214,7 @@ public final class ScopeAmmoIntegration {
         return ((Type10LoaderBlockEntity) loader).insertRound(cartridge);
     }
     private static Fixture cannon(ServerLevel level, BlockPos pos, Block breechBlock) throws Exception {
+        level.setChunkForced(pos.getX() >> 4, pos.getZ() >> 4, true);
         level.getChunk(pos);
         var mountBlock = BuiltInRegistries.BLOCK.get(ResourceLocation.parse("createbigcannons:cannon_mount"));
         level.setBlockAndUpdate(pos, mountBlock.defaultBlockState());
@@ -194,6 +244,10 @@ public final class ScopeAmmoIntegration {
         var field = owner.getDeclaredField(name); field.setAccessible(true); field.set(target, value);
     }
     private static void equal(int expected, int actual, String message) { require(expected == actual, message + ": " + actual); }
+    private static void scope(ServerLevel level, BindingRef binding, MzAmmo type, int count, String detail) {
+        var actual = MzLoaderAutomation.getScopeAmmo(level, binding);
+        require(actual.equals(new ScopeAmmo(type, count)), detail + ": " + actual + ", expected " + type + " × " + count);
+    }
     private static void require(boolean condition, String message) { if (!condition) throw new AssertionError(message); }
     private record Fixture(PitchOrientedContraptionEntity entity, MediumcannonBreechBlockEntity breech) {}
 }

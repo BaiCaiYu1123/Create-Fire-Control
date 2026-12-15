@@ -66,7 +66,7 @@ final class WeaponViewExhaust {
         ACTIVE.removeIf(p -> !p.isAlive());
         SMOKE.removeIf(p -> !p.isAlive());
         Boolean rocketEmission = rocket && ribbonExhaust
-                ? VirtualRocketVisuals.emitting(model.getUUID(), level.getGameTime()) : null;
+                ? VirtualRocketVisuals.emitting(model.getUUID()) : null;
         boolean emitting = rocketEmission != null ? rocketEmission
                 : !Boolean.FALSE.equals(MathematicalMissileVisuals.emitting(model.getUUID())) && MissileSettings.emitting(model);
         if (com.hooya.stabilizedturret.content.controller.MianbaoAircraftCompat.isAirToAir(

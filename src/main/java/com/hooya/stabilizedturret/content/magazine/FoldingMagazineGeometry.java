@@ -6,6 +6,9 @@ import com.google.gson.JsonParser;
 import com.hooya.stabilizedturret.StabilizedTurret;
 import com.hooya.stabilizedturret.content.armor.ArmorMesh;
 import com.hooya.stabilizedturret.content.armor.ArmorMeshOutline;
+import dev.ryanhcode.sable.companion.math.BoundingBox3d;
+import dev.ryanhcode.sable.companion.math.BoundingBox3dc;
+import dev.ryanhcode.sable.mixinterface.voxel_shape_iteration.FastVoxelShapeIterable;
 import it.unimi.dsi.fastutil.doubles.DoubleAVLTreeSet;
 import it.unimi.dsi.fastutil.doubles.DoubleList;
 import it.unimi.dsi.fastutil.doubles.DoubleLists;
@@ -25,11 +28,14 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /** Shared Blockbench geometry for rendering, ray selection and contact shapes. */
 public final class FoldingMagazineGeometry {
@@ -64,12 +70,12 @@ public final class FoldingMagazineGeometry {
             return new Dimensions(width, width * DEFAULT_FIXED_WIDTH * 10 / DEFAULT_WIDTH);
         }
 
-        Dimensions resizeTotal(int step) {
+        public Dimensions resizeTotal(int step) {
             int minimum = Math.max(MIN_WIDTH, (fixedTenths + 9) / 10 + MIN_MOVING_WIDTH);
             return new Dimensions(Math.max(minimum, width + step), fixedTenths);
         }
 
-        Dimensions resizeFixed(int step) {
+        public Dimensions resizeFixed(int step) {
             var resized = new Dimensions(width, fixedTenths + step * 10);
             return resized.fixedTenths - fixedTenths == step * 10 ? resized : this;
         }
@@ -86,7 +92,17 @@ public final class FoldingMagazineGeometry {
     private record Hinge(Vec3 pivot, double angle) {}
     private record Motion(int duration, Hinge outer, Hinge inner) {}
     private record Size(Part part, Dimensions dimensions) {}
-    private record Frame(Size size, int tick) {}
+    /** Per-section displacement for one rigid transform about the middle of the entire row. */
+    public record Placement(FoldingMagazineAdjustment adjustment, Vec3 displacement) {
+        public static Placement of(FoldingMagazineAdjustment adjustment, int halfSteps) {
+            // Row order is front to back (+Z). A section's own block already contributes its original offset.
+            Vec3 position = new Vec3(0, 0, halfSteps * .5);
+            Vec3 delta = adjustment.transform(position).scale(adjustment.scale()).subtract(position);
+            return new Placement(adjustment, delta.lengthSqr() < 1e-20 ? Vec3.ZERO : delta);
+        }
+    }
+    private record AdjustedSize(Size size, Placement placement) {}
+    private record Frame(AdjustedSize size, int tick) {}
     private record Cell(BlockPos position, FoldingMagazineOrientation orientation) {}
     record Target(BlockPos anchor, FoldingMagazineOrientation orientation, Pose pose) {}
 
@@ -96,7 +112,7 @@ public final class FoldingMagazineGeometry {
     }
     public static final int DURATION = MODELS.get(Part.SINGLE).motion.duration;
     private static final LinkedHashMap<Size, List<Piece>> SCALED = new LinkedHashMap<>(128, .75f, true);
-    private static final LinkedHashMap<Size, Long> SWEEP = new LinkedHashMap<>(128, .75f, true);
+    private static final LinkedHashMap<AdjustedSize, Set<BlockPos>> SWEEP = new LinkedHashMap<>(128, .75f, true);
     private static final LinkedHashMap<Frame, Pose> POSES = new LinkedHashMap<>(128, .75f, true);
     private static final LinkedHashMap<List<VoxelShape>, VoxelShape> COLLISION_UNIONS = new LinkedHashMap<>(128, .75f, true);
 
@@ -269,8 +285,20 @@ public final class FoldingMagazineGeometry {
     public static final class Transform {
         private final Vec3 outer, inner;
         private final double outerCos, outerSin, innerCos, innerSin;
+        private final double scale;
+        private final FoldingMagazineAdjustment adjustment;
+        private final Vec3 shift;
+        private final boolean adjusted;
 
         public Transform(Part part, Dimensions dimensions, double progress) {
+            this(part, dimensions, progress, FoldingMagazineAdjustment.DEFAULT);
+        }
+
+        public Transform(Part part, Dimensions dimensions, double progress, FoldingMagazineAdjustment adjustment) {
+            this(part, dimensions, progress, Placement.of(adjustment, 0));
+        }
+
+        public Transform(Part part, Dimensions dimensions, double progress, Placement placement) {
             Motion motion = MODELS.get(part).motion;
             var resize = new Resize(dimensions);
             outer = resize.point(motion.outer.pivot);
@@ -279,16 +307,25 @@ public final class FoldingMagazineGeometry {
             outerSin = Math.sin(motion.outer.angle * progress);
             innerCos = Math.cos(motion.inner.angle * progress);
             innerSin = Math.sin(motion.inner.angle * progress);
+            this.adjustment = placement.adjustment;
+            scale = adjustment.scale();
+            shift = new Vec3(adjustment.rightTenths() / 160.0, adjustment.heightTenths() / 160.0,
+                    -adjustment.forwardTenths() / 160.0).add(placement.displacement);
+            adjusted = !adjustment.equals(FoldingMagazineAdjustment.DEFAULT);
         }
 
         public Vec3 point(int bone, Vec3 point) {
             if (bone == 2) point = rotate(point, inner, innerCos, innerSin);
-            return bone == 0 ? point : rotate(point, outer, outerCos, outerSin);
+            if (bone != 0) point = rotate(point, outer, outerCos, outerSin);
+            if (!adjusted) return point;
+            return adjustment.transform(point.add(-.5, -.5, -.5).scale(scale))
+                    .add(.5, .5, .5).add(shift);
         }
 
         public Vec3 normal(int bone, Vec3 normal) {
             if (bone == 2) normal = rotate(normal, Vec3.ZERO, innerCos, innerSin);
-            return bone == 0 ? normal : rotate(normal, Vec3.ZERO, outerCos, outerSin);
+            if (bone != 0) normal = rotate(normal, Vec3.ZERO, outerCos, outerSin);
+            return adjusted ? adjustment.transform(normal) : normal;
         }
 
         private static Vec3 rotate(Vec3 point, Vec3 pivot, double c, double s) {
@@ -297,26 +334,23 @@ public final class FoldingMagazineGeometry {
         }
     }
 
-    static synchronized long sweep(Part part, Dimensions dimensions) {
-        long result = SWEEP.computeIfAbsent(new Size(part, dimensions), FoldingMagazineGeometry::buildSweep);
+    static synchronized Set<BlockPos> sweep(Part part, Dimensions dimensions, Placement placement) {
+        var size = new AdjustedSize(new Size(part, dimensions), placement);
+        Set<BlockPos> result = SWEEP.computeIfAbsent(size, FoldingMagazineGeometry::buildSweep);
         if (SWEEP.size() > 128) SWEEP.pollFirstEntry();
         return result;
     }
 
-    static long cellBit(int x, int y, int z) {
-        int columns = MAX_COLUMN - MIN_COLUMN + 1;
-        return 1L << (((z + 1) * (MAX_HEIGHT + 1) + y) * columns + x - MIN_COLUMN);
-    }
-
-    private static long buildSweep(Size size) {
+    private static Set<BlockPos> buildSweep(AdjustedSize adjustedSize) {
+        Size size = adjustedSize.size;
         var model = pieces(size.part, size.dimensions);
         var verticesByPiece = model.stream().map(piece -> piece.faces.stream()
                 .flatMap(face -> face.vertices.stream()).map(Vertex::position).distinct().toList()).toList();
-        long mask = 0;
+        var cells = new HashSet<BlockPos>();
         // Sample between simulation ticks so the visible motion also stays inside the reserved cells.
         int samples = DURATION * 4;
         for (int i = 0; i <= samples; i++) {
-            var transform = new Transform(size.part, size.dimensions, (double) i / samples);
+            var transform = new Transform(size.part, size.dimensions, (double) i / samples, adjustedSize.placement);
             for (int p = 0; p < verticesByPiece.size(); p++) {
                 int bone = model.get(p).faces.getFirst().bone;
                 var vertices = verticesByPiece.get(p);
@@ -326,25 +360,29 @@ public final class FoldingMagazineGeometry {
                     Vec3 point = transform.point(bone, vertex);
                     box = box.minmax(new AABB(point, point));
                 }
-                for (int z = -1; z <= 1; z++) {
-                    for (int y = 0; y <= MAX_HEIGHT; y++) {
-                        for (int x = MIN_COLUMN; x <= MAX_COLUMN; x++) {
+                for (int z = (int) Math.floor(box.minZ + EPS); z < (int) Math.ceil(box.maxZ - EPS); z++) {
+                    for (int y = (int) Math.floor(box.minY + EPS); y < (int) Math.ceil(box.maxY - EPS); y++) {
+                        for (int x = (int) Math.floor(box.minX + EPS); x < (int) Math.ceil(box.maxX - EPS); x++) {
                             if (box.intersects(x + EPS, y + EPS, z + EPS, x + 1 - EPS, y + 1 - EPS, z + 1 - EPS)) {
-                                mask |= cellBit(x, y, z);
+                                cells.add(new BlockPos(x, y, z));
                             }
                         }
                     }
                 }
             }
         }
-        return mask;
+        return Set.copyOf(cells);
     }
 
     static synchronized Pose pose(Part part, Dimensions dimensions, int tick) {
-        Frame frame = new Frame(new Size(part, dimensions), tick);
+        return pose(part, dimensions, Placement.of(FoldingMagazineAdjustment.DEFAULT, 0), tick);
+    }
+
+    static synchronized Pose pose(Part part, Dimensions dimensions, Placement placement, int tick) {
+        Frame frame = new Frame(new AdjustedSize(new Size(part, dimensions), placement), tick);
         Pose result = POSES.get(frame);
         if (result == null) {
-            result = new Pose(part, dimensions, tick);
+            result = new Pose(part, dimensions, placement, tick);
             POSES.put(frame, result);
             if (POSES.size() > 128) POSES.pollFirstEntry();
         }
@@ -354,16 +392,22 @@ public final class FoldingMagazineGeometry {
     static final class Pose {
         private final List<Solid> solids;
         private final ArmorMesh mesh;
+        private final CollisionAxis rightAxis, upAxis, backAxis;
         private final Map<Cell, VoxelShape> collisions = new HashMap<>();
         private List<ArmorMeshOutline.Line> outline;
 
-        Pose(Part part, Dimensions dimensions, int tick) {
-            Transform transform = new Transform(part, dimensions, (double) tick / DURATION);
+        Pose(Part part, Dimensions dimensions, Placement placement, int tick) {
+            var adjustment = placement.adjustment;
+            Transform transform = new Transform(part, dimensions, (double) tick / DURATION, placement);
+            rightAxis = CollisionAxis.forOffset(adjustment.rightTenths());
+            upAxis = CollisionAxis.forOffset(adjustment.heightTenths());
+            backAxis = CollisionAxis.forOffset(-adjustment.forwardTenths());
             var surfaces = new ArrayList<ArmorMesh.Face>();
             var volumes = new ArrayList<Solid>();
             for (Piece piece : pieces(part, dimensions)) {
                 var faces = piece.faces.stream()
-                        .map(face -> new ArmorMesh.Face(face.vertices.stream().map(v -> transform.point(face.bone, v.position)).toList(),
+                        .map(face -> new ArmorMesh.Face((adjustment.reversesWinding() ? face.vertices.reversed() : face.vertices)
+                                .stream().map(v -> transform.point(face.bone, v.position)).toList(),
                                 transform.normal(face.bone, face.normal))).toList();
                 surfaces.addAll(faces);
                 volumes.add(new Solid(faces, piece.clipNormalX, piece.faces.getFirst().bone, transform));
@@ -382,20 +426,25 @@ public final class FoldingMagazineGeometry {
         }
 
         private VoxelShape voxelize(BlockPos cell, FoldingMagazineOrientation orientation) {
-            var voxels = new BitSetDiscreteVoxelShape(VOXELS, VOXELS, VOXELS);
             Direction right = orientation.right(), up = orientation.mount(), back = orientation.forward().getOpposite();
-            int ox = right.getStepX() + up.getStepX() + back.getStepX() < 0 ? VOXELS - 1 : 0;
-            int oy = right.getStepY() + up.getStepY() + back.getStepY() < 0 ? VOXELS - 1 : 0;
-            int oz = right.getStepZ() + up.getStepZ() + back.getStepZ() < 0 ? VOXELS - 1 : 0;
+            var axes = new DoubleList[3];
+            axes[right.getAxis().ordinal()] = rightAxis.cuts(right);
+            axes[up.getAxis().ordinal()] = upAxis.cuts(up);
+            axes[back.getAxis().ordinal()] = backAxis.cuts(back);
+            int sizeX = axes[0].size() - 1, sizeY = axes[1].size() - 1, sizeZ = axes[2].size() - 1;
+            var voxels = new BitSetDiscreteVoxelShape(sizeX, sizeY, sizeZ);
+            int ox = right.getStepX() + up.getStepX() + back.getStepX() < 0 ? sizeX - 1 : 0;
+            int oy = right.getStepY() + up.getStepY() + back.getStepY() < 0 ? sizeY - 1 : 0;
+            int oz = right.getStepZ() + up.getStepZ() + back.getStepZ() < 0 ? sizeZ - 1 : 0;
             Vec3 origin = Vec3.atLowerCornerOf(cell);
             for (Solid solid : solids) {
                 AABB box = solid.bounds.move(origin.reverse());
-                for (int x = low(box.minX); x < high(box.maxX); x++) {
-                    for (int y = low(box.minY); y < high(box.maxY); y++) {
-                        for (int z = low(box.minZ); z < high(box.maxZ); z++) {
-                            double px = origin.x + (x + .5) / VOXELS;
-                            double py = origin.y + (y + .5) / VOXELS;
-                            double pz = origin.z + (z + .5) / VOXELS;
+                for (int x = rightAxis.low(box.minX); x < rightAxis.high(box.maxX); x++) {
+                    for (int y = upAxis.low(box.minY); y < upAxis.high(box.maxY); y++) {
+                        for (int z = backAxis.low(box.minZ); z < backAxis.high(box.maxZ); z++) {
+                            double px = origin.x + rightAxis.center(x);
+                            double py = origin.y + upAxis.center(y);
+                            double pz = origin.z + backAxis.center(z);
                             if (!solid.contains(px, py, pz)) continue;
                             voxels.fill(ox + x * right.getStepX() + y * up.getStepX() + z * back.getStepX(),
                                     oy + x * right.getStepY() + y * up.getStepY() + z * back.getStepY(),
@@ -405,8 +454,35 @@ public final class FoldingMagazineGeometry {
                 }
             }
             if (voxels.isEmpty()) return Shapes.empty();
-            return compact(new GridShape(voxels, GRID, GRID, GRID));
+            return compact(new GridShape(voxels, axes[0], axes[1], axes[2]));
         }
+    }
+
+    // Shift the sampling grid with the pose, then clip its first and last voxels to the cell.
+    private record CollisionAxis(double start, int count, DoubleList positive, DoubleList negative) {
+        private static final CollisionAxis ALIGNED = new CollisionAxis(0, VOXELS, GRID, GRID);
+
+        static CollisionAxis forOffset(int tenths) {
+            int phase = Math.floorMod(tenths * VOXELS, 160);
+            if (phase == 0) return ALIGNED;
+            int count = VOXELS + 1;
+            double[] positive = new double[count + 1], negative = new double[count + 1];
+            positive[count] = 1;
+            negative[count] = 1;
+            for (int i = 1; i < count; i++) {
+                int cut = phase + (i - 1) * 160;
+                int cell = 160 * VOXELS;
+                positive[i] = (double) cut / cell;
+                negative[count - i] = (double) (cell - cut) / cell;
+            }
+            return new CollisionAxis((phase - 160.0) / (160 * VOXELS), count,
+                    DoubleList.of(positive), DoubleList.of(negative));
+        }
+
+        DoubleList cuts(Direction dir) { return dir.getAxisDirection() == Direction.AxisDirection.POSITIVE ? positive : negative; }
+        double center(int i) { return start + (i + .5) / VOXELS; }
+        int low(double value) { return Math.clamp((int) Math.floor((value - start) * VOXELS + EPS), 0, count); }
+        int high(double value) { return Math.clamp((int) Math.ceil((value - start) * VOXELS - EPS), 0, count); }
     }
 
     static synchronized VoxelShape collisionUnion(List<VoxelShape> slices) {
@@ -423,7 +499,7 @@ public final class FoldingMagazineGeometry {
 
     private static VoxelShape compact(VoxelShape source) {
         // Keep the exact occupied volume but discard grid planes that never bound a collision box.
-        // Sable walks the grid for every entity collision query, including the empty cells.
+        // Cache its merged collision boxes for Sable's entity collision iterator as well.
         List<AABB> boxes = source.toAabbs();
         var xCuts = new DoubleAVLTreeSet();
         var yCuts = new DoubleAVLTreeSet();
@@ -450,11 +526,9 @@ public final class FoldingMagazineGeometry {
                 }
             }
         }
-        return new GridShape(voxels, xs, ys, zs);
+        return new CollisionGridShape(voxels, xs, ys, zs, boxes);
     }
 
-    private static int low(double value) { return Math.clamp((int) Math.floor(value * VOXELS + EPS), 0, VOXELS); }
-    private static int high(double value) { return Math.clamp((int) Math.ceil(value * VOXELS - EPS), 0, VOXELS); }
 
     private static final class Solid {
         private final AABB bounds;
@@ -491,7 +565,7 @@ public final class FoldingMagazineGeometry {
         }
     }
 
-    private static final class GridShape extends VoxelShape {
+    private static class GridShape extends VoxelShape {
         private final DoubleList x, y, z;
 
         GridShape(BitSetDiscreteVoxelShape voxels, DoubleList x, DoubleList y, DoubleList z) {
@@ -508,6 +582,20 @@ public final class FoldingMagazineGeometry {
                 case Y -> y;
                 case Z -> z;
             };
+        }
+    }
+
+    private static final class CollisionGridShape extends GridShape implements FastVoxelShapeIterable {
+        private final List<BoundingBox3dc> boxes;
+
+        CollisionGridShape(BitSetDiscreteVoxelShape voxels, DoubleList x, DoubleList y, DoubleList z, List<AABB> merged) {
+            super(voxels, x, y, z);
+            boxes = merged.stream().<BoundingBox3dc>map(BoundingBox3d::new).toList();
+        }
+
+        @Override
+        public Iterator<BoundingBox3dc> sable$allBoxes() {
+            return boxes.iterator();
         }
     }
 

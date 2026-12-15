@@ -44,6 +44,7 @@ public final class ModCreativeTabs {
                         }
 
                         output.accept(ModItems.MZ_LOADER.get());
+                        output.accept(ModItems.MZ_LOADER_NEW.get());
                         output.accept(ModItems.AZ_LOADER.get());
                         output.accept(ModItems.TYPE_10_LOADER.get());
                         if (cbcModernWarfareLoaded) {

@@ -3,7 +3,6 @@ package com.hooya.stabilizedturret.client;
 import com.hooya.stabilizedturret.StabilizedTurret;
 import com.hooya.stabilizedturret.content.controller.ScopePreset;
 import com.hooya.stabilizedturret.mixin.client.GameRendererAccessor;
-import dev.ryanhcode.sable.mixinhelpers.camera.new_camera_types.SableCameraTypes;
 import net.minecraft.client.Camera;
 import net.minecraft.client.CameraType;
 import net.minecraft.client.Minecraft;
@@ -16,6 +15,9 @@ import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.RenderGuiEvent;
 import org.joml.Vector3f;
+
+import java.util.HashMap;
+import java.util.Map;
 
 /** Independent third-person and gun-sight aiming marks. */
 @EventBusSubscriber(modid = StabilizedTurret.MOD_ID, value = Dist.CLIENT)
@@ -33,6 +35,13 @@ public final class ThirdPersonAimHudRenderer {
     private static final int LOCK_FRAME_GREEN = 0xFF00FF00;
     private static final int ROCKET_IMPACT = 0xFF58FF72;
     private static final float ROCKET_REFERENCE_HEIGHT = 1440.0F;
+    private static Map<ClientAimState.SightSource, ReticleDepthTransition> transitions = Map.of();
+    private static CameraType lastCameraType;
+    private static boolean lastScoped;
+
+    static void clearTransitions() {
+        transitions = Map.of();
+    }
 
     @SubscribeEvent
     public static void render(RenderGuiEvent.Post event) {
@@ -52,19 +61,18 @@ public final class ThirdPersonAimHudRenderer {
         // Use the same pose fraction as Camera.setup and the rendered cannon.
         // Frame duration is almost constant at steady FPS and freezes pose interpolation.
         float partialTick = event.getPartialTick().getGameTimeDeltaPartialTick(true);
-        if (minecraft.options.getCameraType() == CameraType.FIRST_PERSON) {
-            // First person keeps optical-lock feedback only. The large
-            // War-Thunder sight belongs exclusively to the gun sight.
+        CameraType cameraType = minecraft.options.getCameraType();
+        if (cameraType == CameraType.FIRST_PERSON) {
+            clearTransitions();
             renderOpticalMarkers(
                     graphics, minecraft, width, height, partialTick,
                     width / 2, height / 2
             );
         } else {
             renderAimMarkers(graphics, minecraft, width, height, partialTick, false);
-            if (minecraft.options.getCameraType() == SableCameraTypes.SUB_LEVEL_VIEW_UNLOCKED) {
-                renderRocketImpactMarker(
-                        graphics, minecraft, width, height, partialTick);
-            }
+        }
+        if (!cameraType.isMirrored()) {
+            renderRocketImpactMarker(graphics, minecraft, width, height, partialTick);
         }
     }
 
@@ -98,24 +106,31 @@ public final class ThirdPersonAimHudRenderer {
             }
         }
 
+        CameraType cameraType = minecraft.options.getCameraType();
+        if (lastScoped != scoped || lastCameraType != cameraType) clearTransitions();
+        lastScoped = scoped;
+        lastCameraType = cameraType;
+        boolean blend = (scoped || ClientAimState.isHeadAimEnabled())
+                && !VirtualScopeVisibility.isActive() && !ClientAimState.isPodView()
+                && !ClientAimState.isOpticalLockActive() && !ClientAimState.isOpticalLockSearching();
+        long now = System.nanoTime();
+        Vec3 cameraPosition = minecraft.gameRenderer.getMainCamera().getPosition();
+        Map<ClientAimState.SightSource, ReticleDepthTransition> visible = new HashMap<>();
         java.util.List<ScreenPoint> cannons = new java.util.ArrayList<>();
-        java.util.List<Vec3> groupPoints = ClientAimState.getCannonAimGroupPoints(partialTick);
-        if (!groupPoints.isEmpty()) {
-            for (Vec3 point : groupPoints) {
-                ScreenPoint projected = projectToScreen(minecraft, point, width, height, partialTick);
-                if (projected != null && projected.x >= 4 && projected.x < width - 4
-                        && projected.y >= 4 && projected.y < height - 4) {
-                    cannons.add(projected);
-                }
-            }
-        } else if (!ClientAimState.hasAimGroups() && ClientAimState.hasCannonAimPoint()) {
-            ScreenPoint projected = projectToScreen(
-                    minecraft, ClientAimState.getCannonAimPoint(partialTick), width, height, partialTick);
+        for (int index = 0; index < ClientAimState.hudMarkerCount(); index++) {
+            var source = blend ? ClientAimState.hudMarkerSource(index) : null;
+            Vec3 point = ClientAimState.hudMarkerPoint(index, partialTick, source == null ? null : cameraPosition);
+            if (point == null) continue;
+            ReticleDepthTransition transition = source == null ? null : transitions.get(source);
+            if (source != null && transition == null) transition = new ReticleDepthTransition();
+            ScreenPoint projected = projectToScreen(minecraft, point, width, height, partialTick, transition, now);
             if (projected != null && projected.x >= 4 && projected.x < width - 4
                     && projected.y >= 4 && projected.y < height - 4) {
                 cannons.add(projected);
+                if (source != null) visible.put(source, transition);
             }
         }
+        transitions = visible;
 
         if (scoped) {
             if (ClientAimState.getScopePreset() == ScopePreset.DEFAULT) {
@@ -300,6 +315,11 @@ public final class ThirdPersonAimHudRenderer {
     }
 
     private static ScreenPoint projectToScreen(Minecraft minecraft, Vec3 world, int width, int height, float partialTick) {
+        return projectToScreen(minecraft, world, width, height, partialTick, null, 0);
+    }
+
+    private static ScreenPoint projectToScreen(Minecraft minecraft, Vec3 world, int width, int height, float partialTick,
+                                               ReticleDepthTransition transition, long now) {
         Camera camera = minecraft.gameRenderer.getMainCamera();
         Vec3 relative = world.subtract(camera.getPosition());
         Vector3f forwardVector = camera.getLookVector();
@@ -315,8 +335,16 @@ public final class ThirdPersonAimHudRenderer {
         double fov = ((GameRendererAccessor) (Object) minecraft.gameRenderer)
                 .stabilizedTurret$getFov(camera, partialTick, true);
         double focal = height * 0.5 / Math.tan(Mth.DEG_TO_RAD * fov * 0.5);
-        int x = width / 2 + (int) Math.round(-relative.dot(left) * focal / depth);
-        int y = height / 2 + (int) Math.round(-relative.dot(up) * focal / depth);
+        double u = -relative.dot(left) / depth;
+        double v = -relative.dot(up) / depth;
+        if (transition != null) {
+            if (Math.abs(u * focal) >= width * 0.5 || Math.abs(v * focal) >= height * 0.5) return null;
+            transition.update(u, v, relative.length(), now);
+            u = transition.x();
+            v = transition.y();
+        }
+        int x = width / 2 + (int) Math.round(u * focal);
+        int y = height / 2 + (int) Math.round(v * focal);
         return new ScreenPoint(x, y);
     }
 

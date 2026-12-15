@@ -1,7 +1,6 @@
 package com.hooya.stabilizedturret.client.renderer;
 
 import com.hooya.stabilizedturret.client.MediumCannonBreechClient;
-import com.hooya.stabilizedturret.compat.yuushya.YuushyaCannonRecoilAnimation;
 import com.hooya.stabilizedturret.content.cannon.MediumCannonBreechBlockEntity;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
@@ -42,17 +41,10 @@ public final class MediumCannonBreechRenderer extends SmartBlockEntityRenderer<M
         // Only the Blockbench group named "group" remains fixed. The dark recoil
         // body and middle grey breech share recoil, but only the middle section opens.
         poseStack.pushPose();
-        YuushyaCannonRecoilAnimation animation = blockEntity;
-        Direction direction = animation.stabilizedTurret$getRecoilDirection();
-        float recoil = animation.stabilizedTurret$getRecoilOffset(partialTicks);
-        poseStack.translate(
-                -direction.getStepX() * recoil,
-                -direction.getStepY() * recoil,
-                -direction.getStepZ() * recoil
-        );
+        VertexConsumer vertices = buffer.getBuffer(RenderType.solid());
+        MediumCannonBarrelRenderer.applyRecoil(blockEntity, partialTicks, poseStack, vertices, light);
         orientModel(poseStack, state.getValue(MediumcannonBreechBlock.FACING));
 
-        VertexConsumer vertices = buffer.getBuffer(RenderType.solid());
         SuperByteBuffer recoilBody = CachedBuffers.partial(
                 MediumCannonBreechClient.RECOIL_BODY, state);
         recoilBody.light(light).renderInto(poseStack, vertices);

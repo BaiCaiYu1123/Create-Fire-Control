@@ -17,7 +17,6 @@ final class MeshGeometry {
         double dot(V b){return x*b.x+y*b.y+z*b.z;}
         V cross(V b){return new V(y*b.z-z*b.y,z*b.x-x*b.z,x*b.y-y*b.x);}
         double length(){return Math.sqrt(dot(this));}
-        double axis(int i){return i==0?x:i==1?y:z;}
     }
     private static V v(Point p){return new V(p.x(),p.y(),p.z());}
     private static long edge(int a,int b){return (long)Math.min(a,b)<<32|Math.max(a,b)&0xffffffffL;}
@@ -112,23 +111,29 @@ final class MeshGeometry {
         if(boundary.size()<3)throw new IllegalArgumentException("face_polygon");
         for(int id:boundary)if(id<0 || id>=points.size())throw invalid();
         if(boundary.stream().map(points::get).distinct().count()!=boundary.size())throw new IllegalArgumentException("face_polygon");
-        List<Integer> ring=new ArrayList<>(boundary);V normal=new V(0,0,0);
-        for(int i=0;i<ring.size();i++)normal=normal.add(v(points.get(ring.get(i))).cross(v(points.get(ring.get((i+1)%ring.size())))));
-        if(normal.length()<EPS)throw new IllegalArgumentException("face_polygon");
-        V first=v(points.get(ring.getFirst()));
-        for(int id:ring)if(Math.abs(v(points.get(id)).sub(first).dot(normal))>EPS*normal.length())throw new IllegalArgumentException("face_nonplanar");
-        int drop=dominant(normal);double sign=0;for(int i=0;i<ring.size();i++)sign+=cross2(v(points.get(ring.get(i))),v(points.get(ring.get((i+1)%ring.size()))),drop);sign=Math.signum(sign);
+        var plane = polygonPlane(points,boundary);
+        if (plane==null) throw new IllegalArgumentException("face_polygon");
+        for (int id : boundary) if (plane.side(points.get(id))!=0) throw new IllegalArgumentException("face_nonplanar");
+        int drop = Polyhedron.dominant(plane);
+        var first = points.get(boundary.getFirst());
+        long area = 0;
+        for (int i = 1; i+1 < boundary.size(); i++)
+            area += TriangleIntersections.turn(first,points.get(boundary.get(i)),points.get(boundary.get(i+1)),drop);
+        int sign = Long.signum(area);
+        if (sign==0) throw new IllegalArgumentException("face_polygon");
+        List<Integer> ring=new ArrayList<>(boundary);
         List<Triangle> result=new ArrayList<>();
         while(ring.size()>3) {
             boolean clipped=false;
             for(int i=0;i<ring.size();i++) {
                 int a=ring.get((i+ring.size()-1)%ring.size()),b=ring.get(i),c=ring.get((i+1)%ring.size());
-                V av=v(points.get(a)),bv=v(points.get(b)),cv=v(points.get(c));
-                if(sign*cross2(bv.sub(av),cv.sub(av),drop)<=EPS)continue;
+                Point av=points.get(a),bv=points.get(b),cv=points.get(c);
+                if(sign*TriangleIntersections.turn(av,bv,cv,drop)<=0)continue;
                 boolean inside=false;
                 for(int other:ring)if(other!=a && other!=b && other!=c) {
-                    V p=v(points.get(other));
-                    if(sign*cross2(bv.sub(av),p.sub(av),drop)>=-EPS && sign*cross2(cv.sub(bv),p.sub(bv),drop)>=-EPS && sign*cross2(av.sub(cv),p.sub(cv),drop)>=-EPS){inside=true;break;}
+                    Point p=points.get(other);
+                    if (sign*TriangleIntersections.turn(av,bv,p,drop)>=0 && sign*TriangleIntersections.turn(bv,cv,p,drop)>=0
+                            && sign*TriangleIntersections.turn(cv,av,p,drop)>=0) {inside=true;break;}
                 }
                 if(!inside){result.add(new Triangle(a,b,c));ring.remove(i);clipped=true;break;}
             }
@@ -140,17 +145,32 @@ final class MeshGeometry {
         for(int i=0;i<result.size();i++)for(int j=i+1;j<result.size();j++)if(crosses(points,result.get(i),result.get(j)))throw new IllegalArgumentException("face_polygon");
         return List.copyOf(result);
     }
+
+    static Plane polygonPlane(List<Point> points, List<Integer> ring) {
+        var a = points.get(ring.getFirst());
+        for (int i = 1; i+1 < ring.size(); i++) {
+            var b = points.get(ring.get(i));
+            var c = points.get(ring.get(i+1));
+            if (TriangleIntersections.turn(a,b,c,0)!=0 || TriangleIntersections.turn(a,b,c,1)!=0
+                    || TriangleIntersections.turn(a,b,c,2)!=0) return trianglePlane(a,b,c);
+        }
+        return null;
+    }
+
     static List<Face> validate(List<Point> points,List<Triangle> triangles) {
         if(points.size()<4 || triangles.size()<4)throw invalid();
         Map<Long,List<Integer>> incidents=new HashMap<>();Map<Long,Integer> directions=new HashMap<>();
         Set<List<Integer>> unique=new HashSet<>();List<Face> faces=new ArrayList<>();
+        var indexed = new ArrayList<TriangleIntersections.Face>(triangles.size());
         for(int i=0;i<triangles.size();i++) {
             var t=triangles.get(i);int[] ids=t.indices();
             for(int id:ids)if(id<0 || id>=points.size())throw invalid();
             if(t.a()==t.b() || t.b()==t.c() || t.a()==t.c())throw invalid();
             var sorted=Arrays.stream(ids).sorted().boxed().toList();if(!unique.add(sorted))throw invalid();
             var a=points.get(t.a());var b=points.get(t.b());var c=points.get(t.c());
-            faces.add(new Face(Polyhedron.trianglePlane(a,b,c),List.of(a,b,c)));
+            var plane = trianglePlane(a,b,c);
+            faces.add(new Face(plane,List.of(a,b,c)));
+            indexed.add(new TriangleIntersections.Face(points,t,plane));
             for(int j=0;j<3;j++) {
                 int from=ids[j],to=ids[(j+1)%3];long key=edge(from,to);
                 incidents.computeIfAbsent(key,k->new ArrayList<>()).add(i);
@@ -165,8 +185,13 @@ final class MeshGeometry {
             if((depth%2==0?volume:-volume)<=EPS)throw invalid();
         }
         // Several closed face fans can meet at one vertex. Edges and intersections determine validity.
-        for(int a=0;a<triangles.size();a++)for(int b=a+1;b<triangles.size();b++)
-            if(crosses(points,triangles.get(a),triangles.get(b)))throw invalid();
+        indexed.sort(Comparator.comparingInt(face -> face.min[0]));
+        for (int i = 0; i < indexed.size(); i++) for (int j = i+1; j < indexed.size(); j++) {
+            var a = indexed.get(i);
+            var b = indexed.get(j);
+            if (b.min[0]>a.max[0]) break;
+            if (TriangleIntersections.crosses(a,b)) throw invalid();
+        }
         return List.copyOf(faces);
     }
 
@@ -176,65 +201,10 @@ final class MeshGeometry {
         double tolerance=-EPS*length;
         return b.sub(a).cross(p.sub(a)).dot(n)>=tolerance && c.sub(b).cross(p.sub(b)).dot(n)>=tolerance && a.sub(c).cross(p.sub(c)).dot(n)>=tolerance;
     }
-    private static boolean allowed(V p,List<V> shared,boolean sharedEdge) {
-        for(V vertex:shared)if(p.sub(vertex).length()<EPS)return true;
-        if(sharedEdge) {
-            V a=shared.getFirst(),d=shared.getLast().sub(a),r=p.sub(a);
-            return d.cross(r).length()<EPS*d.length() && r.dot(d)>=-EPS && r.dot(d)<=d.dot(d)+EPS;
-        }
-        return false;
-    }
-    private static boolean badSegment(V a,V b,V[] triangle,List<V> shared,boolean sharedEdge) {
-        V p=triangle[0],q=triangle[1],r=triangle[2],normal=q.sub(p).cross(r.sub(p));
-        double da=a.sub(p).dot(normal),db=b.sub(p).dot(normal),tol=EPS*normal.length();
-        if(da>tol && db>tol || da<-tol && db<-tol)return false;
-        if(Math.abs(da)<=tol && Math.abs(db)<=tol) {
-            // A segment in the triangle's plane: test its ends and intersections
-            // with all triangle edges, including the interior of a collinear overlap.
-            List<V> probes=new ArrayList<>(List.of(a,b,a.add(b).mul(.5)));
-            int axis=dominant(normal);
-            for(int i=0;i<3;i++) {
-                V c=triangle[i],d=triangle[(i+1)%3];
-                V ab=b.sub(a),cd=d.sub(c),ac=c.sub(a);
-                double det=cross2(ab,cd,axis);
-                if(Math.abs(det)>EPS) {
-                    double t=cross2(ac,cd,axis)/det,u=cross2(ac,ab,axis)/det;
-                    if(t>=-EPS && t<=1+EPS && u>=-EPS && u<=1+EPS)probes.add(a.add(ab.mul(t)));
-                } else {
-                    probes.add(c);probes.add(d);
-                    double length=ab.dot(ab);
-                    if(length>EPS)for(V endpoint:new V[]{c,d}) {
-                        double t=endpoint.sub(a).dot(ab)/length;
-                        if(t>=0 && t<=1)probes.add(a.add(ab.mul(t)));
-                    }
-                }
-            }
-            V ab=b.sub(a);double length=ab.dot(ab);
-            for(V hit:probes)if(inTriangle(hit,p,q,r) && ab.cross(hit.sub(a)).length()<EPS*Math.max(1,ab.length())
-                    && hit.sub(a).dot(ab)>=-EPS && hit.sub(a).dot(ab)<=length+EPS && !allowed(hit,shared,sharedEdge))return true;
-            return false;
-        }
-        double t=da/(da-db);if(t<-EPS || t>1+EPS)return false;
-        V hit=a.add(b.sub(a).mul(t));
-        return inTriangle(hit,p,q,r) && !allowed(hit,shared,sharedEdge);
-    }
     private static int dominant(V v){return Math.abs(v.x)>=Math.abs(v.y) && Math.abs(v.x)>=Math.abs(v.z)?0:Math.abs(v.y)>=Math.abs(v.z)?1:2;}
     private static double cross2(V a,V b,int drop){return drop==0?a.y*b.z-a.z*b.y:drop==1?a.x*b.z-a.z*b.x:a.x*b.y-a.y*b.x;}
     static boolean crosses(List<Point> points,Triangle one,Triangle two) {
-        V[] a=Arrays.stream(one.indices()).mapToObj(i->v(points.get(i))).toArray(V[]::new);
-        V[] b=Arrays.stream(two.indices()).mapToObj(i->v(points.get(i))).toArray(V[]::new);
-        for(int axis=0;axis<3;axis++) {
-            final int k=axis;
-            if(Arrays.stream(a).mapToDouble(p->p.axis(k)).max().orElseThrow()<Arrays.stream(b).mapToDouble(p->p.axis(k)).min().orElseThrow()-EPS
-                    || Arrays.stream(b).mapToDouble(p->p.axis(k)).max().orElseThrow()<Arrays.stream(a).mapToDouble(p->p.axis(k)).min().orElseThrow()-EPS)return false;
-        }
-        var shared=new ArrayList<V>(3);
-        for(var point:a)if(point.equals(b[0])||point.equals(b[1])||point.equals(b[2]))shared.add(point);
-        // Coincident controls may touch at points. A common edge requires matching topology.
-        boolean sharedEdge=shared.size()==2 && Arrays.stream(one.indices()).filter(two::uses).count()==2;
-        for(int i=0;i<3;i++)
-            if(badSegment(a[i],a[(i+1)%3],b,shared,sharedEdge) || badSegment(b[i],b[(i+1)%3],a,shared,sharedEdge))return true;
-        return false;
+        return TriangleIntersections.crosses(new TriangleIntersections.Face(points,one),new TriangleIntersections.Face(points,two));
     }
 
     static boolean contains(List<Face> faces,double x,double y,double z) {

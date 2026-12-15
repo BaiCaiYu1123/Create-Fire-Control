@@ -21,9 +21,15 @@ import net.neoforged.neoforge.client.model.data.ModelData;
 import net.neoforged.neoforge.client.model.data.ModelProperty;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 public class PolyBlockEntity extends CopycatBlockEntity {
+    public static final String GROUP_CAPS_TAG = "FireControlGroupCaps";
+
+    public record PreparedDocument(PolyShape document, Polyhedron geometry, boolean unchecked,
+                                   List<Polyhedron.Box> surfaceCollision) {}
     public static final ModelProperty<Polyhedron> GEOMETRY = new ModelProperty<>();
+    public static final ModelProperty<PolyShape> SURFACE_DOCUMENT = new ModelProperty<>();
     public static final ModelProperty<TextureSettings> TEXTURE_SETTINGS = new ModelProperty<>();
     static final String DISABLE_CONNECTED_TEXTURES = "DisableConnectedTextures";
 
@@ -32,6 +38,7 @@ public class PolyBlockEntity extends CopycatBlockEntity {
     private Polyhedron poly = Polyhedron.CUBE;
     private PolyShape document=PolyShape.fromGeometry(Polyhedron.CUBE);
     private Polyhedron clientPreview;
+    private PolyShape clientPreviewDocument;
     private VoxelShape shape;
     private VoxelShape outline;
     private int revision;
@@ -44,6 +51,7 @@ public class PolyBlockEntity extends CopycatBlockEntity {
     public Polyhedron poly() { return poly; }
     Polyhedron visualGeometry() { return clientPreview==null ? poly : clientPreview; }
     public PolyShape document(){return document;}
+    List<Polyhedron.Box> surfaceCollision() { return surfaceCollision; }
     public int revision() { return revision; }
     public boolean connectedTextures() { return connectedTextures; }
     public void setConnectedTextures(boolean enabled) {
@@ -77,7 +85,15 @@ public class PolyBlockEntity extends CopycatBlockEntity {
         publishGeometryChange();
     }
     public void stageDocument(PolyShape value,boolean confirmed,List<Polyhedron.Box> collision) {
+        stageDocument(prepareDocument(value, confirmed, collision));
+    }
+
+    public static PreparedDocument prepareDocument(PolyShape value, boolean confirmed, List<Polyhedron.Box> collision) {
         if (value.bounds().multiBlock()) throw new IllegalArgumentException("range");
+        if (collision != null) {
+            return new PreparedDocument(value, value.uncheckedGeometry().withCollisionBoxes(collision), true,
+                List.copyOf(collision));
+        }
         value=value.repairForApply();
         Polyhedron geometry;
         boolean forced=false;
@@ -87,14 +103,31 @@ public class PolyBlockEntity extends CopycatBlockEntity {
             geometry=value.uncheckedGeometry();
             forced=true;
         }
-        if(collision!=null){geometry=value.uncheckedGeometry().withCollisionBoxes(collision);forced=true;}
+        return new PreparedDocument(value, geometry, forced, null);
+    }
+
+    public void stageDocument(PreparedDocument value) {
+        document = value.document();
+        unchecked = value.unchecked();
+        surfaceCollision = value.surfaceCollision();
+        getPersistentData().remove(GROUP_CAPS_TAG);
+        replaceGeometry(value.geometry());
+    }
+    public void stageMaterialDocument(PolyShape value) {
+        if (!document.sameMesh(value)) throw new IllegalArgumentException("graph");
         document=value;
-        unchecked=forced;
-        surfaceCollision=collision==null?null:List.copyOf(collision);
-        replaceGeometry(geometry);
+        revision++;
+    }
+
+    public void publishMaterialChange() {
+        if (level!=null) {
+            lastEdit=level.getGameTime();
+            notifyUpdate();
+        }
     }
     private void updateGeometry(Polyhedron value) {
         unchecked=false;surfaceCollision=null;
+        getPersistentData().remove(GROUP_CAPS_TAG);
         replaceGeometry(value);
         publishGeometryChange();
     }
@@ -140,34 +173,50 @@ public class PolyBlockEntity extends CopycatBlockEntity {
         tag.putBoolean("SurfaceUnchecked",unchecked);
         if (connectedTextures) tag.remove(DISABLE_CONNECTED_TEXTURES);
         else tag.putBoolean(DISABLE_CONNECTED_TEXTURES,true);
-        if(surfaceCollision==null)tag.remove("SurfaceCollision");
+        writeSurfaceCollision(tag,surfaceCollision);
+    }
+
+    static void writeSurfaceCollision(CompoundTag tag,List<Polyhedron.Box> collision) {
+        if(collision==null)tag.remove("SurfaceCollision");
         else {
-            var data=new int[surfaceCollision.size()*6];int i=0;
-            for(var box:surfaceCollision)for(double n:new double[]{box.x0(),box.y0(),box.z0(),box.x1(),box.y1(),box.z1()})
+            var data=new int[collision.size()*6];int i=0;
+            for(var box:collision)for(double n:new double[]{box.x0(),box.y0(),box.z0(),box.x1(),box.y1(),box.z1()})
                 data[i++]=(int)Math.round(n*1000);
             tag.putIntArray("SurfaceCollision",data);
         }
+    }
+
+    static List<Polyhedron.Box> readSurfaceCollision(CompoundTag tag) {
+        if (!tag.getBoolean("SurfaceUnchecked") || !tag.contains("SurfaceCollision")) return null;
+        var data=tag.getIntArray("SurfaceCollision");
+        if(data.length%6!=0||data.length>64*6)throw new IllegalArgumentException("range");
+        var boxes=new ArrayList<Polyhedron.Box>();
+        for(int i=0;i<data.length;i+=6){
+            for(int j=0;j<6;j++)if(data[i+j]<0||data[i+j]>16000)throw new IllegalArgumentException("range");
+            if(data[i]>=data[i+3]||data[i+1]>=data[i+4]||data[i+2]>=data[i+5])throw new IllegalArgumentException("range");
+            boxes.add(new Polyhedron.Box(data[i]/1000.0,data[i+1]/1000.0,data[i+2]/1000.0,data[i+3]/1000.0,data[i+4]/1000.0,data[i+5]/1000.0));
+        }
+        return List.copyOf(boxes);
     }
     @Override protected void read(CompoundTag tag, HolderLookup.Provider registries, boolean packet) {
         super.read(tag, registries, packet);
         boolean oldConnections = connectedTextures;
         connectedTextures = !tag.getBoolean(DISABLE_CONNECTED_TEXTURES);
         Polyhedron previous = poly;
+        PolyShape previousDocument = document;
+        boolean previousUnchecked=unchecked;
+        var previousCollision=surfaceCollision;
         try {
             unchecked=tag.getBoolean("SurfaceUnchecked");surfaceCollision=null;
             if(tag.contains("VertexGraph")){
                 document=PolyShape.fromPacked(tag.getIntArray("VertexGraph"));
-                poly=unchecked?document.uncheckedGeometry():document.compile().geometry();
-                if(unchecked&&tag.contains("SurfaceCollision")){
-                    var data=tag.getIntArray("SurfaceCollision");
-                    if(data.length%6!=0||data.length>64*6)throw new IllegalArgumentException("range");
-                    var boxes=new ArrayList<Polyhedron.Box>();
-                    for(int i=0;i<data.length;i+=6){
-                        for(int j=0;j<6;j++)if(data[i+j]<0||data[i+j]>16000)throw new IllegalArgumentException("range");
-                        if(data[i]>=data[i+3]||data[i+1]>=data[i+4]||data[i+2]>=data[i+5])throw new IllegalArgumentException("range");
-                        boxes.add(new Polyhedron.Box(data[i]/1000.0,data[i+1]/1000.0,data[i+2]/1000.0,data[i+3]/1000.0,data[i+4]/1000.0,data[i+5]/1000.0));
-                    }
-                    surfaceCollision=List.copyOf(boxes);poly=poly.withCollisionBoxes(surfaceCollision);
+                surfaceCollision=readSurfaceCollision(tag);
+                if (previousDocument.sameMesh(document) && previousUnchecked==unchecked
+                        && Objects.equals(previousCollision,surfaceCollision)) {
+                    poly=previous;
+                } else {
+                    poly=unchecked?document.uncheckedGeometry():document.compile().geometry();
+                    if(surfaceCollision!=null)poly=poly.withCollisionBoxes(surfaceCollision);
                 }
             }
             else{poly = tag.contains("Points") ? Polyhedron.fromPacked(tag.getIntArray("Points"),tag.getIntArray("Faces")) : Polyhedron.CUBE;document=PolyShape.fromGeometry(poly);}
@@ -177,12 +226,17 @@ public class PolyBlockEntity extends CopycatBlockEntity {
             shape = null; outline = null;
             PhysicsCompat.shapeChanged(level, worldPosition);
         }
-        if (packet && level != null && (previous!=poly || oldConnections!=connectedTextures)) redrawSurface();
+        // Geometry is cached by points and triangles. A material-only save can reuse the same mesh.
+        if (packet && level != null && (previous!=poly || oldConnections!=connectedTextures || !previousDocument.samePaint(document))) redrawSurface();
     }
     /** Local visual draft only; collision, persistence and server state continue to use poly. */
     public void setClientPreview(Polyhedron value) {
-        if (level == null || !level.isClientSide || clientPreview == value) return;
+        setClientPreview(value,null);
+    }
+    public void setClientPreview(Polyhedron value, PolyShape draft) {
+        if (level == null || !level.isClientSide || clientPreview == value && clientPreviewDocument == draft) return;
         clientPreview = value;
+        clientPreviewDocument = draft;
         redrawSurface();
     }
     private void redrawSurface() {
@@ -192,6 +246,7 @@ public class PolyBlockEntity extends CopycatBlockEntity {
     @Override public ModelData getModelData() {
         return super.getModelData().derive()
             .with(GEOMETRY,visualGeometry())
+            .with(SURFACE_DOCUMENT,clientPreviewDocument==null ? document : clientPreviewDocument)
             .with(TEXTURE_SETTINGS,new TextureSettings(getMaterial(),connectedTextures))
             .build();
     }
@@ -216,7 +271,9 @@ public class PolyBlockEntity extends CopycatBlockEntity {
             }
             collision=List.copyOf(boxes);
         }
+        var caps = getPersistentData().getIntArray(GROUP_CAPS_TAG);
         stageDocument(transformed,unchecked,collision);
+        if (collision != null && caps.length > 0) getPersistentData().putIntArray(GROUP_CAPS_TAG, caps);
         publishGeometryChange();
     }
     private static double pixelCoordinate(double blockCoordinate) {

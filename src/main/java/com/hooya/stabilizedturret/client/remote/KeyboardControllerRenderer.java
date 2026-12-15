@@ -16,9 +16,8 @@ public final class KeyboardControllerRenderer extends BlockEntityWithoutLevelRen
         boolean held = context.firstPerson() || context == ItemDisplayContext.THIRD_PERSON_LEFT_HAND
                 || context == ItemDisplayContext.THIRD_PERSON_RIGHT_HAND;
         boolean enabled = held && WirelessControllerClient.activeFor(stack);
-        double time=held?WirelessControllerClient.modelFoldTime(stack):KeyboardControllerModel.animationLength();
-        KeyboardControllerModel.renderAt(pose, buffer, light, overlay, time,
-                enabled&&WirelessControllerClient.modelElapsedSeconds()>=KeyboardControllerModel.animationLength(),
-                WirelessControllerClient.modelPressed(),ControllerSettings.color(ControllerSettings.data(stack)));
+        KeyboardControllerModel.render(pose, buffer, light, overlay,
+                enabled ? WirelessControllerClient.modelPressed() : java.util.Set.of(),
+                ControllerSettings.color(ControllerSettings.data(stack)), context == ItemDisplayContext.GUI);
     }
 }

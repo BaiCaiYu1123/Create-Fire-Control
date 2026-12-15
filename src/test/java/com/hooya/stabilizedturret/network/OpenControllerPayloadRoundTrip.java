@@ -8,6 +8,7 @@ import com.hooya.stabilizedturret.content.controller.AircraftRadarMode;
 import com.hooya.stabilizedturret.content.controller.AircraftRadarPresets;
 import com.hooya.stabilizedturret.content.controller.AircraftRadarSector;
 import com.hooya.stabilizedturret.content.controller.MianbaoAircraftGuidanceHandler.RadarMissileTrack;
+import com.hooya.stabilizedturret.content.display.DisplayTargetCategory;
 import com.hooya.stabilizedturret.network.AircraftRadarControlPayload.Action;
 import io.netty.buffer.Unpooled;
 import net.minecraft.SharedConstants;
@@ -183,9 +184,10 @@ public final class OpenControllerPayloadRoundTrip {
                 "00000000-0000-0000-0000-000000000010");
         AutoDefenseSettingsPayload displaySettingsOriginal =
                 new AutoDefenseSettingsPayload(
-                        new BlockPos(11, 12, 13), displaySubLevel, true, true, false, true, true,
+                        new BlockPos(11, 12, 13), displaySubLevel, true,
+                        DisplayTargetCategory.FRIENDLY_MOB.flag() | DisplayTargetCategory.MISSILE.flag(), true,
                         2_500.0, 7.5, 4_500.0, 120.0, 90.0, 20.0, 45.0,
-                        false, true, 175.0, 15, 30, 256);
+                        false, true, 175.0, 15, AutoDefenseSettingsPayload.HIGH_ARC, 30, 256);
         RegistryFriendlyByteBuf displaySettingsBuffer =
                 new RegistryFriendlyByteBuf(Unpooled.buffer(), RegistryAccess.EMPTY);
         AutoDefenseSettingsPayload.STREAM_CODEC.encode(
@@ -200,9 +202,11 @@ public final class OpenControllerPayloadRoundTrip {
 
         OpenAutoDefenseDisplayPayload displayOriginal =
                 new OpenAutoDefenseDisplayPayload(
-                         new BlockPos(14, 15, 16), displaySubLevel, false, true, false, true, true,
+                        new BlockPos(14, 15, 16), displaySubLevel, false,
+                        DisplayTargetCategory.HOSTILE_MOB.flag() | DisplayTargetCategory.PLAYER.flag()
+                                | DisplayTargetCategory.STRUCTURE.flag(), true,
                         0.0, 6.5, 7_000.0, 180.0, 140.0, 15.0, 50.0,
-                        true, false, 160.0, 15, 45, 512,
+                        true, false, 160.0, 15, true, 45, 512,
                         List.of(new OpenAutoDefenseDisplayPayload.Device(
                                 "RADAR_BEARING", new BlockPos(17, 18, 19))));
         RegistryFriendlyByteBuf displayBuffer =
@@ -226,9 +230,7 @@ public final class OpenControllerPayloadRoundTrip {
                 new OpenAutoDefenseDisplayPayload(
                         displayOriginal.pos(), displayOriginal.subLevelId(),
                         displayOriginal.automaticAttack(),
-                        displayOriginal.scanStructures(),
-                        displayOriginal.scanLiving(),
-                        displayOriginal.scanMissiles(),
+                        displayOriginal.scanTargetFilters(),
                         displayOriginal.automaticMissileDefense(),
                         displayOriginal.automaticMissileDefenseRange(),
                         displayOriginal.missileProximityRange(), displayOriginal.radarRange(),
@@ -237,6 +239,7 @@ public final class OpenControllerPayloadRoundTrip {
                         displayOriginal.yawReversed(), displayOriginal.pitchReversed(),
                         displayOriginal.cannonFireRange(),
                         displayOriginal.cannonFirePower(),
+                        displayOriginal.cannonHighArc(),
                         displayOriginal.mapUpdateIntervalSeconds(), displayOriginal.mapResolution(),
                         oversizedDevices);
         RegistryFriendlyByteBuf oversizedBuffer =
@@ -453,6 +456,12 @@ public final class OpenControllerPayloadRoundTrip {
                         50.0, 51.0, 52.0, true,
                         new TargetLockTelemetry(new net.minecraft.world.phys.Vec3(44.0, 45.0, 46.0),
                                 1400.0, -40.0, 600.0)));
+        UUID chaffMarkerId = UUID.fromString("00000000-0000-0000-0000-000000000039");
+        List<RadarSessionPayload.ChaffContact> chaffContacts = List.of(
+                new RadarSessionPayload.ChaffContact(chaffMarkerId, new RadarSessionPayload.Contact(
+                        chaffMarkerId, 90, 91, 92, 0, 0, 0, 89, 90, 91, 91, 92, 93)),
+                new RadarSessionPayload.ChaffContact(
+                        UUID.fromString("00000000-0000-0000-0000-000000000040"), null));
         List<RadarMissileTrack> missileTracks = List.of(
                 new RadarMissileTrack(UUID.fromString("00000000-0000-0000-0000-000000000037"),
                         contacts.getFirst().id(), new Vec3(1200.25, 120, 150), new Vec3(17, 2, 0.25), false),
@@ -479,7 +488,7 @@ public final class OpenControllerPayloadRoundTrip {
                 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
                 29.0, 30.0, 31.0,
                 2_000.0, 100.0,
-                threats, contacts, missileTracks);
+                threats, contacts, chaffContacts, missileTracks);
 
         RadarSessionPayload poweredOff = RadarSessionPayload.inactive(true, keys);
         if (poweredOff.active() || !poweredOff.aircraftMode()
@@ -533,11 +542,11 @@ public final class OpenControllerPayloadRoundTrip {
         if (Math.abs(Math.hypot(diagonal.centerAzimuth(), diagonal.centerElevation()) - 3.0) > 1e-9) {
             throw new AssertionError("Diagonal slewing should use the same speed as a single axis");
         }
-        var motion = new AircraftRadarControlPayload(Action.SLEW_SCAN, new Vec3(-1, 1, 0), null);
+        var sight = new AircraftRadarControlPayload(Action.AIM, new Vec3(0, 1, 0), new Vec3(4, 5, 6));
         var buffer = new RegistryFriendlyByteBuf(Unpooled.buffer(), RegistryAccess.EMPTY);
-        AircraftRadarControlPayload.STREAM_CODEC.encode(buffer, motion);
-        if (!motion.equals(AircraftRadarControlPayload.STREAM_CODEC.decode(buffer)) || buffer.readableBytes() != 0) {
-            throw new AssertionError("Aircraft radar slew input did not survive packet encoding");
+        AircraftRadarControlPayload.STREAM_CODEC.encode(buffer, sight);
+        if (!sight.equals(AircraftRadarControlPayload.STREAM_CODEC.decode(buffer)) || buffer.readableBytes() != 0) {
+            throw new AssertionError("Aircraft radar sight did not survive packet encoding");
         }
     }
 
@@ -547,9 +556,7 @@ public final class OpenControllerPayloadRoundTrip {
         buffer.writeBoolean(value.subLevelId() != null);
         if (value.subLevelId() != null) buffer.writeUUID(value.subLevelId());
         buffer.writeBoolean(value.automaticAttack());
-        buffer.writeBoolean(value.scanStructures());
-        buffer.writeBoolean(value.scanLiving());
-        buffer.writeBoolean(value.scanMissiles());
+        buffer.writeByte(value.scanTargetFilters());
         buffer.writeBoolean(value.automaticMissileDefense());
         buffer.writeDouble(value.automaticMissileDefenseRange());
         buffer.writeDouble(value.missileProximityRange());
@@ -562,6 +569,7 @@ public final class OpenControllerPayloadRoundTrip {
         buffer.writeBoolean(value.pitchReversed());
         buffer.writeDouble(value.cannonFireRange());
         buffer.writeVarInt(value.cannonFirePower());
+        buffer.writeBoolean(value.cannonHighArc());
         buffer.writeVarInt(value.mapUpdateIntervalSeconds());
         buffer.writeVarInt(value.mapResolution());
     }

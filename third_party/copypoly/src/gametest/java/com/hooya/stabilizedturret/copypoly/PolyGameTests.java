@@ -4,6 +4,7 @@
 
 package com.hooya.stabilizedturret.copypoly;
 
+import com.hooya.stabilizedturret.copypoly.api.PolyShape;
 import com.hooya.stabilizedturret.copypoly.geometry.Polyhedron;
 import com.simibubi.create.AllItems;
 import com.simibubi.create.content.decoration.palettes.AllPaletteBlocks;
@@ -17,6 +18,8 @@ import net.minecraft.world.level.block.*;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.phys.*;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
+
+import java.util.List;
 
 /** Registered only by NeoForge's development GameTest lifecycle, never by a normal game launch. */
 @PrefixGameTestTemplate(false)
@@ -347,6 +350,31 @@ public final class PolyGameTests {
         PolyBlockEntity placed=h.getBlockEntity(next);
         h.assertTrue(placed.poly().points().equals(tetra().points()),"Placed item lost shape");
         h.assertTrue(!placed.shape().isEmpty(),"Missing collision");h.succeed();
+    }
+    @GameTest(template="empty",templateNamespace="create_fire_control")
+    public static void confirmedSurfaceCollisionSurvivesDropPickingAndPlacement(GameTestHelper h) {
+        var block = Copypoly.POLY.get();
+        h.setBlock(P,block);
+        PolyBlockEntity be = h.getBlockEntity(P);
+        var surface = PolyShape.builder().meshFaces(List.of()).build();
+        var boxes = List.of(new Polyhedron.Box(1,2,3,12,13,14));
+        be.stageDocument(surface,true,boxes);
+        var pos = h.absolutePos(P);
+        var drops = Block.getDrops(be.getBlockState(),h.getLevel(),pos,be);
+        h.assertTrue(drops.size()==1,"Expected one armor item");
+        var player = h.makeMockPlayer(GameType.CREATIVE);
+        var picked = block.getCloneItemStack(be.getBlockState(),new BlockHitResult(Vec3.atCenterOf(pos),Direction.UP,pos,false),
+            h.getLevel(),pos,player);
+        for (var stack : List.of(drops.getFirst(),picked)) {
+            h.assertTrue(PolyItem.readShape(stack).collisionBoxes().equals(boxes),"Item lost custom collision");
+            var next = P.east();
+            h.setBlock(next,block);
+            block.setPlacedBy(h.getLevel(),h.absolutePos(next),block.defaultBlockState(),player,stack);
+            PolyBlockEntity placed = h.getBlockEntity(next);
+            h.assertTrue(placed.document().equals(surface),"Placement changed the visible surface");
+            h.assertTrue(placed.surfaceCollision().equals(boxes),"Placement lost custom collision");
+        }
+        h.succeed();
     }
     @GameTest(template="empty",templateNamespace="create_fire_control")
     public static void materialsConsumeAndRefundExactlyOnceWithTextureToggle(GameTestHelper h) {

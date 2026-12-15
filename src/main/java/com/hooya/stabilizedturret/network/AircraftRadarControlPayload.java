@@ -2,7 +2,6 @@ package com.hooya.stabilizedturret.network;
 
 import com.hooya.stabilizedturret.StabilizedTurret;
 import com.hooya.stabilizedturret.content.controller.ControllerTracker;
-import com.hooya.stabilizedturret.content.remote.ControllerSessions;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
@@ -12,12 +11,12 @@ import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 import org.jetbrains.annotations.Nullable;
 
-/** The server resolves the pilot's aircraft and all targets from its own radar state. */
+/** Client-supplied camera direction and origin for radar aiming. */
 public record AircraftRadarControlPayload(Action action, Vec3 sightDirection, @Nullable Vec3 sightOrigin) implements CustomPacketPayload {
     public enum Action {
         CYCLE_SEARCH("Search"), CYCLE_DISTANCE("Distance"), CYCLE_MODE("Mode"), LOCK("Lock"), AIM(null),
         SCAN_UP("ScanUp"), SCAN_DOWN("ScanDown"), SCAN_LEFT("ScanLeft"), SCAN_RIGHT("ScanRight"),
-        TOGGLE_POWER("TogglePower"), SLEW_SCAN(null), CYCLE_TARGET("CycleTarget");
+        TOGGLE_POWER("TogglePower"), CYCLE_TARGET("CycleTarget");
 
         private final @Nullable String bindingTag;
 
@@ -61,10 +60,9 @@ public record AircraftRadarControlPayload(Action action, Vec3 sightDirection, @N
 
     public static void handle(AircraftRadarControlPayload payload, IPayloadContext context) {
         context.enqueueWork(() -> {
-            if (!(context.player() instanceof ServerPlayer player)) return;
-            if (payload.action != Action.AIM && !ControllerSessions.hasNativeSession(player)) return;
+            if (payload.action != Action.AIM || !(context.player() instanceof ServerPlayer player)) return;
             var controller = ControllerTracker.findForVehicle(player.level(), player.getVehicle());
-            if (controller != null) controller.handleAircraftRadarInput(player, payload.action, payload.sightDirection, payload.sightOrigin);
+            if (controller != null) controller.updateAircraftRadarAim(player, payload.sightDirection, payload.sightOrigin);
         });
     }
 

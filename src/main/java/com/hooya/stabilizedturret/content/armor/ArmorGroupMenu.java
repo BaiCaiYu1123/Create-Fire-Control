@@ -4,45 +4,45 @@ import com.hooya.stabilizedturret.config.FireControlSettings;
 import com.hooya.stabilizedturret.copypoly.Copypoly;
 import com.hooya.stabilizedturret.copypoly.PolyBlockEntity;
 import com.hooya.stabilizedturret.copypoly.PolyMenu;
-import com.hooya.stabilizedturret.copypoly.PolyPackets;
 import com.hooya.stabilizedturret.copypoly.api.PolyShape;
+import com.hooya.stabilizedturret.copypoly.api.FaceAppearance;
+import com.hooya.stabilizedturret.copypoly.api.SurfaceMaterials;
 import com.hooya.stabilizedturret.copypoly.geometry.Polyhedron;
 import com.hooya.stabilizedturret.copypoly.geometry.ShapeBounds;
+import com.hooya.stabilizedturret.copypoly.geometry.SurfacePlane;
 import com.hooya.stabilizedturret.registry.PolyArmorMenus;
+import com.mojang.logging.LogUtils;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
 import net.minecraft.network.RegistryFriendlyByteBuf;
-import net.minecraft.network.VarInt;
 import net.minecraft.network.chat.Component;
-import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.SimpleMenuProvider;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.block.Block;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
 import net.neoforged.fml.ModList;
-import net.neoforged.neoforge.common.NeoForge;
-import net.neoforged.neoforge.event.level.BlockEvent;
-import net.neoforged.neoforge.network.PacketDistributor;
-import org.jetbrains.annotations.Nullable;
+import org.slf4j.Logger;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
-/** A snapshot of the connected cells and their revisions, owned by the player's active menu. */
+/** A snapshot of the selected cells and their revisions, owned by the player's active menu. */
 public final class ArmorGroupMenu extends PolyMenu {
+    private static final Logger LOGGER = LogUtils.getLogger();
     public static final int MAX_BLOCKS = ShapeBounds.MAX_BLOCK_SPAN;
 
     public record Member(BlockPos pos, int revision, boolean vacant) {}
+    public record LayoutPreview(List<BlockPos> removing, List<List<Vec3>> outsideFaces, String error) {}
 
-    private record Removal(PolyBlockEntity block, List<ItemStack> refunds) {}
+    private record CellEdit(PolyBlockEntity.PreparedDocument document, Set<Polyhedron.Triangle> caps) {}
+    private record MaterialEdit(PolyShape document, SurfaceMaterials editedMeshMaterials) {}
 
     private record Grid(BlockPos origin, ShapeBounds bounds) {
         static Grid from(List<Member> members) {
@@ -76,16 +76,15 @@ public final class ArmorGroupMenu extends PolyMenu {
             var members = new ArrayList<Member>();
             for (int i = 0; i < count; i++) members.add(new Member(buf.readBlockPos(), buf.readVarInt(),
                 placement && buf.readBoolean()));
-            var grid = placement ? new Grid(buf.readBlockPos(), new ShapeBounds(buf.readVarInt(), buf.readVarInt(), buf.readVarInt()))
-                : Grid.from(members);
+            var grid = new Grid(buf.readBlockPos(), new ShapeBounds(buf.readVarInt(), buf.readVarInt(), buf.readVarInt()));
+            ArmorGroupGeometry.requireBlueprintLayout(grid.bounds, members.stream().map(m -> m.pos.subtract(grid.origin)).toList());
             var shape = PolyShape.fromPacked(buf.readVarIntArray(PolyShape.maxPacked(grid.bounds)),grid.bounds);
-            buf.readBoolean(); // Former repair flag, retained for the menu packet layout.
             var importedDraft = placement && buf.readBoolean()
                 ? PolyShape.fromPacked(buf.readVarIntArray(PolyShape.maxPacked(grid.bounds)), grid.bounds) : null;
             return new Snapshot(anchor, List.copyOf(members), grid, shape, placement, importedDraft);
         }
 
-        void write(RegistryFriendlyByteBuf buf, int[] data) {
+        void write(RegistryFriendlyByteBuf buf) {
             buf.writeBlockPos(anchor);
             buf.writeBoolean(blueprintLayout);
             buf.writeVarInt(members.size());
@@ -94,14 +93,11 @@ public final class ArmorGroupMenu extends PolyMenu {
                 buf.writeVarInt(member.revision);
                 if (blueprintLayout) buf.writeBoolean(member.vacant);
             }
-            if (blueprintLayout) {
-                buf.writeBlockPos(grid.origin);
-                buf.writeVarInt(grid.bounds.x());
-                buf.writeVarInt(grid.bounds.y());
-                buf.writeVarInt(grid.bounds.z());
-            }
-            buf.writeVarIntArray(data);
-            buf.writeBoolean(false);
+            buf.writeBlockPos(grid.origin);
+            buf.writeVarInt(grid.bounds.x());
+            buf.writeVarInt(grid.bounds.y());
+            buf.writeVarInt(grid.bounds.z());
+            buf.writeVarIntArray(shape.packed());
             if (blueprintLayout) {
                 buf.writeBoolean(importedDraft != null);
                 if (importedDraft != null) buf.writeVarIntArray(importedDraft.packed());
@@ -110,62 +106,76 @@ public final class ArmorGroupMenu extends PolyMenu {
     }
 
     private final Snapshot snapshot;
+    private final PolyShape editorMesh;
     private final Level level;
     private final Map<BlockPos,PolyBlockEntity> targets;
-    private final int selectionLimit;
+    private final UUID groupId;
+    private final boolean restoreLegacyBoundary;
     private long lastEdit = Long.MIN_VALUE / 2;
 
     public ArmorGroupMenu(int id, Inventory inv, RegistryFriendlyByteBuf buf) {
-        this(id,inv,Snapshot.read(buf),Map.of());
+        this(id,inv,Snapshot.read(buf),Map.of(),null,false);
     }
 
-    private ArmorGroupMenu(int id, Inventory inv, Snapshot snapshot, Map<BlockPos,PolyBlockEntity> targets) {
+    private ArmorGroupMenu(int id, Inventory inv, Snapshot snapshot, Map<BlockPos,PolyBlockEntity> targets, UUID groupId,
+                           boolean restoreLegacyBoundary) {
         super(PolyArmorMenus.GROUP_EDITOR.get(),id,inv,snapshot.anchor,snapshot.shape,snapshot.anchorRevision());
         this.snapshot = snapshot;
+        this.editorMesh=snapshot.shape.normalizeDrawnEdges();
         this.targets = Map.copyOf(targets);
         this.level = inv.player.level();
-        this.selectionLimit = FireControlSettings.armorMaxEditBlocks();
+        this.groupId = groupId;
+        this.restoreLegacyBoundary = restoreLegacyBoundary;
     }
 
     public BlockPos origin() { return snapshot.grid.origin; }
     public List<Member> members() { return snapshot.members; }
     public PolyShape importedDraft() { return snapshot.importedDraft; }
-
-    public static void open(ServerPlayer player, BlockPos pos, int revision) {
-        requireAnchor(player, pos, revision);
-
-        if(openSavedSurface(player,pos))return;
-        var group = collect(player, pos, null, FireControlSettings.armorMaxEditBlocks());
-        if (group.size() < 2) throw invalid("multi_single");
-        var snapshot = buildSnapshot(pos, List.copyOf(group.keySet()), group, null, null);
-        if (!present(player,snapshot,group,checkedData(snapshot))) throw invalid("permission");
+    public int vertexLimit() {
+        var initial = importedDraft() == null ? document : importedDraft();
+        return FireControlSettings.armorGroupVertexLimit(members().size(), initial.editableVertexCount());
     }
 
-    private static boolean openSavedSurface(ServerPlayer player,BlockPos anchor){
-        var be=(PolyBlockEntity)player.level().getBlockEntity(anchor);
-        var data=be.getPersistentData().getCompound(ArmorGroupSurface.TAG);
-        if(data.isEmpty())return false;
-        try{
-            int[] size=data.getIntArray("Bounds"),revisions=data.getIntArray("Revisions");
-            long[] positions=data.getLongArray("Members");
-            if(size.length!=3||positions.length<2||positions.length>FireControlSettings.armorMaxEditBlocks()||revisions.length!=positions.length)return false;
-            var bounds=new ShapeBounds(size[0],size[1],size[2]);
-            var draft=PolyShape.fromPacked(data.getIntArray("Graph"),bounds);
-            var group=new LinkedHashMap<BlockPos,PolyBlockEntity>();
-            var members=new ArrayList<Member>();
-            Object expectedScope=scope(player.level(),anchor);
-            for(int i=0;i<positions.length;i++){
-                var pos=BlockPos.of(positions[i]);
-                requireBlueprintTarget(player,pos,expectedScope);
-                if(!(player.level().getBlockEntity(pos) instanceof PolyBlockEntity block)||block.revision()!=revisions[i])return false;
-                members.add(new Member(pos,revisions[i],false));group.put(pos,block);
-            }
-            if(!group.containsKey(anchor))return false;
-            var grid=new Grid(BlockPos.of(data.getLong("Origin")),bounds);
-            var snapshot=new Snapshot(anchor,List.copyOf(members),grid,draft,true,null);
-            if(!present(player,snapshot,group,checkedData(snapshot)))throw invalid("permission");
-            return true;
-        }catch(IllegalArgumentException malformed){return false;}
+    public String vertexLimitError(PolyShape shape) {
+        if (!snapshot.blueprintLayout && shape.sameMesh(editorMesh)) return "";
+        return vertexLimitError(shape, vertexLimit());
+    }
+
+    private static String vertexLimitError(PolyShape shape, int limit) {
+        if (shape.editableVertexCount() > limit) return "vertex_limit";
+        return ArmorGroupVertexLimits.fitsCells(shape) ? "" : "cell_vertex_limit";
+    }
+
+    public static void open(ServerPlayer player, BlockPos pos, int revision) {
+        var anchor = requireAnchor(player, pos, revision);
+        var id = ArmorGroups.groupOf(player.serverLevel(), anchor);
+        if (id == null) throw invalid("multi_single");
+
+        var group = ArmorGroups.members(player, id, pos);
+        if (group.size() < 2) throw invalid("multi_single");
+        var saved = ArmorGroups.draft(player.serverLevel(), id, group);
+        var snapshot = saved == null ? savedLegacySurface(pos, group) : savedSurface(pos, group, saved);
+        boolean restoreBoundary = saved == null && snapshot != null
+            && !anchor.getPersistentData().getCompound(ArmorGroupSurface.TAG).getBoolean("SavedBoundaryFaces");
+        if (snapshot == null) snapshot = buildSnapshot(pos, List.copyOf(group.keySet()), group, null, null);
+        if (!present(player, snapshot, group, id, restoreBoundary)) throw invalid("permission");
+    }
+
+    private static Snapshot savedLegacySurface(BlockPos anchor, Map<BlockPos, PolyBlockEntity> group) {
+        var data = group.get(anchor).getPersistentData().getCompound(ArmorGroupSurface.TAG);
+        if (data.isEmpty()) return null;
+        try {
+            var saved = ArmorGroupDraft.read(data);
+            return saved.matches(group) ? savedSurface(anchor, group, saved) : null;
+        } catch (IllegalArgumentException malformed) {
+            return null;
+        }
+    }
+
+    private static Snapshot savedSurface(BlockPos anchor, Map<BlockPos, PolyBlockEntity> group, ArmorGroupDraft saved) {
+        var members = group.keySet().stream().sorted(ArmorGroupGeometry.CELL_ORDER)
+            .map(pos -> new Member(pos,group.get(pos).revision(),false)).toList();
+        return new Snapshot(anchor,members,new Grid(saved.origin(),saved.document().bounds()),saved.document(),false,null);
     }
 
     public static void openBlueprint(ServerPlayer player, BlockPos pos, int revision, BlockPos alignment, PolyShape draft,
@@ -178,7 +188,8 @@ public final class ArmorGroupMenu extends PolyMenu {
         var cells = ArmorGroupGeometry.blueprintCells(draft, layout);
         if (!cells.contains(alignment)) throw invalid("empty_cell");
         if (cells.size() > FireControlSettings.armorMaxEditBlocks()) throw invalid("multi_limit");
-        if (!FireControlSettings.allowsArmorVertices(0, draft.vertices().size())) throw invalid("vertex_limit");
+        String vertexError = vertexLimitError(draft, FireControlSettings.armorGroupVertexLimit(cells.size(), 0));
+        if (!vertexError.isEmpty()) throw invalid(vertexError);
         var grid = new Grid(pos.subtract(alignment), bounds);
         var locations = cells.stream().map(grid.origin::offset).toList();
         var group = new LinkedHashMap<BlockPos, PolyBlockEntity>();
@@ -194,13 +205,15 @@ public final class ArmorGroupMenu extends PolyMenu {
         }
 
         var snapshot = buildSnapshot(pos, locations, group, grid, draft);
-        if (!present(player, snapshot, group, checkedData(snapshot))) throw invalid("permission");
+        if (!present(player, snapshot, group, null, false)) throw invalid("permission");
     }
 
-    private static void requireAnchor(ServerPlayer player, BlockPos pos, int revision) {
+    private static PolyBlockEntity requireAnchor(ServerPlayer player, BlockPos pos, int revision) {
         if (!player.level().mayInteract(player,pos) || !player.mayBuild()) throw invalid("permission");
-        if (!(player.level().getBlockEntity(pos) instanceof PolyBlockEntity anchor) || anchor.revision() != revision)
+        if (!player.level().hasChunkAt(pos) || !(player.level().getBlockEntity(pos) instanceof PolyBlockEntity anchor)
+                || anchor.isRemoved() || anchor.revision() != revision)
             throw invalid("changed");
+        return anchor;
     }
 
     private static void requireBlueprintTarget(ServerPlayer player, BlockPos pos, Object expectedScope) {
@@ -217,41 +230,51 @@ public final class ArmorGroupMenu extends PolyMenu {
 
     private static Snapshot buildSnapshot(BlockPos anchor, List<BlockPos> locations, Map<BlockPos,PolyBlockEntity> group,
                                           Grid placementGrid, PolyShape importedDraft) {
-        var members = locations.stream().map(pos -> {
+        var members = locations.stream().sorted(ArmorGroupGeometry.CELL_ORDER).map(pos -> {
             var block = group.get(pos);
             return block == null ? new Member(pos, 0, true)
                 : new Member(pos, block.revision(), false);
         }).toList();
         var grid = placementGrid == null ? Grid.from(members) : placementGrid;
+        var occupied = new LinkedHashSet<BlockPos>();
+        group.keySet().forEach(pos -> occupied.add(pos.subtract(grid.origin)));
         var cells = new ArrayList<ArmorGroupGeometry.Cell>();
+        var styles = new ArrayList<FaceAppearance.Surface>();
+        var strokes = new LinkedHashMap<UUID, List<SurfaceMaterials.WorldSection>>();
+        boolean hasMaterialLayer=false;
         for (var member : members) {
             if (member.vacant) continue;
             PolyBlockEntity be = group.get(member.pos);
             ArmorDamage current = damage(be);
-            cells.add(new ArmorGroupGeometry.Cell(member.pos.subtract(grid.origin),
-                    current.meshWithoutHoles(be.poly()), current.controlsWithoutHoles(be.document()),
+            var offset = member.pos.subtract(grid.origin);
+            var origin=Vec3.atLowerCornerOf(offset);
+            styles.addAll(current.appearanceSurfaces(be.document(),origin));
+            hasMaterialLayer|=current.hasMaterialLayer(be.document());
+            for (var stroke : current.materialStrokes(be.document(),origin))
+                strokes.computeIfAbsent(stroke.id(),id -> new ArrayList<>()).addAll(stroke.sections());
+            cells.add(new ArmorGroupGeometry.Cell(offset,
+                    ArmorGroupSurface.withoutInternalCaps(be,current,offset,occupied), current.controlsWithoutHoles(be.document()),
                     !current.closedSolid(be.poly())));
         }
-        return new Snapshot(anchor, members, grid, ArmorGroupGeometry.join(grid.bounds,cells),
+        var joined=ArmorGroupGeometry.join(grid.bounds,cells);
+        if (hasMaterialLayer) {
+            var paths=strokes.entrySet().stream().map(stroke -> new SurfaceMaterials.WorldStroke(stroke.getKey(),stroke.getValue())).toList();
+            joined=joined.withProjectedMaterials(paths,styles,Vec3.ZERO);
+        } else {
+            joined=joined.withFaceAppearances(styles,Vec3.ZERO);
+        }
+        joined=joined.normalizeDrawnEdges();
+        return new Snapshot(anchor, members, grid, joined,
             placementGrid != null, importedDraft);
     }
 
-    private static int[] checkedData(Snapshot snapshot) {
-        int[] data = snapshot.shape.packed();
-        int bytes = 10 + VarInt.getByteSize(snapshot.members.size()) + packedGraphBytes(data);
-        for (var member : snapshot.members) bytes += 8 + VarInt.getByteSize(member.revision);
-        if (snapshot.blueprintLayout) {
-            bytes += 9 + snapshot.members.size() + VarInt.getByteSize(snapshot.grid.bounds.x())
-                + VarInt.getByteSize(snapshot.grid.bounds.y()) + VarInt.getByteSize(snapshot.grid.bounds.z());
-        }
-        if (snapshot.importedDraft != null) bytes += packedGraphBytes(snapshot.importedDraft.packed());
-        if (bytes > MAX_OPEN_BYTES) throw invalid("multi_complex");
-        return data;
-    }
-
-    private static boolean present(ServerPlayer player,Snapshot snapshot,Map<BlockPos,PolyBlockEntity> group,int[] data) {
-        return player.openMenu(new SimpleMenuProvider((id, inv, p) -> new ArmorGroupMenu(id,inv,snapshot,group),
-            Component.translatable("screen.create_fire_control.polyhedron.multi_title")), buf -> snapshot.write(buf,data)).isPresent();
+    private static boolean present(ServerPlayer player, Snapshot snapshot, Map<BlockPos,PolyBlockEntity> group, UUID groupId,
+                                   boolean restoreLegacyBoundary) {
+        // Members and both packed graphs are bounded by their codecs. NeoForge
+        // transports this larger snapshot in the advanced open-screen payload.
+        return player.openMenu(new SimpleMenuProvider((id, inv, p) ->
+            new ArmorGroupMenu(id,inv,snapshot,group,groupId,restoreLegacyBoundary),
+            Component.translatable("screen.create_fire_control.polyhedron.multi_title")), snapshot::write).isPresent();
     }
 
     private Map<BlockPos,PolyBlockEntity> checkCurrent(ServerPlayer player) {
@@ -278,8 +301,7 @@ public final class ArmorGroupMenu extends PolyMenu {
             }
             return targets;
         }
-        // A full selection stays fixed even if connected blocks outside it change.
-        var live = collect(player, pos, targets.size() == selectionLimit ? targets.keySet() : null, selectionLimit);
+        var live = ArmorGroups.members(player, groupId, pos);
         if (!live.equals(targets)) throw invalid("changed");
         for (var member : members()) if (live.get(member.pos).revision() != member.revision) throw invalid("changed");
         return live;
@@ -288,168 +310,177 @@ public final class ArmorGroupMenu extends PolyMenu {
     public String apply(ServerPlayer player, int[] packed) {
         return apply(player,packed,false);
     }
-    public String apply(ServerPlayer player, int[] packed,boolean confirmed) {
+
+    public String apply(ServerPlayer player, int[] packed, boolean confirmed) {
         try {
             var live = checkCurrent(player);
-            for (var be : live.values()) if (!be.canBeginEdit()) return "busy";
+            for (var block : live.values()) if (!block.canBeginEdit()) return "busy";
 
             var draft = PolyShape.fromPacked(packed,document.bounds());
-            int originalCount = importedDraft() == null ? document.vertices().size() : importedDraft().vertices().size();
-            if (!FireControlSettings.allowsArmorVertices(originalCount, draft.vertices().size())) return "vertex_limit";
-            draft = draft.repairForApply();
-            if(confirmed)return applySurface(player,live,draft);
-            if (draft.equals(document)) return "";
-            var slices = ArmorGroupGeometry.cut(draft,members().stream().map(m -> m.pos.subtract(origin())).toList());
-            var commits = new ArrayList<Runnable>();
-            var notifications = new ArrayList<Runnable>();
-            var emptyCells = new ArrayList<PolyBlockEntity>();
-            var creations = new LinkedHashMap<BlockPos, PolyShape>();
-            for (var member : members()) {
-                var be = live.get(member.pos);
-                var slice = slices.get(member.pos.subtract(origin()));
-                if (member.vacant) {
-                    if (slice != null) {
-                        var next = slice.document();
-                        PolyMenu.requireOpenableDocument(next);
-                        next.compile();
-                        creations.put(member.pos, next);
-                    }
-                    continue;
-                }
-                if (slice == null) {
-                    emptyCells.add(be);
-                    continue;
-                }
-                var armor = (PolyArmorAccess)be;
-                if (armor.fireControl$armorDamage().damaged()) {
-                    commits.add(() -> armor.fireControl$armorDamage().installKeepingHoles(slice.mesh(), false));
-                    notifications.add(armor::fireControl$armorChanged);
-                } else {
-                    var next = slice.document();
-                    PolyMenu.requireOpenableDocument(next);
-                    next.compile();
-                    commits.add(() -> be.stageDocument(next));
-                    notifications.add(be::publishGeometryChange);
-                }
+            boolean restore = restoreLegacyBoundary && draft.equals(document);
+            if (!confirmed && !restore && draft.equals(document)) return "";
+            if (!snapshot.blueprintLayout && !restore && draft.sameMesh(editorMesh) && !draft.equals(editorMesh)) {
+                commitMaterials(player,live,draft);
+                return "";
             }
-            var removals = emptyCells.stream().map(be -> prepareRemoval(player, be)).toList();
-            if (!removals.isEmpty()) {
-                // Protection and loot callbacks may change a member while planning the edit.
-                if (player.containerMenu != this || !stillValid(player)) return "permission";
-                requireMatchingGroup(player, Set.of());
-            }
-            if (!creations.isEmpty()) {
-                notifications.add(ArmorBlueprintPlacement.place(player, creations, () -> {
-                    if (player.containerMenu != this || !stillValid(player)) throw invalid("permission");
-                    requireMatchingGroup(player, creations.keySet());
-                }));
-            }
-            commits.forEach(Runnable::run);
-            boolean removedAll = true;
-            for (var removal : removals) {
-                if (!removeCell(player, removal)) removedAll = false;
-            }
-            notifications.forEach(Runnable::run);
-            if(level.getBlockEntity(pos) instanceof PolyBlockEntity anchor){
-                anchor.getPersistentData().remove(ArmorGroupSurface.TAG);anchor.setChanged();
-            }
-            return removedAll ? "" : "changed";
+            String vertexError = vertexLimitError(draft);
+            if (!vertexError.isEmpty()) return vertexError;
+            draft = draft.normalizeDrawnEdges().repairForApply();
+            if (!confirmed && !restore && draft.equals(document)) return "";
+            var plans = planDraft(draft,confirmed || restore);
+            commit(player,live,draft,plans);
+            return "";
         } catch (IllegalArgumentException rejected) {
-            return rejected.getMessage();
+            LOGGER.debug("Armor group edit at {} rejected: {}",pos,rejected.getMessage(),rejected);
+            return rejected.getMessage()!=null ? rejected.getMessage() : "save_failed";
+        } catch (RuntimeException failure) {
+            LOGGER.error("Failed to save armor group at {}",pos,failure);
+            return "save_failed";
         }
     }
 
-    private String applySurface(ServerPlayer player,Map<BlockPos,PolyBlockEntity> live,PolyShape draft){
-        checkedData(new Snapshot(pos, members(), snapshot.grid, draft, true, null));
-        var cells=ArmorGroupSurface.cut(draft,members().stream().map(m->m.pos.subtract(origin())).toList());
-        var creations=new LinkedHashMap<BlockPos,PolyShape>();
-        var collision=new LinkedHashMap<BlockPos,List<Polyhedron.Box>>();
-        cells.values().forEach(cell -> PolyMenu.requireOpenableDocument(cell.document()));
-        for(var member:members())if(member.vacant){
-            var cell=cells.get(member.pos.subtract(origin()));
-            if(!cell.document().baseFaces().isEmpty()||!cell.collision().isEmpty()){
-                creations.put(member.pos,cell.document());collision.put(member.pos,cell.collision());
+    /** Per-cell save planning uses only the immutable menu layout and draft. */
+    public LayoutPreview previewLayout(PolyShape shape) {
+        if (shape.equals(document) || !snapshot.blueprintLayout && shape.sameMesh(editorMesh))
+            return new LayoutPreview(List.of(),List.of(),"");
+        var draft = shape.normalizeDrawnEdges().repairForApply();
+        try {
+            var plans = planDraft(draft,true);
+            return new LayoutPreview(members().stream().filter(member -> !member.vacant && !plans.containsKey(member.pos))
+                .map(member -> member.pos.subtract(origin())).toList(),List.of(),"");
+        } catch (IllegalArgumentException rejected) {
+            var outside = "multi_outside".equals(rejected.getMessage())
+                ? ArmorGroupSurface.outsideFaces(draft.uncheckedGeometry(),offsets()) : List.<List<Vec3>>of();
+            return new LayoutPreview(List.of(),outside,rejected.getMessage());
+        }
+    }
+
+    private List<BlockPos> offsets() {
+        return members().stream().map(member -> member.pos.subtract(origin())).toList();
+    }
+
+    private Map<BlockPos,CellEdit> planDraft(PolyShape draft, boolean allowSurface) {
+        if (allowSurface) {
+            try {
+                draft.compile();
+            } catch (IllegalArgumentException unfinished) {
+                return planSurface(draft);
             }
         }
-        Runnable publishNew=()->{};
-        if(!creations.isEmpty())publishNew=ArmorBlueprintPlacement.place(player,creations,()->{
-            if(player.containerMenu!=this||!stillValid(player))throw invalid("permission");
-            requireMatchingGroup(player,creations.keySet());
-        },true,collision);
-        var committed=new ArrayList<PolyBlockEntity>();
-        for(var member:members()){
+        return planSolid(draft);
+    }
+
+    private Map<BlockPos,CellEdit> planSolid(PolyShape draft) {
+        var slices = ArmorGroupGeometry.cut(draft,offsets());
+        var loose = ArmorGroupGeometry.looseControls(draft);
+        var edits = new LinkedHashMap<BlockPos,CellEdit>();
+        for (var member : members()) {
+            var offset = member.pos.subtract(origin());
+            var slice = slices.get(offset);
+            if (slice != null) {
+                edits.put(member.pos,prepareCell(slice.document(),null,Set.of()));
+            } else if (!member.vacant && !loose.isEmpty()) {
+                var controls = ArmorGroupGeometry.cellControls(loose,offset);
+                if (controls.editableVertexCount() > 0) edits.put(member.pos,prepareCell(controls,List.of(),Set.of()));
+            }
+        }
+        return edits;
+    }
+
+    private Map<BlockPos,CellEdit> planSurface(PolyShape draft) {
+        var cells = ArmorGroupSurface.cut(draft,offsets());
+        var edits = new LinkedHashMap<BlockPos,CellEdit>();
+        for (var member : members()) {
+            var cell = cells.get(member.pos.subtract(origin()));
+            if (!cell.empty() && (!member.vacant || cell.hasSurface()))
+                edits.put(member.pos,prepareCell(cell.document(),cell.collision(),cell.caps()));
+        }
+        return edits;
+    }
+
+    private static CellEdit prepareCell(PolyShape document, List<Polyhedron.Box> collision, Set<Polyhedron.Triangle> caps) {
+        return new CellEdit(PolyBlockEntity.prepareDocument(document,collision!=null,collision),caps);
+    }
+
+    private void commitMaterials(ServerPlayer player,Map<BlockPos,PolyBlockEntity> live,PolyShape draft) {
+        boolean paintChanged=!draft.samePaint(editorMesh);
+        var styles=paintChanged ? draft.appearanceSurfaces(Vec3.ZERO) : List.<FaceAppearance.Surface>of();
+        var strokes=draft.materialStrokes(Vec3.ZERO);
+        var changes=new LinkedHashMap<BlockPos,MaterialEdit>();
+        for (var member : members()) {
             var block=live.get(member.pos);
-            if(block==null&&creations.containsKey(member.pos))block=(PolyBlockEntity)level.getBlockEntity(member.pos);
-            if(block==null)continue;
-            var cell=cells.get(member.pos.subtract(origin()));
-            ((PolyArmorAccess)block).fireControl$armorDamage().clearEditedMesh();
-            block.stageDocument(cell.document(),true,cell.collision());
+            var old=block.document();
+            var cell=member.pos.subtract(origin());
+            var offset=Vec3.atLowerCornerOf(cell);
+            var bounds=new AABB(cell).inflate(SurfacePlane.PIXEL_ROUNDING);
+            var localStyles=styles.stream().filter(style -> style.intersects(bounds)).toList();
+            var next=paintChanged ? old.withProjectedMaterials(strokes,localStyles,offset) : old.withProjectedStrokes(strokes,offset);
+            var damage=damage(block);
+            var edited=damage.usesBaseGeometry() ? null : damage.prepareEditedMaterials(old,strokes,localStyles,offset,paintChanged);
+            if (next!=old || edited!=null) changes.put(member.pos,new MaterialEdit(next,edited));
+        }
+        revalidate(player,Set.of());
+        var changedBlocks=new ArrayList<PolyBlockEntity>();
+        for (var member : members()) {
+            var block=live.get(member.pos);
+            boolean migrated=ArmorGroupSurface.migrateLegacyCaps(block);
+            var edit=changes.get(member.pos);
+            if (edit!=null) {
+                block.stageMaterialDocument(edit.document);
+                if (edit.editedMeshMaterials!=null) damage(block).stageEditedMaterials(edit.editedMeshMaterials);
+            }
+            if (edit!=null || migrated) changedBlocks.add(block);
+        }
+        ArmorGroups.storeDraft(player.serverLevel(),groupId,ArmorGroupDraft.capture(origin(),draft,live));
+        changedBlocks.forEach(PolyBlockEntity::publishMaterialChange);
+    }
+
+    private void commit(ServerPlayer player, Map<BlockPos,PolyBlockEntity> live, PolyShape draft, Map<BlockPos,CellEdit> plans) {
+        var creating = new LinkedHashMap<BlockPos,PolyBlockEntity.PreparedDocument>();
+        var removing = new LinkedHashSet<PolyBlockEntity>();
+        for (var member : members()) {
+            var edit = plans.get(member.pos);
+            if (member.vacant) {
+                if (edit != null) creating.put(member.pos,edit.document);
+            } else if (edit == null) {
+                removing.add(live.get(member.pos));
+            }
+        }
+
+        var changes = ArmorBlueprintPlacement.stage(player,creating,removing,
+            () -> revalidate(player,Set.of()), () -> revalidate(player,creating.keySet()));
+        var kept = new LinkedHashMap<BlockPos,PolyBlockEntity>();
+        for (var entry : plans.entrySet()) {
+            var pos = entry.getKey();
+            var edit = entry.getValue();
+            var block = live.get(pos);
+            if (block == null) {
+                block = changes.placed().get(pos);
+            } else {
+                block.stageDocument(edit.document);
+                damage(block).clearEditedMesh();
+            }
             block.getPersistentData().remove(ArmorGroupSurface.TAG);
-            committed.add(block);
+            if (!edit.caps.isEmpty()) ArmorGroupSurface.storeCaps(block,edit.caps);
+            kept.put(pos,block);
         }
-        var metadata=new CompoundTag();
-        metadata.putIntArray("Bounds",new int[]{draft.bounds().x(),draft.bounds().y(),draft.bounds().z()});
-        metadata.putLong("Origin",origin().asLong());
-        metadata.putIntArray("Graph",draft.packed());
-        metadata.putLongArray("Members",committed.stream().mapToLong(block->block.getBlockPos().asLong()).toArray());
-        metadata.putIntArray("Revisions",committed.stream().mapToInt(PolyBlockEntity::revision).toArray());
-        // Every member can reopen the same confirmed surface without losing its original cuts.
-        for(var block:committed)block.getPersistentData().put(ArmorGroupSurface.TAG,metadata.copy());
-        committed.forEach(PolyBlockEntity::publishGeometryChange);
-        publishNew.run();
-        return "";
-    }
-
-    private static Removal prepareRemoval(ServerPlayer player, PolyBlockEntity be) {
-        var level = player.serverLevel();
-        var pos = be.getBlockPos();
-        var state = be.getBlockState();
-        var event = new BlockEvent.BreakEvent(level, pos, state, player);
-        if (NeoForge.EVENT_BUS.post(event).isCanceled()) throw invalid("permission");
-        if (player.isCreative()) return new Removal(be, List.of());
-
-        var refunds = new ArrayList<>(Block.getDrops(state, level, pos, be, player, ItemStack.EMPTY));
-        if (!be.getConsumedItem().isEmpty()) refunds.add(be.getConsumedItem().copy());
-        return new Removal(be, refunds);
-    }
-
-    private static boolean removeCell(ServerPlayer player, Removal removal) {
-        var be = removal.block();
-        var level = player.serverLevel();
-        var pos = be.getBlockPos();
-        if (level.getBlockEntity(pos) != be) return false;
-
-        // Create normally drops the paid material in onRemove. Route it through the inventory once.
-        ItemStack material = be.getConsumedItem();
-        be.setConsumedItem(ItemStack.EMPTY);
-        if (!level.destroyBlock(pos, false, player)) {
-            if (level.getBlockEntity(pos) == be) be.setConsumedItem(material);
-            return false;
+        var membershipUpdates = ArmorGroups.cellsRemoved(player.serverLevel(),removing);
+        if (kept.size() >= 2) {
+            var id = groupId != null ? groupId : ArmorGroups.groupOf(player.serverLevel(),kept.values().iterator().next());
+            if (id != null) ArmorGroups.storeDraft(player.serverLevel(),id,ArmorGroupDraft.capture(origin(),draft,kept));
         }
-        for (var stack : removal.refunds()) player.getInventory().placeItemBackInInventory(stack);
-        return true;
+
+        kept.values().forEach(PolyBlockEntity::publishGeometryChange);
+        for (var block : membershipUpdates) if (!kept.containsKey(block.getBlockPos())) block.notifyUpdate();
+        changes.publish().run();
     }
 
-    private static Map<BlockPos,PolyBlockEntity> collect(ServerPlayer player, BlockPos anchor, @Nullable Set<BlockPos> selection, int limit) {
-        Level level = player.level();
-        var result = new LinkedHashMap<BlockPos,PolyBlockEntity>();
-        var queue = new ArrayDeque<BlockPos>();
-        var seen = new HashSet<BlockPos>();
-        queue.add(anchor);
-        Object scope = scope(level,anchor);
-        while (!queue.isEmpty() && result.size() < limit) {
-            BlockPos pos = queue.remove();
-            if ((selection != null && !selection.contains(pos)) || !seen.add(pos) || !level.hasChunkAt(pos)
-                    || !(level.getBlockEntity(pos) instanceof PolyBlockEntity block)
-                    || block.isRemoved() || scope(level,pos) != scope) continue;
-            if (!level.mayInteract(player,pos)) throw invalid("permission");
-            result.put(pos,block);
-            for (Direction side : Direction.values()) queue.add(pos.relative(side));
-        }
-        return result;
+    private void revalidate(ServerPlayer player, Set<BlockPos> placing) {
+        if (player.containerMenu != this || !stillValid(player)) throw invalid("permission");
+        requireMatchingGroup(player,placing);
     }
 
-    private static Object scope(Level level, BlockPos pos) {
+    static Object scope(Level level, BlockPos pos) {
         return ModList.get().isLoaded("sable") ? SableScope.at(level,pos) : null;
     }
 

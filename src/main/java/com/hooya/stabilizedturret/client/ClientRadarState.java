@@ -13,8 +13,12 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 public final class ClientRadarState {
     private static final double RADAR_TICK_NANOS = 50_000_000.0;
@@ -48,6 +52,8 @@ public final class ClientRadarState {
     private static double rwrRange=2000, rwrScale=100;
     private static List<Threat> threats = List.of();
     private static List<Contact> contacts = List.of();
+    private static Set<UUID> interferedTargets = Set.of();
+    private static List<Contact> interferenceMarkers = List.of();
     private static List<RadarMissileTrack> missileTracks = List.of();
 
     public static void accept(RadarSessionPayload payload) {
@@ -90,11 +96,18 @@ public final class ClientRadarState {
         threats = payload.threats().stream().map(threat -> new Threat(
                 threat.id(), threat.type(),
                 new Vec3(threat.x(), threat.y(), threat.z()), threat.incoming())).toList();
-        contacts = payload.contacts().stream().map(c -> new Contact(c.id(),
-                 new Vec3(c.x(), c.y(), c.z()),
-                 new Vec3(c.velocityX(), c.velocityY(), c.velocityZ()),
-                 new AABB(c.minX(), c.minY(), c.minZ(), c.maxX(), c.maxY(), c.maxZ()),
-                 c.missile(), c.telemetry())).toList();
+        contacts = payload.contacts().stream().map(ClientRadarState::contact).toList();
+        interferedTargets = payload.chaffContacts().stream().map(RadarSessionPayload.ChaffContact::id)
+                .collect(Collectors.toUnmodifiableSet());
+        interferenceMarkers = payload.chaffContacts().stream().map(RadarSessionPayload.ChaffContact::marker)
+                .filter(Objects::nonNull).map(ClientRadarState::contact).toList();
+        if (!interferedTargets.isEmpty()) ClientRadarMemory.forgetController(interferedTargets);
+    }
+
+    private static Contact contact(RadarSessionPayload.Contact c) {
+        return new Contact(c.id(), new Vec3(c.x(), c.y(), c.z()),
+                new Vec3(c.velocityX(), c.velocityY(), c.velocityZ()),
+                new AABB(c.minX(), c.minY(), c.minZ(), c.maxX(), c.maxY(), c.maxZ()), c.missile(), c.telemetry());
     }
 
     public static boolean isActive() { return active; }
@@ -183,7 +196,15 @@ public final class ClientRadarState {
     public static double getRwrRange() { return rwrRange; }
     public static double getRwrScale() { return rwrScale; }
     public static List<Threat> getThreats() { return ClientRadarVisibility.rwr(origin, threats); }
-    public static List<Contact> getContacts() { return ClientRadarMemory.controller(origin, ClientRadarVisibility.controller(origin, contacts)); }
+    public static List<Contact> getContacts() {
+        List<Contact> displayed = ClientRadarMemory.controller(origin, ClientRadarVisibility.controller(origin, contacts));
+        if (interferenceMarkers.isEmpty()) return displayed;
+        List<Contact> combined = new ArrayList<>(displayed);
+        combined.addAll(interferenceMarkers);
+        return List.copyOf(combined);
+    }
+
+    static boolean isInterfered(UUID id) { return id != null && interferedTargets.contains(id); }
     static List<RadarMissileTrack> getMissileTracks() { return missileTracks; }
 
     static Contact getLockedContact() {

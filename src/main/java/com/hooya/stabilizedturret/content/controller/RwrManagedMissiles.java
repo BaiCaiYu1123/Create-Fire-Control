@@ -48,6 +48,7 @@ public final class RwrManagedMissiles {
             if (!missile.isAlive()
                     || missile.level() != receiver.getLevel()
                     || entry.getValue().stream().anyMatch(structure::contains)
+                    || MianbaoAircraftGuidanceHandler.isFollowingChaffCue(missile)
                     || missile.getPersistentData().getBoolean("CreateFireControlCountermeasureDecoyed")) continue;
             Vec3 position = MianbaoMissileCompat.getWorldPosition(missile);
             if (position.distanceToSqr(origin) <= rangeSqr

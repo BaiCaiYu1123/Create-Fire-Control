@@ -11,6 +11,7 @@ import java.util.*;
 /** Undirected cuts in the reference surface. Coordinates may later deform freely. */
 final class SurfaceNetwork {
     record Result(List<Polyhedron.Triangle> triangles,Set<Integer> active,Map<Integer,PolyShape.PendingReason> pending,Set<PolyShape.Connection> pendingLinks,Set<Long> cutSegments) {}
+    record Partition(List<Polyhedron.Triangle> triangles, List<PolyShape.Connection> cuts) {}
     private record P(double x,double y) {}
     private record Region(Plane plane,List<Polyhedron.Triangle> faces,Set<Integer> used) {}
     private record Group(Set<Integer> free,Set<Integer> anchors,List<PolyShape.Connection> links) {}
@@ -101,7 +102,7 @@ final class SurfaceNetwork {
                     for(int i=1;i<chain.size();i++)constraints.add(new int[]{chain.get(i-1),chain.get(i)});
                 }
                 constraints.sort(Comparator.comparingLong(c->edge(c[0],c[1])));
-                for(var c:constraints)recover(mesh,c[0],c[1],uv,locked);
+                for(var c:constraints)recover(mesh,c[0],c[1],uv,locked,Map.of());
                 for(var c:constraints)cutSegments.add(edge(c[0],c[1]));
                 result.addAll(mesh);active.addAll(inserted);for(int id:inserted)pending.remove(id);pendingLinks.removeAll(links);
             }catch(IllegalArgumentException invalid){result.addAll(region.faces);for(var c:links)for(int id:new int[]{c.source(),c.target()})if(!pins.contains(id))pending.put(id,PolyShape.PendingReason.INVALID_BOUNDARY);}
@@ -144,13 +145,116 @@ final class SurfaceNetwork {
         }
         if(!found)throw new IllegalArgumentException("line_boundary");mesh.clear();mesh.addAll(result);
     }
-    private static void recover(List<Polyhedron.Triangle> mesh,int a,int b,Map<Integer,P> uv,Set<Long> locked) {
+    static Partition partition(List<Polyhedron.Triangle> patch, Map<Integer,Polyhedron.Point> points,
+                               int from, int to, Map<Integer,FaceAppearance.Uv> texture) {
+        var first=patch.getFirst();
+        var plane=plane(points.get(first.a()),points.get(first.b()),points.get(first.c()));
+        var used=new LinkedHashSet<Integer>();
+        for (var face : patch) for (int id : face.indices()) used.add(id);
+        var projection=new HashMap<Integer,P>();
+        for (int id : used) {
+            var point=points.get(id);
+            if (distance(plane,point)>1e-5) throw new IllegalArgumentException("line_crossing");
+            projection.put(id,project(point,projectionAxis(plane)));
+        }
+        var boundary=new HashSet<Long>();
+        var boundaryVertices=new HashSet<Integer>();
+        counts(patch).forEach((edge,count) -> {
+            if (count==1) {
+                boundary.add(edge);
+                boundaryVertices.add((int)(edge>>32));
+                boundaryVertices.add((int)(long)edge);
+            }
+        });
+        if (!boundaryVertices.contains(from) || !boundaryVertices.contains(to)) throw new IllegalArgumentException("line_crossing");
+        P start=projection.get(from),end=projection.get(to);
+        if (start.equals(end)) throw new IllegalArgumentException("line_crossing");
+        var chain=used.stream().filter(id -> on(projection.get(id),start,end))
+            .sorted(Comparator.comparingDouble(id -> squaredDistance(start,projection.get(id)))).toList();
+        boolean clockwise=cross(projection.get(first.a()),projection.get(first.b()),projection.get(first.c()))<0;
+        var mesh=new ArrayList<Polyhedron.Triangle>();
+        for (var face : patch) mesh.add(clockwise ? reversed(face) : face);
+        var locked=new HashSet<>(boundary);
+        var cuts=new LinkedHashSet<Long>();
+        for (int i=1;i<chain.size();i++) {
+            int a=chain.get(i-1),b=chain.get(i);
+            recover(mesh,a,b,projection,locked,texture);
+            long segment=edge(a,b);
+            if (!boundary.contains(segment)) cuts.add(segment);
+        }
+        if (cuts.isEmpty() || !separates(mesh,cuts)) throw new IllegalArgumentException("line_crossing");
+        if (clockwise) mesh.replaceAll(SurfaceNetwork::reversed);
+        return new Partition(List.copyOf(mesh),cuts.stream().map(e -> connection((int)(e>>32),(int)(long)e)).toList());
+    }
+
+    private static double squaredDistance(P a,P b) {
+        double x=a.x-b.x,y=a.y-b.y;
+        return x*x+y*y;
+    }
+
+    private static Polyhedron.Triangle reversed(Polyhedron.Triangle face) {
+        return new Polyhedron.Triangle(face.a(),face.c(),face.b());
+    }
+
+    private static Map<Long,List<Integer>> adjacency(List<Polyhedron.Triangle> mesh) {
+        Map<Long,List<Integer>> adjacent=new LinkedHashMap<>();
+        for (int i=0;i<mesh.size();i++) {
+            int[] ids=mesh.get(i).indices();
+            for (int j=0;j<3;j++) adjacent.computeIfAbsent(edge(ids[j],ids[(j+1)%3]),key -> new ArrayList<>()).add(i);
+        }
+        return adjacent;
+    }
+
+    private static boolean separates(List<Polyhedron.Triangle> mesh, Set<Long> cuts) {
+        var adjacent=adjacency(mesh);
+        Set<Integer> visited=new HashSet<>();
+        var queue=new ArrayDeque<Integer>();
+        queue.add(0);
+        while (!queue.isEmpty()) {
+            int current=queue.removeFirst();
+            if (!visited.add(current)) continue;
+            int[] ids=mesh.get(current).indices();
+            for (int i=0;i<3;i++) {
+                long e=edge(ids[i],ids[(i+1)%3]);
+                if (!cuts.contains(e)) queue.addAll(adjacent.get(e));
+            }
+        }
+        return visited.size()<mesh.size();
+    }
+
+    static List<PolyShape.Connection> partitionAlongEdges(List<Polyhedron.Triangle> mesh,List<Integer> chain) {
+        var incidents=counts(mesh);
+        Set<Integer> boundary=new HashSet<>();
+        incidents.forEach((edge,count) -> {
+            if (count==1) {
+                boundary.add((int)(edge>>32));
+                boundary.add((int)(long)edge);
+            }
+        });
+        if (chain.size()<2 || !boundary.contains(chain.getFirst()) || !boundary.contains(chain.getLast()))
+            throw new IllegalArgumentException("line_crossing");
+        Set<Long> cuts=new LinkedHashSet<>();
+        Set<Long> segments=new LinkedHashSet<>();
+        for (int i=1;i<chain.size();i++) {
+            int a=chain.get(i-1),b=chain.get(i);
+            if (a==b) continue;
+            long segment=edge(a,b);
+            int count=incidents.getOrDefault(segment,0);
+            if (count==2) cuts.add(segment);
+            else if (count!=1) throw new IllegalArgumentException("line_crossing");
+            segments.add(segment);
+        }
+        if (segments.isEmpty() || !cuts.isEmpty() && !separates(mesh,cuts)) throw new IllegalArgumentException("line_crossing");
+        return segments.stream().map(e -> connection((int)(e>>32),(int)(long)e)).toList();
+    }
+
+    private static void recover(List<Polyhedron.Triangle> mesh,int a,int b,Map<Integer,P> uv,Set<Long> locked,
+                                Map<Integer,FaceAppearance.Uv> texture) {
         long target=edge(a,b);int budget=mesh.size()*mesh.size()+16;Set<List<Polyhedron.Triangle>> states=new HashSet<>();
         while(!counts(mesh).containsKey(target)) {
             if(--budget<0 || !states.add(List.copyOf(mesh)))throw new IllegalArgumentException("line_boundary");
-            boolean flipped=false;Map<Long,List<Integer>> adjacent=new LinkedHashMap<>();
-            for(int i=0;i<mesh.size();i++){int[] p=mesh.get(i).indices();for(int j=0;j<3;j++)adjacent.computeIfAbsent(edge(p[j],p[(j+1)%3]),k->new ArrayList<>()).add(i);}
-            for(var entry:adjacent.entrySet()) {
+            boolean flipped=false;
+            for(var entry:adjacency(mesh).entrySet()) {
                 long e=entry.getKey();int u=(int)(e>>32),v=(int)e;
                 if(u==a||u==b||v==a||v==b || !crosses(uv.get(a),uv.get(b),uv.get(u),uv.get(v)))continue;
                 if(locked.contains(e))throw new IllegalArgumentException("line_crossing");
@@ -160,11 +264,24 @@ final class SurfaceNetwork {
                 if(!crosses(uv.get(u),uv.get(v),uv.get(x),uv.get(y)))continue;
                 // Prefer a flip which removes an intersection with the requested edge.
                 if(crosses(uv.get(a),uv.get(b),uv.get(x),uv.get(y)))continue;
+                if(!texture.isEmpty() && !sameUvAtIntersection(uv,texture,u,v,x,y))continue;
                 mesh.set(i,triangle(x,y,u,uv));mesh.set(j,triangle(y,x,v,uv));flipped=true;break;
             }
             if(!flipped)throw new IllegalArgumentException("line_boundary");
         }
         locked.add(target);
+    }
+
+    /** Matching UVs on both diagonals preserve the texture throughout the flipped quadrilateral. */
+    private static boolean sameUvAtIntersection(Map<Integer,P> projection,Map<Integer,FaceAppearance.Uv> texture,
+                                                int a,int b,int c,int d) {
+        P pa=projection.get(a),pb=projection.get(b),pc=projection.get(c),pd=projection.get(d);
+        double abSide=cross(pa,pb,pc), abOther=cross(pa,pb,pd);
+        double cdSide=cross(pc,pd,pa), cdOther=cross(pc,pd,pb);
+        double ab=cdSide/(cdSide-cdOther),cd=abSide/(abSide-abOther);
+        var ua=texture.get(a);var ub=texture.get(b);var uc=texture.get(c);var ud=texture.get(d);
+        return Math.abs((ua.u()+ab*(ub.u()-ua.u()))-(uc.u()+cd*(ud.u()-uc.u())))<=.001
+            && Math.abs((ua.v()+ab*(ub.v()-ua.v()))-(uc.v()+cd*(ud.v()-uc.v())))<=.001;
     }
     private SurfaceNetwork(){}
 }

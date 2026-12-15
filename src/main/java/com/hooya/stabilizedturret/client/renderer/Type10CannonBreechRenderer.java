@@ -29,12 +29,9 @@ public final class Type10CannonBreechRenderer extends SmartBlockEntityRenderer<T
     protected void renderSafe(Type10CannonBreechBlockEntity be, float partialTick, PoseStack poses,
                               MultiBufferSource buffers, int light, int overlay) {
         BlockState state = be.getBlockState();
-        Direction recoilDirection = be.stabilizedTurret$getRecoilDirection();
-        float recoil = be.stabilizedTurret$getRecoilOffset(partialTick);
         VertexConsumer vertices = buffers.getBuffer(RenderType.solid());
         poses.pushPose();
-        poses.translate(-recoilDirection.getStepX() * recoil,
-                -recoilDirection.getStepY() * recoil, -recoilDirection.getStepZ() * recoil);
+        MediumCannonBarrelRenderer.applyRecoil(be, partialTick, poses, vertices, light);
         orientModel(poses, state.getValue(MediumcannonBreechBlock.FACING));
         render(Type10CannonBreechClient.BODY, state, poses, vertices, light);
         poses.translate(0, -OPEN_TRAVEL * Mth.clamp(be.getOpenProgress(partialTick), 0, 1), 0);

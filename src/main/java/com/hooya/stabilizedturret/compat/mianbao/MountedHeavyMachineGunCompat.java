@@ -131,11 +131,10 @@ public final class MountedHeavyMachineGunCompat {
     }
 
     /** Held fire-control input, sampled once per server tick. */
-    public static void tickFireControl(
-            PitchOrientedContraptionEntity entity, boolean trigger
-    ) {
-        if (!(entity.level() instanceof ServerLevel level) || !hasAttachments(entity)) return;
-        tickFire(level, entity, trigger);
+    public static void tickFireControl(Entity entity, boolean trigger) {
+        if (!(entity instanceof PitchOrientedContraptionEntity cannon)
+                || !(cannon.level() instanceof ServerLevel level) || !hasAttachments(cannon)) return;
+        tickFire(level, cannon, trigger);
     }
 
     public static boolean hasAttachments(@Nullable Entity entity) {

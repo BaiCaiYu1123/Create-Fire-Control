@@ -70,8 +70,8 @@ public final class MzLoaderClientSync {
         }
         BlockEntity blockEntity = level.getBlockEntity(payload.pos());
         if (!(blockEntity instanceof MzLoaderBlockEntity loader)) return false;
-        loader.acceptAnimationSync(payload.playUntilTick(), payload.slots(),
-                payload.wheelIndex(), payload.consumePending());
+        loader.acceptAnimationSync(payload.playUntilTick(), payload.visuals(),
+                payload.wheelIndex(), payload.target(), payload.consumePending());
         return true;
     }
 

@@ -3,6 +3,8 @@ package com.hooya.stabilizedturret.client;
 import net.neoforged.neoforge.common.ModConfigSpec;
 
 public final class ClientScopeConfig {
+    private static final int DEFAULT_MAX_ZOOM = 32;
+    private static final int MAX_SCROLL_STEPS = DEFAULT_MAX_ZOOM - 1;
     public static final ModConfigSpec SPEC;
     private static final ModConfigSpec.IntValue SCOPE_MIN_ZOOM, SCOPE_MAX_ZOOM;
     private static final ModConfigSpec.IntValue POD_MIN_ZOOM, POD_MAX_ZOOM;
@@ -15,11 +17,11 @@ public final class ClientScopeConfig {
         SCOPE_MIN_ZOOM = builder.comment("Minimum sight magnification. If greater than the maximum, the maximum takes precedence.")
                 .defineInRange("minZoom", 1, 1, 100);
         SCOPE_MAX_ZOOM = builder.comment("Maximum sight magnification available with the mouse wheel.")
-                .defineInRange("maxZoom", 32, 1, 100);
+                .defineInRange("maxZoom", DEFAULT_MAX_ZOOM, 1, 100);
         POD_MIN_ZOOM = builder.comment("Minimum optical pod magnification. If greater than the maximum, the maximum takes precedence.")
                 .defineInRange("podMinZoom", 1, 1, 100);
         POD_MAX_ZOOM = builder.comment("Maximum optical pod magnification available with the mouse wheel.")
-                .defineInRange("podMaxZoom", 32, 1, 100);
+                .defineInRange("podMaxZoom", DEFAULT_MAX_ZOOM, 1, 100);
         builder.pop();
         SPEC = builder.build();
     }
@@ -38,6 +40,33 @@ public final class ClientScopeConfig {
 
     public static void setPodZoom(double zoom) {
         if (Double.isFinite(zoom)) podZoom = clamp(Math.rint(zoom), getPodMinZoom(), getPodMaxZoom());
+    }
+
+    static void scrollZoom(boolean podView, double scrollDelta) {
+        if (!Double.isFinite(scrollDelta) || scrollDelta == 0.0) {
+            return;
+        }
+        boolean zoomIn = scrollDelta > 0.0;
+        if (podView) {
+            podZoom = nextScrollZoom(getPodZoom(), getPodMinZoom(), getPodMaxZoom(), zoomIn);
+        } else {
+            scopeZoom = nextScrollZoom(getZoom(), getMinZoom(), getMaxZoom(), zoomIn);
+        }
+    }
+
+    private static double nextScrollZoom(double current, int min, int max, boolean zoomIn) {
+        int range = max - min;
+        int steps = Math.min(range, MAX_SCROLL_STEPS);
+        for (int i = 1; i < steps; i++) {
+            int step = zoomIn ? i : steps - i;
+            double progress = (double) step / steps;
+            // Distribute extra magnification toward the high end to keep low-zoom adjustments fine.
+            double candidate = min + step + (range - steps) * progress * progress;
+            if (zoomIn ? candidate > current : candidate < current) {
+                return candidate;
+            }
+        }
+        return zoomIn ? max : min;
     }
 
     public static int getMinZoom() { return Math.min(value(SCOPE_MIN_ZOOM), getMaxZoom()); }

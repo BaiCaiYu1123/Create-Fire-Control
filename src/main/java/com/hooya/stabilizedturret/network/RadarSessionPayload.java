@@ -18,6 +18,7 @@ import net.minecraft.world.phys.Vec3;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.loading.FMLEnvironment;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -53,10 +54,12 @@ public record RadarSessionPayload(
         double rwrRange, double rwrScale,
         List<Threat> threats,
         List<Contact> contacts,
+        List<ChaffContact> chaffContacts,
         List<RadarMissileTrack> missileTracks
 ) implements CustomPacketPayload {
     private static final int MAX_THREATS = 64;
     private static final int MAX_CONTACTS = 20;
+    private static final int MAX_CHAFF_CONTACTS = 2048;
     private static final int MAX_MISSILE_TRACKS = 64;
 
     public static final Type<RadarSessionPayload> TYPE = new Type<>(
@@ -116,12 +119,15 @@ public record RadarSessionPayload(
         for (int i = 0; i < contactCount; i++) {
             Contact c = payload.contacts.get(i);
             buffer.writeUUID(c.id);
-            buffer.writeDouble(c.x); buffer.writeDouble(c.y); buffer.writeDouble(c.z);
-            buffer.writeDouble(c.velocityX); buffer.writeDouble(c.velocityY); buffer.writeDouble(c.velocityZ);
-            buffer.writeDouble(c.minX); buffer.writeDouble(c.minY); buffer.writeDouble(c.minZ);
-            buffer.writeDouble(c.maxX); buffer.writeDouble(c.maxY); buffer.writeDouble(c.maxZ);
-            buffer.writeBoolean(c.missile);
-            TargetLockTelemetry.write(buffer, c.telemetry);
+            writeContact(buffer, c);
+        }
+        int chaffCount = Math.min(MAX_CHAFF_CONTACTS, payload.chaffContacts.size());
+        buffer.writeVarInt(chaffCount);
+        for (int i = 0; i < chaffCount; i++) {
+            ChaffContact chaff = payload.chaffContacts.get(i);
+            buffer.writeUUID(chaff.id);
+            buffer.writeBoolean(chaff.marker != null);
+            if (chaff.marker != null) writeContact(buffer, chaff.marker);
         }
         int missileCount = Math.min(MAX_MISSILE_TRACKS, payload.missileTracks.size());
         buffer.writeVarInt(missileCount);
@@ -185,12 +191,16 @@ public record RadarSessionPayload(
         }
         List<Contact> contacts = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
-            contacts.add(new Contact(buffer.readUUID(),
-                    buffer.readDouble(), buffer.readDouble(), buffer.readDouble(),
-                    buffer.readDouble(), buffer.readDouble(), buffer.readDouble(),
-                     buffer.readDouble(), buffer.readDouble(), buffer.readDouble(),
-                     buffer.readDouble(), buffer.readDouble(), buffer.readDouble(),
-                     buffer.readBoolean(), TargetLockTelemetry.read(buffer)));
+            contacts.add(readContact(buffer, buffer.readUUID()));
+        }
+        int chaffCount = buffer.readVarInt();
+        if (chaffCount < 0 || chaffCount > MAX_CHAFF_CONTACTS) {
+            throw new IllegalArgumentException("Invalid radar chaff contact count: " + chaffCount);
+        }
+        List<ChaffContact> chaffContacts = new ArrayList<>(chaffCount);
+        for (int i = 0; i < chaffCount; i++) {
+            UUID id = buffer.readUUID();
+            chaffContacts.add(new ChaffContact(id, buffer.readBoolean() ? readContact(buffer, id) : null));
         }
         int missileCount = buffer.readVarInt();
         if (missileCount < 0 || missileCount > MAX_MISSILE_TRACKS) {
@@ -205,7 +215,33 @@ public record RadarSessionPayload(
                 aircraft, fx, fy, fz, ux, uy, uz, vx, vy, vz, sector, mode, keys, helmetSearchStart, selected, far, medium, close,
                 direct, top, laser, rockets, optical, micaEm, aim120d,
                 aircraftHudScale, aircraftHudX, aircraftHudY,
-                rwrRange, rwrScale, List.copyOf(threats), List.copyOf(contacts), List.copyOf(missileTracks));
+                rwrRange, rwrScale, List.copyOf(threats), List.copyOf(contacts), List.copyOf(chaffContacts), List.copyOf(missileTracks));
+    }
+
+    private static void writeContact(RegistryFriendlyByteBuf buffer, Contact c) {
+        buffer.writeDouble(c.x); buffer.writeDouble(c.y); buffer.writeDouble(c.z);
+        buffer.writeDouble(c.velocityX); buffer.writeDouble(c.velocityY); buffer.writeDouble(c.velocityZ);
+        buffer.writeDouble(c.minX); buffer.writeDouble(c.minY); buffer.writeDouble(c.minZ);
+        buffer.writeDouble(c.maxX); buffer.writeDouble(c.maxY); buffer.writeDouble(c.maxZ);
+        buffer.writeBoolean(c.missile);
+        TargetLockTelemetry.write(buffer, c.telemetry);
+    }
+
+    private static Contact readContact(RegistryFriendlyByteBuf buffer, UUID id) {
+        return new Contact(id,
+                buffer.readDouble(), buffer.readDouble(), buffer.readDouble(),
+                buffer.readDouble(), buffer.readDouble(), buffer.readDouble(),
+                buffer.readDouble(), buffer.readDouble(), buffer.readDouble(),
+                buffer.readDouble(), buffer.readDouble(), buffer.readDouble(),
+                buffer.readBoolean(), TargetLockTelemetry.read(buffer));
+    }
+
+    private static Contact contact(StabilizerControllerBlockEntity controller, StabilizerControllerBlockEntity.RadarContact c) {
+        return new Contact(c.subLevelId(), c.center().x, c.center().y, c.center().z,
+                c.velocity().x, c.velocity().y, c.velocity().z,
+                c.bounds().minX, c.bounds().minY, c.bounds().minZ,
+                c.bounds().maxX, c.bounds().maxY, c.bounds().maxZ,
+                c.missile(), controller.getTargetLockTelemetry(c.center(), c.velocity()));
     }
 
     public static RadarSessionPayload from(StabilizerControllerBlockEntity controller) {
@@ -214,12 +250,9 @@ public record RadarSessionPayload(
             return controller.hasAircraftRadar() ? inactive(true, controller.getAircraftRadarKeys()) : inactive();
         }
         Vec3 origin = controller.getRadarOrigin();
-        List<Contact> contacts = controller.getRadarContacts().stream().map(c -> new Contact(
-                c.subLevelId(), c.center().x, c.center().y, c.center().z,
-                 c.velocity().x, c.velocity().y, c.velocity().z,
-                 c.bounds().minX, c.bounds().minY, c.bounds().minZ,
-                 c.bounds().maxX, c.bounds().maxY, c.bounds().maxZ,
-                 c.missile(), controller.getTargetLockTelemetry(c.center(), c.velocity()))).toList();
+        List<Contact> contacts = controller.getRadarContacts().stream().map(c -> contact(controller, c)).toList();
+        List<ChaffContact> chaffContacts = controller.getRadarChaffDisplay().stream()
+                .map(c -> new ChaffContact(c.id(), c.marker() == null ? null : contact(controller, c.marker()))).toList();
         boolean aircraft = controller.isAircraftRadarMode();
         double range = aircraft ? controller.getAircraftRadarRange() : controller.getRadarRange();
         AircraftRadarMode mode = controller.getAircraftRadarMode();
@@ -257,7 +290,7 @@ public record RadarSessionPayload(
                 controller.getAircraftAmmoCount(com.hooya.stabilizedturret.content.controller.MianbaoAircraftCompat.WeaponType.MICA_EM),
                 controller.getAircraftAmmoCount(com.hooya.stabilizedturret.content.controller.MianbaoAircraftCompat.WeaponType.AIM_120D),
                 controller.getAircraftRadarHudScale(), controller.getAircraftRadarHudX(), controller.getAircraftRadarHudY(),
-                controller.getRwrRange(), controller.getRwrScale(), threats, contacts, missileTracks);
+                controller.getRwrRange(), controller.getRwrScale(), threats, contacts, chaffContacts, missileTracks);
     }
 
     public static RadarSessionPayload inactive() {
@@ -269,7 +302,7 @@ public record RadarSessionPayload(
                 aircraft, 0,0,-1, 0,1,0, 0,0,0, new AircraftRadarSector(AircraftRadarAngles.DEFAULT, 0.0, 0.0),
                 AircraftRadarMode.SEARCH, keys, AircraftRadarMode.NO_HELMET_SEARCH,
                 0,0,0,0,0,0,0,0,0,0,0,
-                100,98,50, 2_000,100, List.of(), List.of(), List.of());
+                100,98,50, 2_000,100, List.of(), List.of(), List.of(), List.of());
     }
 
     public static void handle(RadarSessionPayload payload, IPayloadContext context) {
@@ -294,6 +327,8 @@ public record RadarSessionPayload(
                     minX, minY, minZ, maxX, maxY, maxZ, false, TargetLockTelemetry.UNAVAILABLE);
         }
     }
+
+    public record ChaffContact(UUID id, @Nullable Contact marker) {}
 
     public enum ThreatType { AAA, RFL, MSL }
 

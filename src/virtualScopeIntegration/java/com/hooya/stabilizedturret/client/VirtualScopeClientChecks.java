@@ -2,6 +2,10 @@ package com.hooya.stabilizedturret.client;
 
 import com.hooya.stabilizedturret.StabilizedTurret;
 import com.hooya.stabilizedturret.content.bearing.YawLimits;
+import com.hooya.stabilizedturret.content.controller.AircraftRadarAngles;
+import com.hooya.stabilizedturret.content.controller.AircraftRadarCaptureAngles;
+import com.hooya.stabilizedturret.content.controller.AircraftRadarPresets;
+import com.hooya.stabilizedturret.network.AimGroupSessionPayload;
 import com.hooya.stabilizedturret.network.OpenControllerPayload;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
@@ -16,6 +20,7 @@ import net.minecraft.world.Difficulty;
 import net.minecraft.world.level.*;
 import net.minecraft.world.level.levelgen.WorldOptions;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
+import net.minecraft.world.phys.Vec3;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
@@ -71,6 +76,7 @@ public final class VirtualScopeClientChecks {
                     .getSubLevel(frameBody.join()) == null || ++wait < 30) return;
             wait = 0;
             if (stage == 0) {
+                checkBlockEdge(mc);
                 for (String type : List.of(
                         "dev.ryanhcode.sable.sublevel.render.dispatcher.VanillaSubLevelRenderDispatcher",
                         "dev.ryanhcode.sable.sublevel.render.dispatcher.FancySubLevelRenderDispatcher",
@@ -141,6 +147,9 @@ public final class VirtualScopeClientChecks {
             values[i] = type == double.class ? 0.0 : type == int.class ? 0 : type == boolean.class ? false
                     : type == BlockPos.class ? BlockPos.ZERO : type == Component.class ? Component.empty()
                     : type == List.class ? List.of() : type == CompoundTag.class ? new CompoundTag()
+                    : type == AircraftRadarPresets.class ? AircraftRadarPresets.DEFAULT
+                    : type == AircraftRadarAngles.class ? AircraftRadarAngles.DEFAULT
+                    : type == AircraftRadarCaptureAngles.class ? AircraftRadarCaptureAngles.DEFAULT
                     : type == YawLimits.class ? YawLimits.UNLIMITED : type == String.class ? reason : null;
             if (components[i].getName().equals("virtualScopeEnabled")) values[i] = enabled;
         }
@@ -224,6 +233,53 @@ public final class VirtualScopeClientChecks {
             VirtualScopeVisibility.update(true, List.of(), List.of(mc.player.getUUID()));
         }
     }
+    private static void checkBlockEdge(Minecraft mc) throws Exception {
+        var start = new BlockPos((mc.player.getBlockX() & ~15) + 2, mc.player.getBlockY() + 46,
+                (mc.player.getBlockZ() & ~15) + 6);
+        Field sweeps = ClientAimState.class.getDeclaredField("markerSweepCount");
+        sweeps.setAccessible(true);
+        var body = (dev.ryanhcode.sable.sublevel.ClientSubLevel) dev.ryanhcode.sable.api.sublevel.SubLevelContainer
+                .getContainer(mc.level).getSubLevel(frameBody.join());
+        var pose = body.renderPose(1);
+        Vec3 origin = Vec3.atCenterOf(start);
+        var near = start.east(2);
+        var far = start.east(12).above(6);
+        var oldNear = mc.level.getBlockState(near);
+        var oldFar = mc.level.getBlockState(far);
+        try {
+            set(ClientAimState.class, "active", true);
+            set(ClientAimState.class, "scoped", true);
+            mc.level.setBlock(near, net.minecraft.world.level.block.Blocks.STONE.defaultBlockState(), 3);
+            mc.level.setBlock(far, net.minecraft.world.level.block.Blocks.STONE.defaultBlockState(), 3);
+            long before = sweeps.getLong(null);
+            int step = 0;
+            // All samples share a game tick and a physical source. The old plane at
+            // x + 11.5 has no face at the height of the second, horizontal ray.
+            for (double slope : new double[]{.5, 0, .05}) {
+                Vec3 ray = new Vec3(1, slope, 0);
+                var local = pose.transformNormalInverse(new org.joml.Vector3d(ray.x, ray.y, ray.z));
+                var frame = new AimGroupSessionPayload.MuzzleFrame(frameBody.join(),
+                        pose.transformPositionInverse(origin), new Vec3(local.x, local.y, local.z), 9);
+                var group = new AimGroupSessionPayload.GroupAim(origin.x, origin.y, origin.z,
+                        ray.x, ray.y, ray.z, null, frame);
+                ClientAimState.acceptAimGroups(new AimGroupSessionPayload(List.of(group)));
+                Vec3 point = ClientAimState.hudMarkerPoint(0, 1, origin);
+                Vec3 expected = origin.add(ray.scale(step == 0 ? 11.5 : 1.5));
+                require(point != null && point.distanceTo(expected) < 1e-5,
+                        "same-tick block edge must not flash to infinity: " + point + " expected " + expected);
+                require(sweeps.getLong(null) - before == Math.min(++step, 2),
+                        "refresh once when leaving a face and reuse the new face");
+            }
+            System.out.println("PASS: same-tick far block to near block with a real Sable frame, two sweeps for three samples");
+        } finally {
+            ClientAimState.acceptAimGroups(AimGroupSessionPayload.inactive());
+            set(ClientAimState.class, "active", false);
+            set(ClientAimState.class, "scoped", false);
+            mc.level.setBlock(near, oldNear, 3);
+            mc.level.setBlock(far, oldFar, 3);
+        }
+    }
+
     private static void checkRangedFrame(Minecraft mc, net.minecraft.world.phys.Vec3 pivot,
                                         net.minecraft.world.phys.Vec3 camera) throws Exception {
         var body = (dev.ryanhcode.sable.sublevel.ClientSubLevel) dev.ryanhcode.sable.api.sublevel.SubLevelContainer

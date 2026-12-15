@@ -9,6 +9,7 @@ import java.util.Locale;
 public final class FireControlWeaponInputs {
     public static final int GROUND_FIRE = 3;
     public static final int LEGACY_AA_FIRE = 4;
+    public static final int COUNTERMEASURE = 11;
     public static final int FIRST_GROUND_SELECTION = 17;
     public static final int FIRST_AIRCRAFT_SELECTION = 20;
     // Keep this a compile-time constant so packet codecs can use it without
@@ -17,7 +18,9 @@ public final class FireControlWeaponInputs {
     // 43 was already shipped as ground radar target cycling. Never reuse it.
     public static final int RESERVED_GROUND_TARGET_CYCLE = 43;
     public static final int WEAPON_VIEW = 45;
-    public static final int ACTION_COUNT = WEAPON_VIEW + 1;
+    // 46 is the AIM-9X selection in existing saves.
+    public static final int TOGGLE_SEEKER = 47;
+    public static final int ACTION_COUNT = TOGGLE_SEEKER + 1;
 
     public enum GroundWeapon {
         ANTI_TANK, AIR_DEFENSE, HIGH_SPEED_AIR_DEFENSE;
@@ -38,7 +41,11 @@ public final class FireControlWeaponInputs {
 
     public static int action(MianbaoAircraftCompat.WeaponType type) {
         int action = FIRST_AIRCRAFT_SELECTION + type.ordinal();
-        return action >= RESERVED_GROUND_TARGET_CYCLE ? action + 1 : action;
+        if (action >= RESERVED_GROUND_TARGET_CYCLE) action++;
+        // 45 已作为导弹视角发布，新增武器只能继续顺延，不能覆盖它。
+        if (action >= WEAPON_VIEW) action++;
+        if (action >= TOGGLE_SEEKER) action++;
+        return action;
     }
 
     public static @Nullable GroundWeapon groundWeapon(int action) {
@@ -47,8 +54,11 @@ public final class FireControlWeaponInputs {
     }
 
     public static @Nullable MianbaoAircraftCompat.WeaponType aircraftWeapon(int action) {
-        if (action == RESERVED_GROUND_TARGET_CYCLE) return null;
-        int index = action - FIRST_AIRCRAFT_SELECTION - (action > RESERVED_GROUND_TARGET_CYCLE ? 1 : 0);
+        if (action == RESERVED_GROUND_TARGET_CYCLE || action == WEAPON_VIEW || action == TOGGLE_SEEKER) return null;
+        int index = action - FIRST_AIRCRAFT_SELECTION;
+        if (action > RESERVED_GROUND_TARGET_CYCLE) index--;
+        if (action > WEAPON_VIEW) index--;
+        if (action > TOGGLE_SEEKER) index--;
         var types = MianbaoAircraftCompat.WeaponType.values();
         return index >= 0 && index < types.length ? types[index] : null;
     }

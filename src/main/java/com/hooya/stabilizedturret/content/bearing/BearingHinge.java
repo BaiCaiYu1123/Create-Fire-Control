@@ -7,6 +7,7 @@ import dev.ryanhcode.sable.api.physics.constraint.GenericConstraintHandle;
 import dev.ryanhcode.sable.sublevel.ServerSubLevel;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Quaterniondc;
+import org.joml.Vector3d;
 import org.joml.Vector3dc;
 
 import java.util.Set;
@@ -21,6 +22,18 @@ public final class BearingHinge {
     static final double POSITION_DAMPING = POSITION_STIFFNESS * 0.04;
 
     private BearingHinge() {}
+
+    /** Advance a local anchor by at most one block per second, including during a motor handoff. */
+    public static boolean advanceAnchor(Vector3d anchor, Vector3dc target, double timeStep) {
+        double step = Math.max(0, timeStep);
+        double distance = anchor.distance(target);
+        if (distance <= step) {
+            anchor.set(target);
+            return true;
+        }
+        anchor.lerp(target, step / distance);
+        return false;
+    }
 
     public static @Nullable GenericConstraintHandle create(PhysicsPipeline pipeline, @Nullable ServerSubLevel parent,
             ServerSubLevel child, Vector3dc parentAnchor, Vector3dc childAnchor,

@@ -94,13 +94,24 @@ final class InfraredHudMesh {
     }
     static void render(GuiGraphics graphics, InfraredTargeting.Frame frame, int color,
                        double seekerX, double seekerY, boolean rings, boolean view) {
-        if (!rings && !view) return;
+        render(graphics, frame, color, rings ? frame.limitSeeker(seekerX, seekerY) : null, rings, view);
+    }
+
+    static void render(GuiGraphics graphics, InfraredTargeting.Frame frame, int color,
+                       Vec3 seeker, boolean rangeVisible, boolean view) {
+        render(graphics, frame, color, seeker, rangeVisible, view, false);
+    }
+    static void renderRadar(GuiGraphics graphics, InfraredTargeting.Frame frame, Vec3 seeker, boolean locked) {
+        render(graphics, frame, locked ? InfraredGeometry.RED : InfraredGeometry.GREEN, seeker, true, false, locked);
+    }
+    private static void render(GuiGraphics graphics, InfraredTargeting.Frame frame, int color,
+                               Vec3 seeker, boolean rangeVisible, boolean view, boolean radarLock) {
+        if (!rangeVisible && seeker == null && !view) return;
         begin(graphics, frame.aspect());
-        if (rings) {
-            range(frame, color);
-            Vec3 limited = frame.limitSeeker(seekerX, seekerY);
-            if (limited != null) circle(limited.x, limited.y, InfraredGeometry.SEEKER_RADIUS, color, false);
-        }
+        if (rangeVisible) range(frame, color);
+        if (seeker != null) circle(seeker.x, seeker.y, InfraredGeometry.SEEKER_RADIUS, color, false);
+        if (seeker != null && radarLock)
+            circle(seeker.x, seeker.y, InfraredGeometry.SEEKER_RADIUS + 3 * InfraredGeometry.STROKE, color, false);
         if (view) circle(frame.seekerX(), frame.seekerY(), InfraredGeometry.VIEW_RADIUS, InfraredGeometry.VIEW_GREEN, true);
         finish(graphics);
     }

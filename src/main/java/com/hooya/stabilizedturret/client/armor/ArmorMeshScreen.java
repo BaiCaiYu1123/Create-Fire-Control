@@ -50,7 +50,7 @@ public final class ArmorMeshScreen extends Screen implements MenuAccess<ArmorMes
     private int panelWidth,panelHeight,statusY,dragAxis=-1;
     private boolean coordinateRowsVisible,xray=ClientVisualConfig.armorEditorXray();
     private Button splitButton,createFaceButton;
-    private boolean waiting,conflict,updating,coordinateSession,looking,panning,marquee;
+    private boolean waiting,conflict,updating,coordinateSession,panPending,marquee;
     private final EditorMouseCapture cameraMouse=new EditorMouseCapture();
     private double pointerX,pointerY,startX,startY,startParameter;
     private Vec3 dragOrigin;
@@ -140,7 +140,7 @@ public final class ArmorMeshScreen extends Screen implements MenuAccess<ArmorMes
     }
     private void selectAll(){
         if(document==null)return;clearSelection();
-        switch(mode){case VERTEX->{for(int i=0;i<document.vertices().size();i++)selection.add(i);}case EDGE->selectedEdges.addAll(displayEdges);case FACE->{for(int i=0;i<document.triangles().size();i++)selectedFaces.add(i);}}
+        switch(mode){case VERTEX->{for(int i=0;i<document.vertices().size();i++)if(document.editableVertex(i))selection.add(i);}case EDGE->selectedEdges.addAll(displayEdges);case FACE->{for(int i=0;i<document.triangles().size();i++)selectedFaces.add(i);}}
         elementVertices();updateFields();
     }
     private void changed(boolean fields){
@@ -152,7 +152,8 @@ public final class ArmorMeshScreen extends Screen implements MenuAccess<ArmorMes
     private void updatePreview() {
         if (target instanceof PolyArmorAccess access) {
             var damage = access.fireControl$armorDamage();
-            damage.setClientPreview(document == null || conflict ? damage.meshWithoutHoles(target.poly()) : document.mesh());
+            if (document==null || conflict) damage.setClientPreview(damage.meshWithoutHoles(target.poly()));
+            else damage.setClientPreview(document.mesh(),document.appearanceSurfaces(Vec3.ZERO));
             refresh();
         }
     }
@@ -178,8 +179,8 @@ public final class ArmorMeshScreen extends Screen implements MenuAccess<ArmorMes
         try{var next=document.split(edge);remember();document=next;clearSelection();mode=ArmorEditorSelection.Mode.VERTEX;selection.add(document.vertices().size()-1);changed(true);rebuild();}catch(IllegalArgumentException ex){status=tr("error."+ex.getMessage());}
     }
     private void createFace(){
-        if(!editable()||mode!=ArmorEditorSelection.Mode.VERTEX||selection.size()<3)return;var ids=selection.stream().toList();var faces=new ArrayList<>(document.triangles());for(int i=1;i+1<ids.size();i++)faces.add(new EditableArmorMesh.Triangle(ids.getFirst(),ids.get(i),ids.get(i+1)));
-        try{var next=document.withTriangles(faces);remember();document=next;changed(true);}catch(IllegalArgumentException ex){status=tr("error."+ex.getMessage());}
+        if(!editable()||mode!=ArmorEditorSelection.Mode.VERTEX||selection.size()<3)return;
+        try{var next=document.addFace(selection.stream().toList());remember();document=next;changed(true);}catch(IllegalArgumentException ex){status=tr("error."+ex.getMessage());}
     }
     private void deleteFaces(){
         if(!editable())return;var faces=new ArrayList<EditableArmorMesh.Triangle>();
@@ -192,13 +193,9 @@ public final class ArmorMeshScreen extends Screen implements MenuAccess<ArmorMes
         if(mode==ArmorEditorSelection.Mode.EDGE){
             var guides=document.guides().stream().filter(e->!selectedEdges.contains(e)).toList();var structural=new HashSet<>(selectedEdges);structural.removeAll(document.guides());
             var faces=document.triangles().stream().filter(t->!structural.contains(new EditableArmorMesh.Edge(t.a(),t.b()))&&!structural.contains(new EditableArmorMesh.Edge(t.b(),t.c()))&&!structural.contains(new EditableArmorMesh.Edge(t.c(),t.a()))).toList();
-            remember();document=new EditableArmorMesh(document.vertices(),faces,document.kinds(),guides);
+            remember();document=document.withTopology(faces,guides);
         }else{
-            int[] indices=new int[document.vertices().size()];Arrays.fill(indices,-1);var points=new ArrayList<Vec3>();var kinds=new ArrayList<Integer>();
-            for(int i=0;i<indices.length;i++)if(!selection.contains(i)){indices[i]=points.size();points.add(document.vertices().get(i));kinds.add(document.kinds().get(i));}
-            var faces=document.triangles().stream().filter(t->Arrays.stream(t.indices()).allMatch(i->indices[i]>=0)).map(t->new EditableArmorMesh.Triangle(indices[t.a()],indices[t.b()],indices[t.c()])).toList();
-            var guides=document.guides().stream().filter(e->indices[e.a()]>=0&&indices[e.b()]>=0).map(e->new EditableArmorMesh.Edge(indices[e.a()],indices[e.b()])).toList();
-            remember();document=new EditableArmorMesh(points,faces,kinds,guides);
+            remember();document=document.withoutVertices(selection);
         }
         clearSelection();changed(true);
     }
@@ -298,7 +295,8 @@ public final class ArmorMeshScreen extends Screen implements MenuAccess<ArmorMes
         if(!waiting&&target!=null&&target.revision()!=menu.revision&&!conflict){conflict=true;dragAxis=-1;status=tr("error.changed");updatePreview();updateFields();}
         if(!minecraft.isWindowActive()){cancelGesture();view.clear();}
         if(abnormalFaces!=null&&net.minecraft.Util.getMillis()>=abnormalUntil)abnormalFaces=null;
-        view.tick(!faceSavePrompt.active()&&!waiting&&!(getFocused() instanceof EditBox)&&dragAxis<0&&!pendingClick&&!marquee&&(cameraMouse.active()||canvas(pointerX,pointerY)));
+        view.tick(!faceSavePrompt.active()&&!waiting&&!(getFocused() instanceof EditBox)&&!marquee&&
+            (dragAxis>=0||!pendingClick&&(cameraMouse.active()||canvas(pointerX,pointerY))));
     }
     @Override public void renderBackground(GuiGraphics graphics,int x,int y,float partial){}
     @Override public void render(GuiGraphics g,int mx,int my,float partial){
@@ -312,7 +310,7 @@ public final class ArmorMeshScreen extends Screen implements MenuAccess<ArmorMes
             }
             if(view.beginOverlay(g,xray)){
                 for(var edge:displayEdges){boolean selected=mode==ArmorEditorSelection.Mode.EDGE?selectedEdges.contains(edge):selection.contains(edge.a())&&selection.contains(edge.b());boolean custom=guideEdges.contains(edge)||document.kinds().get(edge.a())>0&&document.kinds().get(edge.b())>0;view.overlayLine(g,points.get(edge.a()),points.get(edge.b()),selected?0xffffdc8b:custom?0xffcf96ff:0xffa4d4c3,selected);}
-                if(mode==ArmorEditorSelection.Mode.VERTEX)for(int i=0;i<points.size();i++)view.overlayPoint(g,points.get(i),document.kinds().get(i)>0?0xffcf96ff:0xffffdc8b,selection.contains(i),!selection.isEmpty()&&selection.getLast()==i,!activeVertices.contains(i));g.flush();
+                if(mode==ArmorEditorSelection.Mode.VERTEX)for(int i=0;i<points.size();i++)if(document.editableVertex(i))view.overlayPoint(g,points.get(i),document.kinds().get(i)>0?0xffcf96ff:0xffffdc8b,selection.contains(i),!selection.isEmpty()&&selection.getLast()==i,!activeVertices.contains(i));g.flush();
             }
             if(linkDragging&&linkSource>=0)ArmorEditorView.line(g,points.get(linkSource),new Vec3(mx,my,0),0xffcf96ff,true);
             if (!selection.isEmpty() && !pendingClick && !marquee) view.drawAxes(g, center(), dragAxis);
@@ -335,23 +333,30 @@ public final class ArmorMeshScreen extends Screen implements MenuAccess<ArmorMes
         int[] labels={0xff953e35,0xff456238,0xff355d83};
         if(coordinateRowsVisible)for(int a=0;a<3;a++)g.drawString(font,"XYZ".substring(a,a+1),16+a*((panelWidth-24)/3+4),96,labels[a],false);
         g.enableScissor(16,statusY,8+panelWidth-8,statusY+20);g.drawWordWrap(font,status,16,statusY,panelWidth-16,ArmorEditorTheme.LABEL);g.disableScissor();
-        int helpX=panelWidth+24,helpWidth=width-helpX-16;if(helpWidth>100){var help=tr("help");int lines=font.split(help,helpWidth).size();ArmorEditorTheme.inset(g,helpX-6,height-20-lines*10,width-8,height-8);g.drawWordWrap(font,help,helpX,height-14-lines*10,helpWidth,ArmorEditorTheme.LABEL);}
+        int helpX=panelWidth+24,helpWidth=width-helpX-16;if(helpWidth>100){var help=tr("help",view.speedPercent());int lines=font.split(help,helpWidth).size();ArmorEditorTheme.inset(g,helpX-6,height-20-lines*10,width-8,height-8);g.drawWordWrap(font,help,helpX,height-14-lines*10,helpWidth,ArmorEditorTheme.LABEL);}
         super.render(g,faceSavePrompt.active()?-1:mx,faceSavePrompt.active()?-1:my,partial);
         if (cameraMouse.active()) clearTooltipForNextRenderPass();
         faceSavePrompt.render(g,mx,my,partial,width,height);
     }
     private int faceCount(){Set<Set<Integer>> patches=Collections.newSetFromMap(new IdentityHashMap<>());if(topology!=null)for(int i:selectedFaces)patches.add(topology.patch(i));return patches.size();}
     private boolean canvas(double x,double y){return !(x>=8&&x<8+panelWidth&&y>=8&&y<8+panelHeight);}
-    private int vertex(double x,double y){return topology.vertex(x,y,view::project,p->xray||view.visible(p),Math.max(6,15*ArmorEditorView.pixel()));}
+    private int vertex(double x,double y){return topology.vertex(x,y,view::project,p->xray||view.pointVisible(p),Math.max(6,15*ArmorEditorView.pixel()));}
     private EditableArmorMesh.Edge edge(double x,double y){return topology.edge(x,y,view::project,p->xray||view.visible(p),Math.max(4,9*ArmorEditorView.pixel()));}
     private int face(double x,double y){var ray=view.ray(x,y);if(ray==null)return -1;var hit=topology.face(ray[0],ray[1]);return hit!=null&&view.visible(view.project(hit.point()))?hit.triangle():-1;}
-    private void cancelGesture(){dragAxis=-1;looking=panning=marquee=pendingClick=linkDragging=false;linkSource=-1;pressedEdge=null;pressedFace=-1;cameraMouse.release();}
+    private void cancelGesture(){dragAxis=-1;panPending=marquee=pendingClick=linkDragging=false;linkSource=-1;pressedEdge=null;pressedFace=-1;cameraMouse.release();}
+    private boolean movedFromPress(double x,double y){return Math.hypot(x-startX,y-startY)>3*ArmorEditorView.pixel();}
     @Override public void mouseMoved(double x,double y){if(cameraMouse.active())return;pointerX=x;pointerY=y;super.mouseMoved(x,y);}
     @Override public boolean mouseClicked(double x,double y,int button){
         if(faceSavePrompt.mouseClicked(x,y,button))return true;
-        if (cameraMouse.active()) return true;
+        if (cameraMouse.active() || panPending) return true;
         pointerX=x;pointerY=y;if(!canvas(x,y))return super.mouseClicked(x,y,button);setFocused(null);coordinateSession=false;
-        if(button==1||button==2){cancelGesture();looking=button==1;panning=button==2;cameraMouse.grab(button,x,y);return true;}
+        if(button==GLFW.GLFW_MOUSE_BUTTON_RIGHT){cancelGesture();cameraMouse.grab(button,x,y);return true;}
+        if(button==GLFW.GLFW_MOUSE_BUTTON_MIDDLE){
+            cancelGesture();
+            startX=x;startY=y;
+            panPending=true;
+            return true;
+        }
         if(button!=0||!editable())return true;
         int point=mode==ArmorEditorSelection.Mode.VERTEX?vertex(x,y):-1;
         if(point>=0){beginClick(x,y);linkSource=point;return true;}
@@ -387,14 +392,22 @@ public final class ArmorMeshScreen extends Screen implements MenuAccess<ArmorMes
         if(faceSavePrompt.active())return true;
         if (cameraMouse.active()) {
             if (cameraMouse.owns(button)) {
-                if (looking) view.look(dx,dy);
-                else if (panning) view.pan(dx,dy);
+                if (button==GLFW.GLFW_MOUSE_BUTTON_MIDDLE) view.pan(dx,dy);
+                else view.look(dx,dy);
+            }
+            return true;
+        }
+        if (panPending) {
+            if (button==GLFW.GLFW_MOUSE_BUTTON_MIDDLE && movedFromPress(x,y)) {
+                panPending=false;
+                cameraMouse.grab(button,startX,startY);
+                view.pan(x-startX,y-startY);
             }
             return true;
         }
         pointerX=x;pointerY=y;
         if(pendingClick&&editable()){
-            boolean moved=Math.hypot(x-startX,y-startY)>3*ArmorEditorView.pixel();
+            boolean moved=movedFromPress(x,y);
             if(linkSource>=0&&!linkControl&&!marquee){linkDragging|=moved;return true;}
             marquee|=moved;if(marquee)updateMarquee(x,y);return true;
         }
@@ -417,6 +430,13 @@ public final class ArmorMeshScreen extends Screen implements MenuAccess<ArmorMes
     @Override public boolean mouseReleased(double x,double y,int button){
         if(faceSavePrompt.active())return true;
         if(cameraMouse.active()){if(cameraMouse.owns(button))cancelGesture();return true;}
+        if (panPending) {
+            if (button==GLFW.GLFW_MOUSE_BUTTON_MIDDLE) {
+                if (!movedFromPress(x,y)) view.resetSpeed();
+                cancelGesture();
+            }
+            return true;
+        }
         if(button==0&&pendingClick){
             if(marquee){updateMarquee(x,y);cancelGesture();return true;}
             if(linkDragging&&linkSource>=0){int source=linkSource,target=vertex(x,y);if(target>=0&&target!=source&&editable())try{var next=document.connect(new EditableArmorMesh.Edge(source,target));remember();document=next;changed(true);}catch(IllegalArgumentException ex){status=tr("error.edge");}cancelGesture();return true;}
@@ -428,11 +448,11 @@ public final class ArmorMeshScreen extends Screen implements MenuAccess<ArmorMes
         }
         cancelGesture();return super.mouseReleased(x,y,button);
     }
-    @Override public boolean mouseScrolled(double x,double y,double horizontal,double vertical){if(faceSavePrompt.active())return true;if(cameraMouse.active()||canvas(x,y)){view.dolly(vertical);return true;}return super.mouseScrolled(x,y,horizontal,vertical);}
+    @Override public boolean mouseScrolled(double x,double y,double horizontal,double vertical){if(faceSavePrompt.active())return true;if(cameraMouse.active()||canvas(x,y)){view.adjustSpeed(vertical);return true;}return super.mouseScrolled(x,y,horizontal,vertical);}
     @Override public boolean keyPressed(int key,int scan,int mods){
         if(faceSavePrompt.keyPressed(key,scan,mods))return true;
         if(key==GLFW.GLFW_KEY_ESCAPE){onClose();return true;}
-        if(cameraMouse.active()&&view.key(key,scan,true))return true;
+        if((cameraMouse.active()||dragAxis>=0)&&view.key(key,scan,true))return true;
         if(getFocused() instanceof EditBox)return super.keyPressed(key,scan,mods);
         boolean control=hasControlDown()||(mods&GLFW.GLFW_MOD_CONTROL)!=0;
         if(control&&key==GLFW.GLFW_KEY_Z){history(hasShiftDown()||(mods&GLFW.GLFW_MOD_SHIFT)!=0);return true;}
@@ -448,7 +468,13 @@ public final class ArmorMeshScreen extends Screen implements MenuAccess<ArmorMes
     private void cycleSelection(){
         int id;
         switch(mode){
-            case VERTEX->{id=selection.isEmpty()?0:(selection.getLast()+1)%document.vertices().size();clearSelection();selection.add(id);}
+            case VERTEX->{
+                int size=document.vertices().size(),last=selection.isEmpty()?-1:selection.getLast();
+                for(int step=1;step<=size;step++){
+                    id=(last+step)%size;
+                    if(document.editableVertex(id)){clearSelection();selection.add(id);break;}
+                }
+            }
             case EDGE->{if(displayEdges.isEmpty())return;id=selectedEdges.isEmpty()?0:(displayEdges.indexOf(selectedEdges.getLast())+1)%displayEdges.size();clearSelection();selectedEdges.add(displayEdges.get(id));}
             case FACE->{if(document.triangles().isEmpty())return;id=selectedFaces.isEmpty()?0:(selectedFaces.getLast()+1)%document.triangles().size();clearSelection();selectedFaces.addAll(topology.patch(id));}
         }

@@ -1,6 +1,5 @@
 package com.hooya.stabilizedturret.content.loader;
 
-import com.hooya.stabilizedturret.registry.ModBlockEntities;
 import com.mojang.serialization.MapCodec;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -71,7 +70,7 @@ public class MzLoaderBlock extends BaseEntityBlock {
             InteractionHand hand,
             BlockHitResult hit
     ) {
-        if (!LoaderAmmunition.isSupported(stack)) {
+        if (MzAmmo.of(stack) == null) {
             return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
         }
         if (!level.isClientSide && level.getBlockEntity(pos) instanceof MzLoaderBlockEntity be) {
@@ -115,6 +114,6 @@ public class MzLoaderBlock extends BaseEntityBlock {
     public <T extends BlockEntity> BlockEntityTicker<T> getTicker(
             Level level, BlockState state, BlockEntityType<T> type) {
         return level.isClientSide ? null
-                : createTickerHelper(type, ModBlockEntities.MZ_LOADER.get(), MzLoaderBlockEntity::serverTick);
+                : createTickerHelper(type, MzLoaderBlockEntity.typeFor(state), MzLoaderBlockEntity::serverTick);
     }
 }

@@ -3,6 +3,7 @@ package com.hooya.stabilizedturret.content.controller;
 import java.util.*;
 import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /** Presentation-only coast. Only confirmed measurements refresh its clock. */
 public final class RadarContactMemory<K, T> {
@@ -44,6 +45,12 @@ public final class RadarContactMemory<K, T> {
     }
 
     public boolean isRemembered(K id) { return entries.containsKey(id) && !measured.contains(id); }
+    public void forget(Set<K> ids) {
+        if (entries.keySet().removeAll(ids)) input = null;
+    }
+    public void forgetMatching(Predicate<T> predicate) {
+        if (entries.values().removeIf(entry -> predicate.test(entry.measurement()))) input = null;
+    }
     public int size() { return entries.size(); }
     public void clear() { entries.clear(); measured = Set.of(); input = null; output = List.of(); tick = Long.MIN_VALUE; }
 

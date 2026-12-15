@@ -2,9 +2,15 @@
 gradle.projectsEvaluated {
     def p=rootProject
     def classic=p.providers.gradleProperty('classicArmorSelectionSmoke').getOrElse('false').toBoolean()
+    def groupDepth=p.providers.gradleProperty('groupArmorPreviewDepthSmoke').getOrElse('false').toBoolean()
+    def worldDepth=p.providers.gradleProperty('worldArmorVertexDepthSmoke').getOrElse('false').toBoolean()
+    def faceAppearance=p.providers.gradleProperty('faceAppearanceSmoke').getOrElse('false').toBoolean()
     p.runs.client {
-        systemProperty 'create_fire_control.armorSelectionSmoke', (!classic).toString()
-        systemProperty 'create_fire_control.classicArmorSelectionSmoke', classic.toString()
+        systemProperty 'create_fire_control.armorSelectionSmoke', (!classic && !groupDepth && !worldDepth && !faceAppearance).toString()
+        systemProperty 'create_fire_control.classicArmorSelectionSmoke', (classic && !groupDepth && !worldDepth && !faceAppearance).toString()
+        systemProperty 'create_fire_control.groupArmorPreviewDepthSmoke', groupDepth.toString()
+        systemProperty 'create_fire_control.worldArmorVertexDepthSmoke', worldDepth.toString()
+        systemProperty 'create_fire_control.faceAppearanceSmoke', faceAppearance.toString()
     }
     def runDir=p.layout.projectDirectory.dir(p.providers.gradleProperty('runRoot').getOrElse('run/armor-editor-selection')).dir('client').asFile
     p.tasks.named('runClient').configure {
@@ -15,7 +21,8 @@ gradle.projectsEvaluated {
         }
         doLast {
             def log=new File(runDir,'logs/latest.log')
-            if(!log.isFile() || !log.getText('UTF-8').contains(classic?'CLASSIC_ARMOR_SELECTION_PASS:':'ARMOR_SELECTION_PASS:'))throw new GradleException('Armor selection checks failed: '+log)
+            def expected=faceAppearance?'ARMOR_FACE_APPEARANCE_PASS:':worldDepth?'WORLD_ARMOR_VERTEX_DEPTH_PASS:':groupDepth?'GROUP_ARMOR_PREVIEW_DEPTH_PASS:':classic?'CLASSIC_ARMOR_SELECTION_PASS:':'ARMOR_SELECTION_PASS:'
+            if(!log.isFile() || !log.getText('UTF-8').contains(expected))throw new GradleException('Armor selection checks failed: '+log)
         }
     }
 }

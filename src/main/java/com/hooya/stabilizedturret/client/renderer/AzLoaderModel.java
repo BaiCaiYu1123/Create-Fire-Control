@@ -7,7 +7,6 @@ import software.bernie.geckolib.animation.AnimationState;
 import software.bernie.geckolib.model.GeoModel;
 
 public class AzLoaderModel extends GeoModel<AzLoaderBlockEntity> {
-    private static final float CAROUSEL_BIND_ROTATION = (float) Math.toRadians(15.0F);
     public static final double CENTER_X = 0.0;
     public static final double CENTER_Z = 0.0;
 
@@ -54,6 +53,13 @@ public class AzLoaderModel extends GeoModel<AzLoaderBlockEntity> {
     }
 
     @Override
+    public void handleAnimations(AzLoaderBlockEntity loader, long id, AnimationState<AzLoaderBlockEntity> state,
+                                 float partialTick) {
+        loader.sampleAnimationTime(partialTick);
+        super.handleAnimations(loader, id, state, partialTick);
+    }
+
+    @Override
     public void setCustomAnimations(AzLoaderBlockEntity animatable, long instanceId,
                                     AnimationState<AzLoaderBlockEntity> animationState) {
         super.setCustomAnimations(animatable, instanceId, animationState);
@@ -65,21 +71,11 @@ public class AzLoaderModel extends GeoModel<AzLoaderBlockEntity> {
             // Casings are permanent carousel geometry and do not represent inventory.
             getBone(CASING_BONES[i]).ifPresent(bone -> bone.setHidden(false));
         }
-        // The animated child owns the current 15-degree step. Once a cycle finishes,
-        // wheelIndex advances while GeckoLib may still be resetting that child from its
-        // final keyframe to the bind pose. Compensate with the parent so their combined
-        // rotation stays constant instead of briefly double-stepping and rolling back.
+        // Compensate for the authored track on the child so the total angle
+        // follows the chosen slot and the shortest direction on every frame.
         getBone("Artillery shell placement position").ifPresent(carousel ->
-                getBone("AZ_carousel_offset").ifPresent(offset -> {
-                    float completedSteps = (float) Math.toRadians(
-                            animatable.getWheelIndex() * 15.0F);
-                    if (animatable.isBusy()) {
-                        offset.setRotY(completedSteps);
-                    } else {
-                        float desiredRestRotation = CAROUSEL_BIND_ROTATION + completedSteps;
-                        offset.setRotY(desiredRestRotation - carousel.getRotY());
-                    }
-                }));
+                getBone("AZ_carousel_offset").ifPresent(offset -> offset.setRotY(
+                        (float) Math.toRadians(animatable.carouselRotationDegrees()) - carousel.getRotY())));
 
         // Every carousel slot has two permanent tray bones. Their numeric suffixes
         // are 2..25 in this converted model (slot 1 happens to use suffix 4).
@@ -90,7 +86,7 @@ public class AzLoaderModel extends GeoModel<AzLoaderBlockEntity> {
                     bone -> bone.setHidden(false));
         }
 
-        if (!animatable.isBusy()) {
+        if (!animatable.isAnimationPlaying()) {
             // The ammunition animation ends with its casing far from the rack and nearly
             // zero-sized. GeckoLib normally interpolates that bone back, making the spent
             // casing fly in from a distance. Restore all ammo bones atomically while idle.

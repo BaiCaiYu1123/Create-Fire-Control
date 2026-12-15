@@ -73,31 +73,29 @@ public final class InfraredTargeting {
         public Vec3 rangeCenter() {
             return aircraftOrigin.add(aircraftForward.scale(InfraredGeometry.RANGE * InfraredGeometry.GIMBAL_COS));
         }
-        /**
-         * A finite circular HUD angle guide, separate from the physical hemisphere.
-         * Its centre moves with the aircraft axis in the current camera basis;
-         * a 90-degree look places that axis one guide radius from screen centre.
-         * Oblique views enlarge the guide using a bounded half-angle scale.
-         * The public WT scripts establish circular drawing, not this angular mapping.
-         */
+        /** Project the aircraft axis at infinity. Camera position and ring size cannot move the nose. */
+        public @Nullable Vec3 noseHudPoint() {
+            double depth = aircraftForward.dot(forward);
+            if (depth <= 1e-4) return null;
+            double focal = InfraredGeometry.HEIGHT * .5 / halfTanY;
+            return new Vec3(InfraredGeometry.WIDTH * .5 + aircraftForward.dot(right) * focal / depth,
+                    InfraredGeometry.HEIGHT * .5 - aircraftForward.dot(up) * focal / depth, 0);
+        }
+
         public @Nullable Vec3 rangeHudCircle() {
-            double x = aircraftForward.dot(right), y = aircraftForward.dot(up), z = aircraftForward.dot(forward);
-            // No forward-hemisphere direction can appear in this camera frustum.
-            if (z + halfTanY * (Math.abs(y) + aspect * Math.abs(x)) < -1e-8) return null;
-            // sec(viewAngle / 2): continuous at the nose and symmetric in yaw/pitch.
-            // Cap the display magnification at 4x before the rear-view singularity.
-            double viewScale = 1 / Math.sqrt(Math.max(1.0 / 16, (1 + Math.clamp(z, -1, 1)) * .5));
-            double radius = InfraredGeometry.RADIUS * InfraredGeometry.HUD_REFERENCE_HALF_TAN_Y / halfTanY * viewScale;
-            double transverse = Math.hypot(x, y);
-            double scale = transverse < 1e-12 ? 0 : radius * Math.atan2(transverse, z) / (Math.PI * .5 * transverse);
-            return new Vec3(InfraredGeometry.WIDTH * .5 + x * scale, InfraredGeometry.HEIGHT * .5 - y * scale, radius);
+            Vec3 nose = noseHudPoint();
+            if (nose == null) return null;
+            // Grow the guide as the nose moves off axis, keeping the near rim visible in a side view.
+            double offset = Math.hypot(nose.x - InfraredGeometry.WIDTH * .5, nose.y - InfraredGeometry.HEIGHT * .5);
+            double frontal = InfraredGeometry.RADIUS * InfraredGeometry.HUD_REFERENCE_HALF_TAN_Y / halfTanY;
+            return new Vec3(nose.x, nose.y, Math.hypot(frontal, offset));
         }
         /** Keep the visible centre inside both the circular guide and the physical hemisphere. */
         public @Nullable Vec3 limitSeeker(double x, double y) {
             Vec3 circle = rangeHudCircle();
-            if (circle == null) return null;
             Vec3 point = limitPhysicalSeeker(x, y);
-            if (point == null) return null;
+            // Looking past the nose projection must not disable the visible portion of the hemisphere.
+            if (point == null || circle == null) return point;
             double dx = point.x - circle.x, dy = point.y - circle.y, length = Math.hypot(dx, dy);
             if (length > circle.z) {
                 point = limitPhysicalSeeker(circle.x + dx * circle.z / length, circle.y + dy * circle.z / length);

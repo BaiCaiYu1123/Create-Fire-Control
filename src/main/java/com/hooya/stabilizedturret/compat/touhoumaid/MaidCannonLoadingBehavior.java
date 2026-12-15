@@ -133,7 +133,7 @@ final class MaidCannonLoadingBehavior extends Behavior<EntityMaid> {
             lookAtWorld(maid, candidate.breechWorldCenter());
             if (!wasOpen) {
                 MaidLoadingAnimationSync.playBreechSound(
-                        maid, candidate.breechWorldCenter(), true);
+                        maid, candidate, true);
             }
             maid.swing(InteractionHand.MAIN_HAND);
             MaidLoadingAnimationSync.start(maid);
@@ -241,7 +241,7 @@ final class MaidCannonLoadingBehavior extends Behavior<EntityMaid> {
         boolean accepted = target.closeBreech();
         if (accepted && wasOpen) {
             MaidLoadingAnimationSync.playBreechSound(
-                    maid, target.breechWorldCenter(), false);
+                    maid, target, false);
         }
         return accepted;
     }

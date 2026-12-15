@@ -22,6 +22,7 @@ import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.MobCategory;
 import net.minecraft.world.entity.player.Player;
@@ -100,14 +101,23 @@ public final class CustomBearings {
         MENUS.register(bus);
         bus.addListener(CustomBearingMenu::registerPayloads);
         bus.addListener((FMLCommonSetupEvent event) -> event.enqueueWork(() -> {
-            if (ModList.get().isLoaded(FLIGHT_CONTROL_MOD_ID)) CustomBearingFlightController.install();
+            if (ModList.get().isLoaded(FLIGHT_CONTROL_MOD_ID)) {
+                try {
+                    CustomBearingFlightController.install();
+                    StabilizedTurret.LOGGER.debug("Enabled Flight Control integration for custom bearings");
+                } catch (NoSuchMethodException | IllegalAccessException | LinkageError incompatibleApi) {
+                    StabilizedTurret.LOGGER.warn(
+                            "Flight Control's external bearing API is unavailable; using standalone custom bearings ({})",
+                            incompatibleApi.toString());
+                }
+            }
             if (ModList.get().isLoaded("sable_schematic_api")) CustomBearingBlueprints.register();
         }));
         NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, CustomBearings::join);
         NeoForge.EVENT_BUS.addListener(CustomBearings::leave);
         NeoForge.EVENT_BUS.addListener(CustomBearings::observePhysicalRemovals);
         SableEventPlatform.INSTANCE.onPhysicsTick((system, timeStep) -> {
-            for (var bearing : loaded(system.getLevel())) bearing.assembly.physicsTick(system);
+            for (var bearing : loaded(system.getLevel())) bearing.assembly.physicsTick(system, timeStep);
         });
     }
 
@@ -198,7 +208,14 @@ public final class CustomBearings {
 
     public static boolean wantsEditor(Player player) {
         return player.isShiftKeyDown() && player.mayBuild() && !player.isSpectator()
-                && !holdsGlue(player) && !holdsToolGun(player);
+                && !holdsGlue(player) && !holdsToolGun(player) && wrenchRemovalHand(player) == null;
+    }
+
+    @Nullable
+    public static InteractionHand wrenchRemovalHand(Player player) {
+        if (!player.isShiftKeyDown() || !player.mayBuild() || player.isSpectator()) return null;
+        if (AllItems.WRENCH.isIn(player.getMainHandItem())) return InteractionHand.MAIN_HAND;
+        return AllItems.WRENCH.isIn(player.getOffhandItem()) ? InteractionHand.OFF_HAND : null;
     }
 
     public static boolean holdsToolGun(Player player) {

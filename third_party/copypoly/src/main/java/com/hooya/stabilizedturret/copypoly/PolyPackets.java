@@ -35,7 +35,7 @@ public final class PolyPackets {
         public Type<Result> type() {return TYPE;}
     }
     public static void register(RegisterPayloadHandlersEvent event) {
-        var r=event.registrar("9");
+        var r=event.registrar("10");
         r.playToClient(Result.TYPE,Result.CODEC,(p,c)->clientResult.accept(p));
         r.playToServer(Apply.TYPE,Apply.CODEC,(p,c)->{
             if (!(c.player() instanceof ServerPlayer sp)) return;
@@ -50,8 +50,19 @@ public final class PolyPackets {
         if (be.revision()!=p.revision || menu.revision!=p.revision) return "changed";
         if (!be.tryBeginEdit()) return "busy";
         try {
-            if(p.graph.length>0)be.setDocument(PolyShape.fromPacked(p.graph),p.confirmed);
-            else be.setPoly(Polyhedron.fromPacked(p.points,p.faces));
+            if(p.graph.length>0){
+                var draft=PolyShape.fromPacked(p.graph);
+                var current=be.document();
+                var baseline=current.normalizeDrawnEdges();
+                if (draft.sameMesh(baseline) && !draft.equals(baseline)) {
+                    if (!draft.sameMesh(current)) draft=current.withProjectedMaterials(draft.materialStrokes(net.minecraft.world.phys.Vec3.ZERO),
+                        draft.appearanceSurfaces(net.minecraft.world.phys.Vec3.ZERO),net.minecraft.world.phys.Vec3.ZERO);
+                    be.stageMaterialDocument(draft);
+                    be.publishMaterialChange();
+                } else if (!draft.equals(current) || p.confirmed) {
+                    be.setDocument(draft,p.confirmed);
+                }
+            } else be.setPoly(Polyhedron.fromPacked(p.points,p.faces));
             return "";
         } catch (IllegalArgumentException ex) {
             return ex.getMessage();

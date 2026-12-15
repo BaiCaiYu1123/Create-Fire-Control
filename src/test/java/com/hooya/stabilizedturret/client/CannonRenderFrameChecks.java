@@ -19,6 +19,7 @@ public final class CannonRenderFrameChecks {
         interpolationClockDistinguishesRepeatedPoses();
         cachedFaceUsesCurrentRenderedLaunch();
         cachedLodUsesCurrentRenderedLaunch();
+        reticleCrossesDepthEdges();
         compensatedSightRetainsMeasuredTrackingError();
         compensationTransitionsFollowIndependentRenderedAxes();
         skySightDoesNotBecomeAGroundImpact();
@@ -56,6 +57,52 @@ public final class CannonRenderFrameChecks {
                     "real forward/reverse projectile inheritance remains visible in the HUD");
         }
         System.out.printf("PASS: render-time muzzle frame error %.12f blocks; stale 16x marker %.3f pixels; compensation removed from measured sight, tracking errors preserved, sky uses a direction ray%n",maximum,oldMaximum);
+    }
+
+    private static void reticleCrossesDepthEdges() {
+        Vec3 camera = new Vec3(120, 73, -500);
+        Vec3 sky = camera.add(0, 0, 1_000_000);
+        Vec3 wall = camera.add(1, 2, 20);
+        Vec3 late = sky.lerp(wall, .99).subtract(camera);
+        require(late.y / late.z < .001, "world interpolation hides almost the entire screen delta until the end");
+        require(ReticleDepthTransition.packetPoint(sky, wall, .01F, camera).equals(wall),
+                "the HUD gets the near sample immediately for a single projected transition");
+        require(ReticleDepthTransition.packetPoint(sky, wall, .5F, null).equals(sky.lerp(wall, .5)),
+                "raw marker consumers keep tick interpolation");
+        Vec3 next = wall.add(1, -1, 1);
+        require(ReticleDepthTransition.packetPoint(wall, next, .5F, camera).equals(wall.lerp(next, .5)),
+                "ordinary packet motion still interpolates");
+
+        for (int fps : new int[]{30, 60, 144, 240}) {
+            for (double far : new double[]{200, 48_000, 1_000_000}) {
+                var marker = new ReticleDepthTransition();
+                marker.update(0, 0, far, 0);
+                double last = 0;
+                for (int frame = 1; frame <= Math.ceil(fps * .1); frame++) {
+                    long now = Math.round(frame * 1e9 / fps);
+                    marker.update(.05, -.1, 20, now);
+                    double fraction = -marker.y() / .1;
+                    require(fraction > last && fraction <= 1 && fraction - last < .49,
+                            "no single-frame snap or overshoot at " + fps + " FPS");
+                    require(Math.abs(marker.x() - .05 * fraction) < 1e-12, "same progress on both axes");
+                    double t = Math.min(1, now / 1e8);
+                    require(Math.abs(fraction - t * t * (3 - 2 * t)) < 1e-12, "frame-rate independent easing");
+                    last = fraction;
+                }
+                require(marker.x() == .05 && marker.y() == -.1, "exact live projection after 100 ms");
+                marker.update(-.4, .25, 21, 120_000_000L);
+                require(marker.x() == -.4 && marker.y() == .25, "normal fast pan has no follow delay");
+            }
+        }
+        var edge = new ReticleDepthTransition();
+        edge.update(0, 0, 12, 0);
+        edge.update(0, -1, 400, 25_000_000);
+        double visible = edge.y();
+        edge.update(0, 0, 12, 35_000_000);
+        require(visible < edge.y() && edge.y() < 0, "reversing at an edge resumes from the visible point");
+        edge.update(0, -.5, 12, 140_000_000);
+        require(edge.y() == -.5, "a render gap drops stale history");
+        System.out.println("PASS: projected reticle depth transitions at 30/60/144/240 FPS, sky, distant blocks, edge reversals and normal pans");
     }
 
     private static void compensatedSightRetainsMeasuredTrackingError() {

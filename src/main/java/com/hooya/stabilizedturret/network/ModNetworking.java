@@ -6,11 +6,22 @@ import net.neoforged.fml.ModList;
 
 public final class ModNetworking {
     public static void register(RegisterPayloadHandlersEvent event) {
-        // Controller settings and live radar packets carry separate limits and search angles.
-        PayloadRegistrar registrar = event.registrar("81");
+        PayloadRegistrar registrar = event.registrar("86");
+        registrar.versioned("91").playBidirectional(MzSettingsPayload.TYPE, MzSettingsPayload.CODEC,
+                new net.neoforged.neoforge.network.handling.DirectionalPayloadHandler<>(
+                        (packet, context) -> com.hooya.stabilizedturret.client.MzSettingsScreen.open(packet),
+                        MzSettingsPayload::apply));
+        registrar.optional().playBidirectional(MountEditorPayload.TYPE, MountEditorPayload.CODEC,
+            new net.neoforged.neoforge.network.handling.DirectionalPayloadHandler<>(
+                (packet, context) -> com.hooya.stabilizedturret.client.MountEditorScreen.open(packet),
+                (packet, context) -> {
+                    if (context.player() instanceof net.minecraft.server.level.ServerPlayer player)
+                        com.hooya.stabilizedturret.content.magazine.MountEditor.apply(player, packet);
+                }));
         registrar.playToClient(ArmorMeshSnapshotPayload.TYPE,ArmorMeshSnapshotPayload.STREAM_CODEC,ArmorMeshSnapshotPayload::handle);
         registrar.playToServer(ApplyArmorMeshPayload.TYPE,ApplyArmorMeshPayload.STREAM_CODEC,ApplyArmorMeshPayload::handle);
         registrar.playToServer(ApplyArmorGroupPayload.TYPE,ApplyArmorGroupPayload.CODEC,ApplyArmorGroupPayload::handle);
+        registrar.playToServer(EditArmorGroupPayload.TYPE,EditArmorGroupPayload.CODEC,EditArmorGroupPayload::handle);
         registrar.playToServer(ArmorBlueprintImportPayload.TYPE,ArmorBlueprintImportPayload.CODEC,ArmorBlueprintImportPayload::handle);
         registrar.playToClient(ArmorBlueprintImportPayload.Rejected.TYPE,ArmorBlueprintImportPayload.Rejected.CODEC,
             ArmorBlueprintImportPayload.Rejected::handle);
@@ -36,10 +47,16 @@ public final class ModNetworking {
         registrar.playToServer(StructurePreviewSettingsPayload.TYPE, StructurePreviewSettingsPayload.STREAM_CODEC,
                 StructurePreviewSettingsPayload::handle);
         registrar.playToClient(ScopeAmmoPayload.TYPE, ScopeAmmoPayload.STREAM_CODEC, ScopeAmmoPayload::handle);
+        registrar.optional().playToClient(ScopeAmmoPayload.Selected.TYPE, ScopeAmmoPayload.Selected.STREAM_CODEC,
+                ScopeAmmoPayload.Selected::handle);
+        registrar.optional().playToClient(AmmoSelectionPayload.TYPE, AmmoSelectionPayload.STREAM_CODEC,
+                AmmoSelectionPayload::handle);
         registrar.playToClient(ScopeOrientationPayload.TYPE, ScopeOrientationPayload.STREAM_CODEC,
                 ScopeOrientationPayload::handle);
         registrar.playToClient(WeaponViewPayload.TYPE, WeaponViewPayload.STREAM_CODEC, WeaponViewPayload::handle);
-        registrar.playToClient(InfraredStatePayload.TYPE, InfraredStatePayload.STREAM_CODEC, InfraredStatePayload::handle);
+        registrar.optional().playToClient(WeaponViewPayload.WithRelease.TYPE, WeaponViewPayload.WithRelease.STREAM_CODEC,
+                WeaponViewPayload.WithRelease::handle);
+        registrar.versioned("92").playToClient(InfraredStatePayload.TYPE, InfraredStatePayload.STREAM_CODEC, InfraredStatePayload::handle);
         registrar.playToServer(InfraredFramePayload.TYPE, InfraredFramePayload.STREAM_CODEC, InfraredFramePayload::handle);
         registrar.playToClient(AntiRadiationStatePayload.TYPE, AntiRadiationStatePayload.STREAM_CODEC,
                 AntiRadiationStatePayload::handle);
@@ -49,9 +66,11 @@ public final class ModNetworking {
                 CannonLockLeadPayload::handle);
         registrar.playToClient(MathematicalMissilePayload.TYPE, MathematicalMissilePayload.STREAM_CODEC,
                 MathematicalMissilePayload::handle);
+        registrar.optional().playToClient(MathematicalMissilePayload.CarrierFrame.TYPE,
+                MathematicalMissilePayload.CarrierFrame.STREAM_CODEC, MathematicalMissilePayload.CarrierFrame::handle);
         registrar.playToClient(BombFlightPayload.TYPE, BombFlightPayload.STREAM_CODEC, BombFlightPayload::handle);
         registrar.playToClient(BombSightPayload.TYPE, BombSightPayload.STREAM_CODEC, BombSightPayload::handle);
-        registrar.playToClient(CountermeasureSalvoPayload.TYPE, CountermeasureSalvoPayload.STREAM_CODEC,
+        registrar.versioned("87").playToClient(CountermeasureSalvoPayload.TYPE, CountermeasureSalvoPayload.STREAM_CODEC,
                 CountermeasureSalvoPayload::handle);
         registrar.playToClient(RocketSalvoPayload.TYPE, RocketSalvoPayload.STREAM_CODEC, RocketSalvoPayload::handle);
         registrar.playToServer(SetFireControlInputPayload.TYPE,SetFireControlInputPayload.STREAM_CODEC,SetFireControlInputPayload::handle);
@@ -86,11 +105,11 @@ public final class ModNetworking {
                 MissileImpactRegionPayload.STREAM_CODEC, MissileImpactRegionPayload::handle);
         // This visual-only sync was added after protocol 6 had already shipped.
         // Keep it optional so 0.3.2 and newer protocol-6 peers can still connect.
-        registrar.optional().playToClient(MzLoaderAnimationPayload.TYPE,
+        registrar.versioned("89").optional().playToClient(MzLoaderAnimationPayload.TYPE,
                 MzLoaderAnimationPayload.STREAM_CODEC, MzLoaderAnimationPayload::handle);
-        registrar.optional().playToClient(AzLoaderAnimationPayload.TYPE,
+        registrar.versioned("91").optional().playToClient(AzLoaderAnimationPayload.TYPE,
                 AzLoaderAnimationPayload.STREAM_CODEC, AzLoaderAnimationPayload::handle);
-        registrar.optional().playToClient(Type10LoaderAnimationPayload.TYPE,
+        registrar.versioned("91").optional().playToClient(Type10LoaderAnimationPayload.TYPE,
                 Type10LoaderAnimationPayload.STREAM_CODEC, Type10LoaderAnimationPayload::handle);
         if (ModList.get().isLoaded("touhou_little_maid")) {
             registrar.optional().playToClient(MaidLoadingAnimationPayload.TYPE,
@@ -130,9 +149,9 @@ public final class ModNetworking {
         registrar.playToClient(BindingSessionPayload.TYPE, BindingSessionPayload.STREAM_CODEC, BindingSessionPayload::handle);
         registrar.playToClient(BindingInspectionPayload.TYPE, BindingInspectionPayload.STREAM_CODEC,
                 BindingInspectionPayload::handle);
-        registrar.playToClient(OpenAutoDefenseDisplayPayload.TYPE, OpenAutoDefenseDisplayPayload.STREAM_CODEC,
+        registrar.versioned("88").playToClient(OpenAutoDefenseDisplayPayload.TYPE, OpenAutoDefenseDisplayPayload.STREAM_CODEC,
                 OpenAutoDefenseDisplayPayload::handle);
-        registrar.playToServer(AutoDefenseSettingsPayload.TYPE, AutoDefenseSettingsPayload.STREAM_CODEC,
+        registrar.versioned("88").playToServer(AutoDefenseSettingsPayload.TYPE, AutoDefenseSettingsPayload.STREAM_CODEC,
                 AutoDefenseSettingsPayload::handle);
         registrar.playToServer(ConnectedDisplayPitchOffsetPayload.TYPE,
                 ConnectedDisplayPitchOffsetPayload.STREAM_CODEC,

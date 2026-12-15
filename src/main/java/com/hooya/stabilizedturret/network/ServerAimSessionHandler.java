@@ -7,6 +7,7 @@ import com.hooya.stabilizedturret.content.controller.BindingRef;
 import com.hooya.stabilizedturret.content.controller.BindingSlot;
 import com.hooya.stabilizedturret.content.controller.CannonMountCompat;
 import com.hooya.stabilizedturret.content.controller.RemoteControlTracker;
+import com.hooya.stabilizedturret.content.loader.MzAmmo;
 import com.hooya.stabilizedturret.compat.schematic.SableSchematicGroupCompat;
 import com.hooya.stabilizedturret.compat.synaxis.SynaxisWeldCompat;
 import dev.ryanhcode.sable.Sable;
@@ -53,7 +54,7 @@ public final class ServerAimSessionHandler {
             com.hooya.stabilizedturret.content.controller.AntiRadiationTargeting.clear(previousSeat);
             if (!previousSeat.canUseScope(player)) {
                 previousSeat.closeScope(player);
-                com.hooya.stabilizedturret.content.controller.InfraredTargeting.clear(previousSeat);
+                previousSeat.closeAircraftSeeker();
             }
         }
         if (seatedController == null) {
@@ -274,7 +275,12 @@ public final class ServerAimSessionHandler {
         );
         if (scoped) {
             PacketDistributor.sendToPlayer(player, controller.getScopeOrientation());
-            PacketDistributor.sendToPlayer(player, new ScopeAmmoPayload(controller.getScopeApfsdsReserve()));
+            var ammo = controller.getScopeAmmo();
+            if (player.connection.hasChannel(ScopeAmmoPayload.Selected.TYPE)) {
+                PacketDistributor.sendToPlayer(player, new ScopeAmmoPayload.Selected(ammo));
+            } else {
+                PacketDistributor.sendToPlayer(player, new ScopeAmmoPayload(ammo.type() == MzAmmo.STANDARD ? ammo.remaining() : -1));
+            }
         }
         if (!measuredAimGroups.isEmpty()) {
             AIM_GROUP_ACTIVE.add(player.getUUID());

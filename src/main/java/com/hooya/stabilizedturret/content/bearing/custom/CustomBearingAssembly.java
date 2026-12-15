@@ -60,6 +60,9 @@ final class CustomBearingAssembly {
     private double previousDrivenAngle;
     private boolean relocate;
     private boolean jointLimitsEnabled;
+    private @Nullable AnchorTransition transition;
+
+    private record AnchorTransition(Vector3d current, Vector3d target, Quaterniond frame) {}
 
     CustomBearingAssembly(CustomBearingEntity bearing) {
         this.bearing = bearing;
@@ -226,7 +229,13 @@ final class CustomBearingAssembly {
                 return;
             }
             var control = bearing.fireControl();
-            if (layoutChanged(bearing.settings()) || relocate) {
+            var settings = bearing.settings();
+            // The active joint already follows its parent anchor at a bounded rate. Moving
+            // just this body by teleport would stretch every joint mounted on it.
+            if (!relocate && control.ownsPhysicalJoint() && !frameChanged(settings)) {
+                jointSettings = settings;
+            }
+            if (layoutChanged(settings) || relocate) {
                 control.resetStabilizer();
                 previousDrivenAngle = drivenAngle = bearing.currentAngle();
                 tickPhysical(level, child, drivenAngle);
@@ -287,11 +296,18 @@ final class CustomBearingAssembly {
     }
 
     private boolean layoutChanged(CustomBearingSettings settings) {
-        return jointSettings != null && (!jointSettings.offset().equals(settings.offset())
-                || !jointSettings.pivotOffset().equals(settings.pivotOffset())
-                || !jointSettings.restAngles().equals(settings.restAngles())
+        return frameChanged(settings) || jointSettings != null && !jointSettings.offset().equals(settings.offset());
+    }
+
+    private boolean frameChanged(CustomBearingSettings settings) {
+        return jointSettings != null && (!jointSettings.pivotOffset().equals(settings.pivotOffset())
+                || rotationChanged(settings));
+    }
+
+    private boolean rotationChanged(CustomBearingSettings settings) {
+        return !jointSettings.restAngles().equals(settings.restAngles())
                 || jointSettings.yaw() != settings.yaw() || jointSettings.tilt() != settings.tilt()
-                || jointSettings.axisTwist() != settings.axisTwist());
+                || jointSettings.axisTwist() != settings.axisTwist();
     }
 
     private boolean tickPhysical(ServerLevel level, ServerSubLevel child, double angle) {
@@ -322,8 +338,11 @@ final class CustomBearingAssembly {
                 || parent != jointParent || child != jointChild || layoutChanged || relocate || jointLimitsEnabled != limitsEnabled;
         var childFrame = settings.restRotation().conjugate().mul(frame);
         if (rebuild) {
+            boolean reposition = relocate || layoutChanged && (rotationChanged(settings)
+                    || !bearing.isFireControlBound() && hinge != null);
             removeHinge();
-            if (layoutChanged || relocate) {
+            var anchor = vector(parentPivot);
+            if (reposition) {
                 Quaterniond orientation = settings.structureRotation(bearing.facing(), angle);
                 Vec3 restCenter = vec(child.logicalPose().rotationPoint()).subtract(shift).subtract(bearingCenter);
                 var localDestination = vector(settings.transform(restCenter, bearing.facing(), orientation).add(bearingCenter));
@@ -339,14 +358,24 @@ final class CustomBearingAssembly {
                             pipeline.getAngularVelocity(parent, new Vector3d()));
                 }
                 system.updatePose(child);
+            } else {
+                // A saved assembly or a released servo may still be travelling to its offset.
+                // Start at the solved pivot so reattaching cannot consume the whole gap at once.
+                var current = child.logicalPose().transformPosition(vector(childPivot));
+                if (parent != null) parent.logicalPose().transformPositionInverse(current);
+                if (!current.isFinite() || parent != null && !parent.getPlot().contains(current)) return false;
+                if (current.distanceSquared(anchor) > 1e-6) {
+                    transition = new AnchorTransition(current, anchor, frame);
+                    anchor = current;
+                }
             }
-            if (!limitsEnabled && settings.restAngles().equals(Vec3.ZERO)) {
+            if (transition == null && !limitsEnabled && settings.restAngles().equals(Vec3.ZERO)) {
                 var normal = vector(axis);
                 hinge = pipeline.addConstraint(parent, child, new RotaryConstraintConfiguration(
                         vector(parentPivot), vector(childPivot), normal, normal));
             } else {
                 // The same five rotary locks with explicit frames or optional angle stops.
-                hinge = BearingHinge.create(pipeline, parent, child, vector(parentPivot), vector(childPivot), frame, childFrame);
+                hinge = BearingHinge.create(pipeline, parent, child, anchor, vector(childPivot), frame, childFrame);
             }
             if (hinge == null || !hinge.isValid()) return false;
             hinge.setContactsEnabled(false);
@@ -365,9 +394,16 @@ final class CustomBearingAssembly {
         return true;
     }
 
-    void physicsTick(SubLevelPhysicsSystem system) {
+    void physicsTick(SubLevelPhysicsSystem system, double timeStep) {
+        if (bearing.isFireControlBound()) bearing.fireControl().applyPending(system.getLevel());
         if (hinge == null || !hinge.isValid() || jointChild == null || jointChild.isRemoved() || jointChild.getMassTracker().isInvalid()
                 || jointParent != null && (jointParent.isRemoved() || jointParent.getMassTracker().isInvalid())) return;
+        if (transition != null && hinge instanceof GenericConstraintHandle generic) {
+            boolean reached = BearingHinge.advanceAnchor(transition.current, transition.target, timeStep);
+            generic.setFrame1(transition.current, transition.frame);
+            system.getPipeline().wakeUp(jointChild);
+            if (reached) transition = null;
+        }
         double childInertia = projectedInertia(jointChild.getMassTracker(), jointChildAxis);
         double parentInertia = jointParent == null ? 0 : projectedInertia(jointParent.getMassTracker(), jointParentAxis);
         double inertia = Math.max(10, Math.max(childInertia, parentInertia));
@@ -395,6 +431,7 @@ final class CustomBearingAssembly {
     void removeHinge() {
         if (hinge != null && hinge.isValid()) hinge.remove();
         hinge = null;
+        transition = null;
         jointChild = null;
         jointParent = null;
     }

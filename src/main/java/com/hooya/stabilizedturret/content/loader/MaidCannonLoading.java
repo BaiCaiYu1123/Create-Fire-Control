@@ -479,6 +479,11 @@ public final class MaidCannonLoading {
             return cannon.breechWorldCenter();
         }
 
+        public boolean usesMediumBreechSound() {
+            return cannon.breech.getBlockState().is(
+                    com.hooya.stabilizedturret.registry.ModCbcContent.MEDIUM_CANNON_BREECH.get());
+        }
+
         public boolean isBreechOpen() {
             return cannon.valid(false)
                     && Boolean.TRUE.equals(invokeNoArg(cannon.breech, "isOpen"));

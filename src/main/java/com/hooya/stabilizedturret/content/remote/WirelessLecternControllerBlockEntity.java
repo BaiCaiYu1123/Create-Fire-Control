@@ -18,8 +18,6 @@ public final class WirelessLecternControllerBlockEntity extends BlockEntity {
     private ItemStack controller = ItemStack.EMPTY;
     private UUID user;
     private Set<String> visualPressed = Set.of();
-    private boolean animationInitialized, animationUsing;
-    private double animationFrom, animationChangedAt;
 
     public WirelessLecternControllerBlockEntity(BlockPos pos, BlockState state) {
         super(ModBlockEntities.WIRELESS_LECTERN_CONTROLLER.get(), pos, state);
@@ -27,18 +25,6 @@ public final class WirelessLecternControllerBlockEntity extends BlockEntity {
     public ItemStack controller() { return controller; }
     public boolean inUse() { return user != null; }
     public Set<String> visualPressed() { return visualPressed; }
-    /** Presentation state is transient; packets containing held keys keep the current transition. */
-    public double animationTime(double clock,double length) {
-        if (!animationInitialized) {
-            animationInitialized = true; animationUsing = inUse();
-            animationFrom = length; animationChangedAt = clock;
-        }
-        double time = Math.clamp(animationFrom + (animationUsing ? -1 : 1) * (clock-animationChangedAt)/20,0,length);
-        if (animationUsing != inUse()) {
-            animationUsing = inUse(); animationFrom = time; animationChangedAt = clock;
-        }
-        return time;
-    }
 
     public void setController(ItemStack stack) {
         if (level != null && !level.isClientSide) ControllerSessions.stopLectern(level, worldPosition);

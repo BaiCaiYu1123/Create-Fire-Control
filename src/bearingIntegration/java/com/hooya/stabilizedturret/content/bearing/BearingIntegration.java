@@ -58,6 +58,7 @@ import java.util.stream.Collectors;
 public final class BearingIntegration {
     private static final boolean ISOLATED_CARRIER_STAFF = Boolean.getBoolean("create_fire_control.isolatedCarrierStaff");
     private static final boolean FINITE_AIM_TRANSITIONS = Boolean.getBoolean("create_fire_control.finiteAimTransitions");
+    private static final boolean HEAD_AIM_DEPTH_SWITCH = Boolean.getBoolean("create_fire_control.headAimDepthSwitch");
     private static final boolean FINITE_LIMIT_TRANSITIONS = Boolean.getBoolean("create_fire_control.finiteLimitTransitions");
     private static final boolean AIM_EDGE_CASES = Boolean.getBoolean("create_fire_control.aimEdgeCases");
     private static final StringBuilder edgeReport = new StringBuilder("age,turret,sky,pitch_deg,relative_yaw_rate,relative_pitch_rate,held_yaw_step,held_pitch_step,carrier_angle,pitch_world_error\n");
@@ -75,7 +76,16 @@ public final class BearingIntegration {
     private static java.util.Map<UUID, ArticulatedServoPredictor.BodyState> finitePrediction = java.util.Map.of();
     private static final java.util.Map<UUID, Vector3d> finiteAzimuthFrames = new java.util.HashMap<>();
     private static double finiteAzimuthFrameChange;
-    private static final boolean FINITE_CARRIER_AIM = FINITE_LIMIT_TRANSITIONS || FINITE_AIM_TRANSITIONS || Boolean.getBoolean("create_fire_control.finiteCarrierAim");
+    private static final boolean FINITE_CARRIER_AIM = FINITE_LIMIT_TRANSITIONS || FINITE_AIM_TRANSITIONS
+            || HEAD_AIM_DEPTH_SWITCH || Boolean.getBoolean("create_fire_control.finiteCarrierAim");
+    private static final int DEPTH_SWEEP_START = 110, DEPTH_SWEEP_END = 130, DEPTH_PITCH_START = 160;
+    private static final Vec3 DEPTH_SWEEP_RAY = new Vec3(0.80, 0.30, -0.55).normalize();
+    private static final Vec3 DEPTH_PITCH_RAY = new Vec3(DEPTH_SWEEP_RAY.x, 1.0, DEPTH_SWEEP_RAY.z).normalize();
+    private static final StringBuilder depthTrace = new StringBuilder(
+            "age,axis,range,dt,operator_deg_s,physical_deg_s,pose_deg_s,aim_error_deg,plan\n");
+    private static final HeadAimDepthAxis[] depthAxes = {new HeadAimDepthAxis(), new HeadAimDepthAxis(),
+            new HeadAimDepthAxis(), new HeadAimDepthAxis()};
+    private static int depthRange;
     private static final boolean FINITE_SUPPORT_BEFORE_HINGES = Boolean.getBoolean("create_fire_control.finiteSupportBeforeHinges");
     private static final boolean FINITE_REBASE_SUPPORT = Boolean.getBoolean("create_fire_control.finiteRebaseSupport");
     private static final boolean FINITE_TRANSLATION = Boolean.getBoolean("create_fire_control.finiteTranslation");
@@ -767,6 +777,10 @@ public final class BearingIntegration {
             }
         }
         if (finiteController == null) return;
+        if (HEAD_AIM_DEPTH_SWITCH) {
+            tickHeadAimDepthSwitch(event);
+            return;
+        }
         if (FINITE_LIMIT_TRANSITIONS) {
             if (AIM_EDGE_CASES) { tickAimEdgeCases(event); return; }
             tickFiniteLimitTransitions(event);
@@ -793,11 +807,11 @@ public final class BearingIntegration {
         double operatorSpeed = elapsed < 100 ? 180 : FINITE_PRODUCTION_INPUT ? 30 : 0;
         for (SwivelBearingBlockEntity yaw : new SwivelBearingBlockEntity[]{movingYaw, staffSiblingYaw}) {
             finiteController.setBearingSettings(BindingSlot.YAW, yaw.getBlockPos(), 90, 89,
-                    operatorSpeed, false, false, Vec3.ZERO);
+                    operatorSpeed, false, false, Vec3.ZERO, YawLimits.UNLIMITED);
         }
         for (SwivelBearingBlockEntity pitch : new SwivelBearingBlockEntity[]{movingPitch, staffSiblingPitch}) {
             finiteController.setBearingSettings(BindingSlot.PITCH, pitch.getBlockPos(), 90, 89,
-                    operatorSpeed, false, false, Vec3.ZERO);
+                    operatorSpeed, false, false, Vec3.ZERO, YawLimits.UNLIMITED);
         }
         Vec3 cameraDirection = sky ? FINITE_SKY_DIRECTION : finiteTarget.subtract(finiteCameraOrigin).normalize();
         finiteController.setDesiredAimRay(finiteCameraOrigin, cameraDirection,
@@ -892,9 +906,9 @@ public final class BearingIntegration {
             finished=true; event.getServer().halt(false); return;
         }
         for (var yaw:new SwivelBearingBlockEntity[]{movingYaw,staffSiblingYaw})
-            finiteController.setBearingSettings(BindingSlot.YAW,yaw.getBlockPos(),10,20,40,false,false,Vec3.ZERO);
+            finiteController.setBearingSettings(BindingSlot.YAW,yaw.getBlockPos(),10,20,40,false,false,Vec3.ZERO,YawLimits.UNLIMITED);
         for (var pitch:new SwivelBearingBlockEntity[]{movingPitch,staffSiblingPitch})
-            finiteController.setBearingSettings(BindingSlot.PITCH,pitch.getBlockPos(),10,20,28,false,false,Vec3.ZERO);
+            finiteController.setBearingSettings(BindingSlot.PITCH,pitch.getBlockPos(),10,20,28,false,false,Vec3.ZERO,YawLimits.UNLIMITED);
         Vector3d camera=finiteCameraBody.logicalPose().transformPosition(new Vector3d(finiteCameraLocal));
         finiteCameraOrigin=new Vec3(camera.x,camera.y,camera.z);
         double elevation=age<220?-5:age<340?-75:age<560?75:age<680?89.99:age<780?-75:-5;
@@ -1037,10 +1051,10 @@ public final class BearingIntegration {
                 "five native welds remain loaded in limit/arrival fixture");
         for (var yaw:new SwivelBearingBlockEntity[]{movingYaw,staffSiblingYaw})
             finiteController.setBearingSettings(BindingSlot.YAW,yaw.getBlockPos(),10,20,40,false,false,
-                    FINITE_USER_OFFSETS ? new Vec3(0,-.5,0) : Vec3.ZERO);
+                    FINITE_USER_OFFSETS ? new Vec3(0,-.5,0) : Vec3.ZERO, YawLimits.UNLIMITED);
         for (var pitch:new SwivelBearingBlockEntity[]{movingPitch,staffSiblingPitch})
             finiteController.setBearingSettings(BindingSlot.PITCH,pitch.getBlockPos(),10,20,28,false,false,
-                    FINITE_USER_OFFSETS ? new Vec3(0,0,-.5) : Vec3.ZERO);
+                    FINITE_USER_OFFSETS ? new Vec3(0,0,-.5) : Vec3.ZERO, YawLimits.UNLIMITED);
         Vector3d camera=finiteCameraBody.logicalPose().transformPosition(new Vector3d(finiteCameraLocal));
         finiteCameraOrigin=new Vec3(camera.x,camera.y,camera.z);
         if (age==420) finiteMovingViewDirection=limitNear.subtract(finiteCameraOrigin).normalize();
@@ -1136,6 +1150,112 @@ public final class BearingIntegration {
     }
 
     /** Isolates operator intent/state transitions from carrier dynamics. */
+    private static void tickHeadAimDepthSwitch(ServerTickEvent.Pre event) throws Exception {
+        if (age >= 190) {
+            Files.writeString(Path.of("bearing-head-aim-depth.csv"), depthTrace);
+            StringBuilder summary = new StringBuilder();
+            for (int index = 0; index < depthAxes.length; index++) {
+                var axis = depthAxes[index];
+                summary.append("Turret ").append(index / 2 + 1).append(index % 2 == 0 ? " yaw" : " pitch");
+                if (axis.cruiseSamples > 0) {
+                    summary.append(String.format(java.util.Locale.ROOT, ", cruise speed %.3f to %.3f deg/s in %d samples",
+                            axis.minimumCruise, axis.maximumCruise, axis.cruiseSamples));
+                }
+                summary.append(String.format(java.util.Locale.ROOT,
+                        ", settled in %.3f s, overshoot %.6f deg%n", axis.settledSeconds, axis.overshoot));
+            }
+            Files.writeString(Path.of("bearing-head-aim-depth-result.txt"), summary);
+            System.out.print(summary);
+            for (int index = 0; index < depthAxes.length; index++) {
+                var axis = depthAxes[index];
+                if (index % 2 == 0) {
+                    require(axis.cruiseSamples >= 15 && axis.minimumCruise > 80 && axis.maximumCruise < 100,
+                            "looking from near to far or sky keeps the 90 deg/s yaw traverse steady: axis " + index);
+                }
+                require(axis.settledSeconds <= 0.075001 && axis.overshoot < 0.08,
+                        "native reaction-mode aim lands within 75 ms with less than 0.08 degrees of overshoot: axis " + index);
+            }
+            Files.writeString(Path.of("bearing-integration-result.txt"), "PASS");
+            finished = true;
+            event.getServer().halt(false);
+            return;
+        }
+        setFiniteFixtureOperatorSpeed(90);
+        Vec3 sight = age >= DEPTH_PITCH_START ? DEPTH_PITCH_RAY
+                : age >= DEPTH_SWEEP_START ? DEPTH_SWEEP_RAY : new Vec3(0, 0, 1);
+        depthRange = 4096;
+        if (age >= DEPTH_SWEEP_START && age < DEPTH_SWEEP_END) {
+            int phase = (age - DEPTH_SWEEP_START) % 6;
+            depthRange = phase < 2 ? 20 : phase < 4 ? 180 : 4096;
+        }
+        finiteTarget = finiteCameraOrigin.add(sight.scale(depthRange));
+        finiteController.setDesiredAimRay(finiteCameraOrigin, sight, finiteTarget, depthRange != 4096);
+        StabilizerControllerBlockEntity.tick(level, finiteController.getBlockPos(), finiteController.getBlockState(), finiteController);
+        appendFiniteSupportAfterHinges();
+    }
+
+    private static void measureHeadAimDepthSwitch(SubLevelPhysicsSystem system, double dt) throws Exception {
+        if (age < DEPTH_SWEEP_START) return;
+        SwivelBearingBlockEntity[] axes = {movingYaw, movingPitch, staffSiblingYaw, staffSiblingPitch};
+        for (int index = 0; index < axes.length; index++) {
+            var bearing = axes[index];
+            require(BearingStabilizer.ownsJoint(bearing), "depth switch retains the physical hinge");
+            var parent = Sable.HELPER.getContaining(bearing);
+            Direction face = bearing.getBlockState().getValue(SwivelBearingBlock.FACING);
+            Vector3d axis = parent.logicalPose().transformNormal(new Vector3d(face.getStepX(), face.getStepY(), face.getStepZ())).normalize();
+            double physicalRate = system.getPipeline().getAngularVelocity(child(bearing), new Vector3d()).dot(axis);
+            Vec3 barrel = CannonBallisticsCompat.getCurrentForward(level, finiteMounts[index / 2]);
+            Vector3d actual = new Vector3d(barrel.x, barrel.y, barrel.z);
+            var lock = transitionLock(bearing);
+            var motion = (BearingServoMath.OperatorMotion) readTurnSnapshotField(lock, "operatorMotion");
+            Vector3d target = (Vector3d) readTurnSnapshotField(lock, "requestedAimDirection");
+            boolean yaw = index % 2 == 0;
+            if (!yaw) target = BearingServoMath.pitchDirection(target, actual, parent.logicalPose().orientation());
+            var sample = depthAxes[index];
+            double poseRate = sample.previousRay == null ? 0.0
+                    : BearingServoMath.signedDirectionAngle(sample.previousRay, actual, axis) / dt;
+            sample.previousRay = actual;
+            double poseDegreesPerSecond = Math.toDegrees(poseRate);
+            double physicalDegreesPerSecond = Math.toDegrees(physicalRate);
+            double errorDegrees = Math.toDegrees(BearingServoMath.signedDirectionAngle(actual, target, axis));
+            if (yaw && age >= DEPTH_SWEEP_START + 3 && age < DEPTH_SWEEP_END - 2) {
+                sample.minimumCruise = Math.min(sample.minimumCruise, poseDegreesPerSecond);
+                sample.maximumCruise = Math.max(sample.maximumCruise, poseDegreesPerSecond);
+                sample.cruiseSamples++;
+                require(Math.abs(Math.toDegrees(motion.velocity()) - 90) < 1e-6, "yaw command stays at full speed during depth changes");
+            }
+            if (yaw ? age >= DEPTH_SWEEP_END && age < DEPTH_PITCH_START : age >= DEPTH_PITCH_START) {
+                sample.measureStop(motion.velocity(), dt, physicalDegreesPerSecond, poseDegreesPerSecond, errorDegrees);
+            }
+            depthTrace.append(String.format(java.util.Locale.ROOT, "%d,%d,%d,%.6f,%.6f,%.6f,%.6f,%.6f,%s%n",
+                    age, index, depthRange, dt, Math.toDegrees(motion.velocity()), physicalDegreesPerSecond,
+                    poseDegreesPerSecond, errorDegrees, readTurnSnapshotField(lock, "lastServoPlanning")));
+        }
+    }
+
+    private static final class HeadAimDepthAxis {
+        private Vector3d previousRay;
+        private int cruiseSamples;
+        private double minimumCruise = Double.POSITIVE_INFINITY, maximumCruise = Double.NEGATIVE_INFINITY;
+        private double lastMotionSign, stopTime, overshoot, settledSeconds = Double.NaN;
+
+        void measureStop(double command, double dt, double physicsRate, double poseRate, double aimError) {
+            if (command != 0.0) {
+                lastMotionSign = Math.signum(command);
+                stopTime = overshoot = 0.0;
+                settledSeconds = Double.NaN;
+            } else if (lastMotionSign != 0.0) {
+                stopTime += dt;
+                overshoot = Math.max(overshoot, -aimError * lastMotionSign);
+                if (Math.abs(physicsRate) >= 1 || Math.abs(poseRate) >= 1 || Math.abs(aimError) >= 0.05) {
+                    settledSeconds = Double.NaN;
+                } else if (Double.isNaN(settledSeconds)) {
+                    settledSeconds = stopTime;
+                }
+            }
+        }
+    }
+
     private static void tickFiniteAimTransitions(ServerTickEvent.Pre event) throws Exception {
         if (age >= 1060) {
             for (boolean observed : transitionExpiryObserved) require(observed,
@@ -1216,10 +1336,10 @@ public final class BearingIntegration {
 
     private static void setFiniteFixtureOperatorSpeed(double speed) {
         for (SwivelBearingBlockEntity yaw : new SwivelBearingBlockEntity[]{movingYaw, staffSiblingYaw}) {
-            finiteController.setBearingSettings(BindingSlot.YAW, yaw.getBlockPos(), 90, 89, speed, false, false, Vec3.ZERO);
+            finiteController.setBearingSettings(BindingSlot.YAW, yaw.getBlockPos(), 90, 89, speed, false, false, Vec3.ZERO, YawLimits.UNLIMITED);
         }
         for (SwivelBearingBlockEntity pitch : new SwivelBearingBlockEntity[]{movingPitch, staffSiblingPitch}) {
-            finiteController.setBearingSettings(BindingSlot.PITCH, pitch.getBlockPos(), 90, 89, speed, false, false, Vec3.ZERO);
+            finiteController.setBearingSettings(BindingSlot.PITCH, pitch.getBlockPos(), 90, 89, speed, false, false, Vec3.ZERO, YawLimits.UNLIMITED);
         }
     }
 
@@ -1469,7 +1589,7 @@ public final class BearingIntegration {
             system.getPipeline().addLinearAndAngularVelocity(carrier,new Vector3d(),new Vector3d(0,-omega.y,0));
             return;
         }
-        if (FINITE_AIM_TRANSITIONS) {
+        if (FINITE_AIM_TRANSITIONS || HEAD_AIM_DEPTH_SWITCH) {
             carrierSteering.setMotor(ConstraintJointAxis.ANGULAR_X, 0, 3e7, 3e5, false, 0);
             carrierSteering.setMotor(ConstraintJointAxis.ANGULAR_Z, 0, 3e7, 3e5, false, 0);
             Vector3d omega = system.getPipeline().getAngularVelocity(carrier, new Vector3d());
@@ -1495,6 +1615,11 @@ public final class BearingIntegration {
 
     private static void measureFiniteCarrierAim(SubLevelPhysicsSystem system, double dt) {
         if (system.getLevel() != level || finiteController == null || finiteTarget == null || finished) return;
+        if (HEAD_AIM_DEPTH_SWITCH) {
+            try { measureHeadAimDepthSwitch(system, dt); }
+            catch (Throwable error) { fail(error); level.getServer().halt(false); }
+            return;
+        }
         if (FINITE_LIMIT_TRANSITIONS) {
             try { if (AIM_EDGE_CASES) measureAimEdgeCases(system,dt); else measureFiniteLimitTransitions(dt); }
             catch (Throwable error) {

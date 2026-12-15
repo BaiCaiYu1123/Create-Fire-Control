@@ -49,6 +49,7 @@ public final class WeaponViewMotion {
     }
 
     public Vec3 velocity() { return velocity; }
+    long serverTick() { return serverTick; }
 
     public void clear() {
         serverTick = Long.MIN_VALUE; position = null; velocity = Vec3.ZERO;

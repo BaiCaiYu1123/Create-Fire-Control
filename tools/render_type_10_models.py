@@ -91,23 +91,24 @@ def render(triangles, texture, size=480, eye=(1,.8,-1.4), extent=None):
     return Image.fromarray(canvas)
 
 loader=json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))
-breech=json.loads(Path(sys.argv[2]).read_text(encoding='utf-8'))
 loader_tex=np.array(Image.open(ASSETS/'textures/block/type_10_loader.png').convert('RGBA'))
-breech_tex=np.array(Image.open(ASSETS/'textures/block/type_10_cannon_breech.png').convert('RGBA'))
 icon=render(mesh(loader),loader_tex,size=512)
 (ASSETS/'textures/item').mkdir(exist_ok=True)
 icon.resize((128,128),Image.Resampling.LANCZOS).save(ASSETS/'textures/item/type_10_loader.png')
 (ASSETS/'models/item/type_10_loader.json').write_text(json.dumps({
     'parent':'minecraft:item/generated','textures':{'layer0':'create_fire_control:item/type_10_loader'}
 },indent=2)+'\n')
-preview=Image.new('RGB',(1440,1050),(28,32,38));draw=ImageDraw.Draw(preview)
+preview=Image.new('RGB',(1440,1050 if len(sys.argv) > 2 else 530),(28,32,38));draw=ImageDraw.Draw(preview)
 for i,count in enumerate([0,1,13]):
     tile=render(mesh(loader,count),loader_tex)
     preview.paste(tile,(480*i,35),tile)
     draw.text((480*i+20,18),f'Type 10 bustle rack: {count}/13 rounds',fill='white')
-for i,opened in enumerate([False,True]):
-    tile=render(mesh(breech,opened=opened),breech_tex,extent=30)
-    preview.paste(tile,(240+480*i,550),tile)
-    draw.text((260+480*i,530),'Breech: '+('open, group Y -5px' if opened else 'closed'),fill='white')
+if len(sys.argv) > 2:
+    breech=json.loads(Path(sys.argv[2]).read_text(encoding='utf-8'))
+    breech_tex=np.array(Image.open(ASSETS/'textures/block/type_10_cannon_breech.png').convert('RGBA'))
+    for i,opened in enumerate([False,True]):
+        tile=render(mesh(breech,opened=opened),breech_tex,extent=30)
+        preview.paste(tile,(240+480*i,550),tile)
+        draw.text((260+480*i,530),'Breech: '+('open, group Y -5px' if opened else 'closed'),fill='white')
 preview.save(OUT/'models.png')
 print(OUT/'models.png')

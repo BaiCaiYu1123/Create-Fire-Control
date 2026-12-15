@@ -1,17 +1,25 @@
 package com.hooya.stabilizedturret.client.renderer;
 
+import com.google.common.cache.CacheBuilder;
 import com.hooya.stabilizedturret.StabilizedTurret;
+import com.hooya.stabilizedturret.client.ThermalRenderMode;
 import com.hooya.stabilizedturret.content.magazine.FoldingMagazineBlock;
 import com.hooya.stabilizedturret.content.magazine.FoldingMagazineBlockEntity;
+import com.hooya.stabilizedturret.content.magazine.FoldingMagazineAdjustment;
 import com.hooya.stabilizedturret.content.magazine.FoldingMagazineGeometry;
 import com.hooya.stabilizedturret.content.magazine.FoldingMagazineGeometry.Dimensions;
 import com.hooya.stabilizedturret.content.magazine.FoldingMagazineGeometry.Part;
+import com.hooya.stabilizedturret.content.magazine.FoldingMagazineGeometry.Placement;
 import com.hooya.stabilizedturret.content.magazine.FoldingMagazineGeometry.Vertex;
 import com.hooya.stabilizedturret.content.magazine.FoldingMagazineOrientation;
 import com.hooya.stabilizedturret.registry.ModBlockEntities;
 import com.hooya.stabilizedturret.registry.ModItems;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
+import dev.ryanhcode.sable.Sable;
+import dev.ryanhcode.sable.companion.math.BoundingBox3d;
+import dev.ryanhcode.sable.companion.math.Pose3dc;
+import dev.ryanhcode.sable.sublevel.ClientSubLevel;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.BlockEntityWithoutLevelRenderer;
 import net.minecraft.client.renderer.ItemBlockRenderTypes;
@@ -22,6 +30,7 @@ import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
 import net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider;
 import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
@@ -36,6 +45,7 @@ import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.EntityRenderersEvent;
+import net.neoforged.neoforge.client.event.ModelEvent;
 import net.neoforged.neoforge.client.extensions.common.IClientItemExtensions;
 import net.neoforged.neoforge.client.extensions.common.RegisterClientExtensionsEvent;
 import net.neoforged.neoforge.client.model.data.ModelData;
@@ -56,9 +66,26 @@ public final class FoldingMagazineRenderer implements BlockEntityRenderer<Foldin
             return size() > 256;
         }
     };
-    private record MeshKey(Part part, Dimensions dimensions, FoldingMagazineOrientation camouflageOrientation) {}
+    private record MeshKey(Part part, Dimensions dimensions, FoldingMagazineOrientation camouflageOrientation, double scale) {}
     private record RenderFace(int bone, Vec3 normal, List<Vertex> vertices) {}
-    private record Material(TextureAtlasSprite sprite, int color, boolean shaded, FoldingMagazineTexture.Tile tile) {}
+    private record PoseKey(MeshKey mesh, Placement placement, FoldingMagazineOrientation orientation, boolean open) {}
+    private record PosedFace(Direction side, Vec3 normal, Vec3[] points, int[] cells) {}
+    private record PosedMesh(PosedFace[] faces, BlockPos[] offsets) {}
+    private record SkinKey(BlockState state, long seed) {}
+    private record Skin(TextureAtlasSprite sprite, int tintIndex, boolean shaded, FoldingMagazineTexture.Tile tile) {}
+    private record Material(Skin skin, int color) {}
+
+    // Only fixed endpoints are reusable. Don't retain a pose per partial tick or an entity/level.
+    private static final Map<PoseKey, PosedMesh> POSES = CacheBuilder.newBuilder()
+            .maximumWeight(32_768)
+            .weigher((PoseKey key, PosedMesh mesh) -> Math.max(1, mesh.faces.length)).build().asMap();
+    private static final Map<SkinKey, EnumMap<Direction, Skin>> SKINS = CacheBuilder.newBuilder()
+            .maximumSize(512).<SkinKey, EnumMap<Direction, Skin>>build().asMap();
+
+    @SubscribeEvent
+    public static void modelsReloaded(ModelEvent.BakingCompleted event) {
+        SKINS.clear();
+    }
 
     public FoldingMagazineRenderer(BlockEntityRendererProvider.Context context) {}
 
@@ -86,7 +113,7 @@ public final class FoldingMagazineRenderer implements BlockEntityRenderer<Foldin
                             else pose.translate(.75, .5, 0);
                             Part part = inventory ? Part.MIDDLE : Part.SINGLE;
                             Dimensions dimensions = inventory ? INVENTORY_DIMENSIONS : FoldingMagazineGeometry.DEFAULT_DIMENSIONS;
-                            draw(part, dimensions, FoldingMagazineOrientation.FLOOR_NORTH, 0, pose, buffers,
+                            draw(part, dimensions, Placement.of(FoldingMagazineAdjustment.DEFAULT, 0), FoldingMagazineOrientation.FLOOR_NORTH, 0, pose, buffers,
                                     light, overlay, null, null, null, 0, null);
                             pose.popPose();
                         }
@@ -109,65 +136,167 @@ public final class FoldingMagazineRenderer implements BlockEntityRenderer<Foldin
         double progress = entity.frame(level.getGameTime(), partialTick, state.getValue(FoldingMagazineBlock.OPEN))
                 / FoldingMagazineGeometry.DURATION;
         BlockState material = entity.hasCustomMaterial() ? entity.getMaterial() : null;
-        draw(part, entity.dimensions(), orientation, progress, pose, buffers, light, overlay,
+        var draft = com.hooya.stabilizedturret.client.MountEditorScreen.preview(entity);
+        draw(part, draft == null ? entity.dimensions() : draft.dimensions(),
+                draft == null ? entity.placement() : Placement.of(draft.pose(), entity.rowHalfSteps()),
+                orientation, progress, pose, buffers, light, overlay,
                 material, level, pos, entity.textureRotation(),
                 FoldingMagazineLighting.forBlock(level, pos, partialTick, material));
     }
 
     @Override
     public AABB getRenderBoundingBox(FoldingMagazineBlockEntity entity) {
-        return new AABB(entity.getBlockPos()).inflate(3);
+        // Global block entities may be frustum-tested before Sable moves the camera.
+        // Use the same interpolated pose as the model, including on shader passes.
+        return worldBounds(localBounds(entity), renderPose(entity));
     }
 
-    private static void draw(Part part, Dimensions dimensions, FoldingMagazineOrientation orientation, double progress, PoseStack pose,
+    private static Pose3dc renderPose(FoldingMagazineBlockEntity entity) {
+        Level level = entity.getLevel();
+        return level != null && Sable.HELPER.getContaining(level, entity.getBlockPos()) instanceof ClientSubLevel structure
+                && !structure.isRemoved() ? structure.renderPose() : null;
+    }
+
+    static AABB worldBounds(AABB local, Pose3dc pose) {
+        return pose == null ? local : new BoundingBox3d(local).transform(pose).toMojang();
+    }
+
+    private static AABB localBounds(FoldingMagazineBlockEntity entity) {
+        var draft = com.hooya.stabilizedturret.client.MountEditorScreen.preview(entity);
+        var placement = draft == null ? entity.placement() : Placement.of(draft.pose(), entity.rowHalfSteps());
+        var shift = FoldingMagazineOrientation.of(entity.getBlockState()).vector(placement.displacement());
+        return new AABB(entity.getBlockPos()).move(shift).inflate(placement.adjustment().equals(FoldingMagazineAdjustment.DEFAULT) ? 3 : 9);
+    }
+
+    @Override
+    public boolean shouldRenderOffScreen(FoldingMagazineBlockEntity entity) {
+        // The hatch can extend outside its anchor section.
+        return true;
+    }
+
+    @Override
+    public int getViewDistance() {
+        return Math.max(64, Minecraft.getInstance().options.getEffectiveRenderDistance() * 16);
+    }
+
+    @Override
+    public boolean shouldRender(FoldingMagazineBlockEntity entity, Vec3 camera) {
+        return inRange(localBounds(entity), camera, getViewDistance(), renderPose(entity));
+    }
+
+    static boolean inRange(AABB local, Vec3 camera, double distance, Pose3dc pose) {
+        // Sable normally supplies a plot-local camera. A direct render pass can supply a world camera.
+        if (local.distanceToSqr(camera) <= distance * distance) return true;
+        return pose != null && local.distanceToSqr(pose.transformPositionInverse(camera)) <= distance * distance;
+    }
+
+    private static void draw(Part part, Dimensions dimensions, Placement placement,
+                             FoldingMagazineOrientation orientation, double progress, PoseStack pose,
                              MultiBufferSource buffers, int light, int overlay, BlockState state, Level level, BlockPos pos,
                              int textureRotation, FoldingMagazineLighting lighting) {
         Minecraft client = Minecraft.getInstance();
         TextureAtlasSprite base = client.getModelManager().getAtlas(TextureAtlas.LOCATION_BLOCKS).getSprite(TEXTURE);
         boolean translucent = state != null && ItemBlockRenderTypes.getChunkRenderType(state) == RenderType.translucent();
-        RenderType layer = lighting != null ? FoldingMagazineLighting.layer(translucent)
+        boolean nativeStructureLighting = lighting != null && !ThermalRenderMode.isShaderPackActive();
+        RenderType layer = nativeStructureLighting ? FoldingMagazineLighting.layer(translucent)
                 : translucent ? RenderType.entityTranslucent(TextureAtlas.LOCATION_BLOCKS) : RenderType.entityCutout(TextureAtlas.LOCATION_BLOCKS);
         VertexConsumer buffer = buffers.getBuffer(layer);
         var materials = new EnumMap<Direction, Material>(Direction.class);
-        var transform = new FoldingMagazineGeometry.Transform(part, dimensions, progress);
-        var key = new MeshKey(part, dimensions, state == null ? null : orientation);
-        for (RenderFace face : MESHES.computeIfAbsent(key, FoldingMagazineRenderer::buildMesh)) {
-            Vec3 restNormal = orientation.vector(face.normal);
-            Direction direction = Direction.getNearest(restNormal.x, restNormal.y, restNormal.z);
-            Material material = materials.computeIfAbsent(direction, side -> material(client, state, level, pos, side, base));
-            Vec3 normal = orientation.vector(transform.normal(face.bone, face.normal));
-            List<Vertex> vertices = face.vertices;
-            Vec3 center = vertexPosition(orientation, transform, face.bone,
-                    vertices.getFirst().position().lerp(vertices.get(vertices.size() / 2).position(), .5));
-            int color = lighting == null ? material.color : lighting.shade(material.color, normal, material.shaded);
-            if (vertices.size() == 4) {
-                for (Vertex vertex : vertices) {
-                    emit(buffer, pose.last(), material, textureRotation, color, vertex, face.bone, normal, center,
-                            transform, orientation, light, overlay, lighting);
-                }
-            } else {
-                for (int i = 1; i + 1 < vertices.size(); i++) {
-                    for (Vertex vertex : List.of(vertices.getFirst(), vertices.get(i), vertices.get(i + 1), vertices.get(i + 1))) {
-                        emit(buffer, pose.last(), material, textureRotation, color, vertex, face.bone, normal, center,
-                                transform, orientation, light, overlay, lighting);
-                    }
-                }
+        var key = new MeshKey(part, dimensions, state == null ? null : orientation, placement.adjustment().scale());
+        var faces = MESHES.computeIfAbsent(key, FoldingMagazineRenderer::buildMesh);
+        boolean fixed = progress == 0 || progress == 1;
+        PosedMesh mesh = fixed ? POSES.computeIfAbsent(new PoseKey(key, placement, orientation, progress == 1),
+                k -> prepare(k, faces)) : null;
+        var transform = fixed ? null : new FoldingMagazineGeometry.Transform(part, dimensions, progress, placement);
+        int[] lights = fixed && lighting != null ? lighting.sampleCells(mesh.offsets) : null;
+        boolean reverse = placement.adjustment().reversesWinding();
+        for (int f = 0; f < faces.size(); f++) {
+            RenderFace face = faces.get(f);
+            PosedFace posed = fixed ? mesh.faces[f] : null;
+            Direction direction = fixed ? posed.side : side(orientation, face);
+            Material material = materials.get(direction);
+            if (material == null) {
+                material = material(client, state, level, pos, direction, base);
+                materials.put(direction, material);
+            }
+            Vec3 normal = fixed ? posed.normal : orientation.vector(transform.normal(face.bone, face.normal));
+            Vec3 center = fixed || lighting == null ? null : center(face, reverse, orientation, transform);
+            int color = nativeStructureLighting ? lighting.shade(material.color, normal, material.skin.shaded) : material.color;
+            int count = face.vertices.size();
+            int emitted = count == 4 ? 4 : (count - 2) * 4;
+            for (int i = 0; i < emitted; i++) {
+                int index = vertexIndex(count, i, reverse);
+                Vertex vertex = face.vertices.get(index);
+                Vec3 p = fixed ? posed.points[index] : vertexPosition(orientation, transform, face.bone, vertex.position());
+                int packed = lighting == null ? light : fixed ? lights[posed.cells[index]] : lighting.sampleMoving(p, center, normal);
+                emit(buffer, pose.last(), material.skin, textureRotation, color, vertex, p, normal, packed, overlay);
             }
         }
     }
 
+    // Clipped polygons form a triangle fan, with the last corner duplicated for QUADS.
+    static int vertexIndex(int count, int emitted, boolean reverse) {
+        int i = count == 4 ? emitted : switch (emitted % 4) {
+            case 0 -> 0;
+            case 1 -> emitted / 4 + 1;
+            default -> emitted / 4 + 2;
+        };
+        return reverse ? count - 1 - i : i;
+    }
+
+    private static Direction side(FoldingMagazineOrientation orientation, RenderFace face) {
+        Vec3 n = orientation.vector(face.normal);
+        return Direction.getNearest(n.x, n.y, n.z);
+    }
+
+    private static Vec3 center(RenderFace face, boolean reverse, FoldingMagazineOrientation orientation,
+                               FoldingMagazineGeometry.Transform transform) {
+        var vertices = reverse ? face.vertices.reversed() : face.vertices;
+        return vertexPosition(orientation, transform, face.bone,
+                vertices.getFirst().position().lerp(vertices.get(vertices.size() / 2).position(), .5));
+    }
+
+    private static PosedMesh prepare(PoseKey key, List<RenderFace> faces) {
+        var transform = new FoldingMagazineGeometry.Transform(key.mesh.part, key.mesh.dimensions, key.open ? 1 : 0, key.placement);
+        var cells = new LinkedHashMap<BlockPos, Integer>();
+        PosedFace[] result = new PosedFace[faces.size()];
+        for (int f = 0; f < faces.size(); f++) {
+            var face = faces.get(f);
+            Vec3 normal = key.orientation.vector(transform.normal(face.bone, face.normal));
+            Vec3 center = center(face, key.placement.adjustment().reversesWinding(), key.orientation, transform);
+            Vec3[] points = new Vec3[face.vertices.size()];
+            int[] indices = new int[points.length];
+            for (int i = 0; i < points.length; i++) {
+                points[i] = vertexPosition(key.orientation, transform, face.bone, face.vertices.get(i).position());
+                BlockPos offset = FoldingMagazineLighting.sampleOffset(points[i], center, normal);
+                indices[i] = cells.computeIfAbsent(offset, ignored -> cells.size());
+            }
+            result[f] = new PosedFace(side(key.orientation, face), normal, points, indices);
+        }
+        return new PosedMesh(result, cells.keySet().toArray(BlockPos[]::new));
+    }
+
     private static Material material(Minecraft client, BlockState state, Level level, BlockPos pos, Direction side, TextureAtlasSprite base) {
-        if (state == null) return new Material(base, -1, true, FoldingMagazineTexture.Tile.DEFAULT);
-        var model = client.getBlockRenderer().getBlockModel(state);
-        List<BakedQuad> quads = model.getQuads(state, side, RandomSource.create(state.getSeed(pos)), ModelData.EMPTY, null);
+        if (state == null) return new Material(new Skin(base, -1, true, FoldingMagazineTexture.Tile.DEFAULT), -1);
+        // Preserve position-seeded variants and refresh biome tint each draw. Only the atlas
+        // sprite and UV orientation obtained with ModelData.EMPTY survive between frames.
+        var key = new SkinKey(state, state.getSeed(pos));
+        var skins = SKINS.computeIfAbsent(key, ignored -> new EnumMap<>(Direction.class));
+        Skin skin = skins.computeIfAbsent(side, dir -> skin(client.getBlockRenderer().getBlockModel(state), key, dir));
+        int tint = skin.tintIndex < 0 ? -1 : client.getBlockColors().getColor(state, level, pos, skin.tintIndex);
+        return new Material(skin, 0xff000000 | tint);
+    }
+
+    private static Skin skin(BakedModel model, SkinKey key, Direction side) {
+        List<BakedQuad> quads = model.getQuads(key.state, side, RandomSource.create(key.seed), ModelData.EMPTY, null);
         BakedQuad quad = quads.isEmpty() ? null : quads.getFirst();
         if (quad == null) {
-            quad = model.getQuads(state, null, RandomSource.create(state.getSeed(pos)), ModelData.EMPTY, null).stream()
+            quad = model.getQuads(key.state, null, RandomSource.create(key.seed), ModelData.EMPTY, null).stream()
                     .filter(candidate -> candidate.getDirection() == side).findFirst().orElse(null);
         }
-        if (quad == null) return new Material(model.getParticleIcon(ModelData.EMPTY), -1, true, FoldingMagazineTexture.Tile.DEFAULT);
-        int tint = quad.isTinted() ? client.getBlockColors().getColor(state, level, pos, quad.getTintIndex()) : -1;
-        return new Material(quad.getSprite(), 0xff000000 | tint, quad.isShade(), FoldingMagazineTexture.Tile.fromQuad(side, quad));
+        if (quad == null) return new Skin(model.getParticleIcon(ModelData.EMPTY), -1, true, FoldingMagazineTexture.Tile.DEFAULT);
+        return new Skin(quad.getSprite(), quad.isTinted() ? quad.getTintIndex() : -1, quad.isShade(),
+                FoldingMagazineTexture.Tile.fromQuad(side, quad));
     }
 
     private static Vec3 vertexPosition(FoldingMagazineOrientation orientation, FoldingMagazineGeometry.Transform transform,
@@ -175,12 +304,9 @@ public final class FoldingMagazineRenderer implements BlockEntityRenderer<Foldin
         return orientation.point(transform.point(bone, point));
     }
 
-    private static void emit(VertexConsumer buffer, PoseStack.Pose pose, Material material, int textureRotation, int color,
-                             Vertex vertex, int bone, Vec3 normal, Vec3 center, FoldingMagazineGeometry.Transform transform,
-                             FoldingMagazineOrientation orientation, int light, int overlay, FoldingMagazineLighting lighting) {
-        Vec3 p = vertexPosition(orientation, transform, bone, vertex.position());
+    private static void emit(VertexConsumer buffer, PoseStack.Pose pose, Skin material, int textureRotation, int color,
+                             Vertex vertex, Vec3 p, Vec3 normal, int packedLight, int overlay) {
         var uv = material.tile.map(vertex.u(), vertex.v(), textureRotation);
-        int packedLight = lighting == null ? light : lighting.sample(p, center, normal);
         buffer.addVertex(pose, (float) p.x, (float) p.y, (float) p.z).setColor(color)
                 .setUv(material.sprite.getU(uv.u() / 16), material.sprite.getV(uv.v() / 16))
                 .setOverlay(overlay).setLight(packedLight).setNormal(pose, (float) normal.x, (float) normal.y, (float) normal.z);
@@ -190,6 +316,10 @@ public final class FoldingMagazineRenderer implements BlockEntityRenderer<Foldin
         var faces = new ArrayList<RenderFace>();
         for (var face : FoldingMagazineGeometry.faces(key.part, key.dimensions)) {
             var vertices = key.camouflageOrientation == null ? face.vertices() : FoldingMagazineTexture.project(face, key.camouflageOrientation);
+            if (key.scale != 1) {
+                vertices = vertices.stream().map(vertex -> new Vertex(vertex.position(),
+                        vertex.u() * key.scale, vertex.v() * key.scale)).toList();
+            }
             int minU = minTile(vertices, true), maxU = maxTile(vertices, true, minU);
             int minV = minTile(vertices, false), maxV = maxTile(vertices, false, minV);
             for (int u = minU; u <= maxU; u++) {

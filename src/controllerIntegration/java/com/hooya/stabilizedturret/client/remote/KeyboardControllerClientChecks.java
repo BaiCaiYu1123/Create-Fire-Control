@@ -80,16 +80,14 @@ public final class KeyboardControllerClientChecks {
             if (stage == 1 && wait >= 10) {
                 capture(mc,"controller-keyboard-idle");activate();wait=0;stage=2;
             } else if (stage == 2 && wait >= 10) {
-                require(WirelessControllerClient.modelElapsedSeconds()<1.5,"opening animation is still playing");
                 double progress=WirelessControllerClient.modelCenterProgress(mc.player.getMainHandItem());
                 require(progress>.7&&progress<1,"damped hand transition approaches the center smoothly");
-                capture(mc,"controller-keyboard-unfolding");
+                capture(mc,"controller-keyboard-centering");
                 double elapsed=WirelessControllerClient.modelElapsedSeconds();
                 WirelessControllerClient.receive(new WirelessControllerStatePayload(WirelessControllerStatePayload.UPDATE,session));
-                require(Math.abs(WirelessControllerClient.modelElapsedSeconds()-elapsed)<0.001,"state refresh keeps animation time");
+                require(Math.abs(WirelessControllerClient.modelElapsedSeconds()-elapsed)<0.001,"state refresh keeps session time");
                 wait=0;stage=3;
             } else if (stage == 3 && wait >= 28) {
-                require(WirelessControllerClient.modelElapsedSeconds()>=1.5,"opening animation completes");
                 capture(mc,"controller-keyboard-ready");checkInputs(mc);wait=0;stage=4;
             } else if (stage == 4) {
                 pressed.set(null,Set.of("key_87","key_341","mouse_0","mouse_1","mouse_3","mouse_4","key_265"));
@@ -104,15 +102,13 @@ public final class KeyboardControllerClientChecks {
             } else if (stage == 6 && wait >= 38) {
                 require(WirelessControllerClient.activeFor(mc.player.getOffhandItem()),"offhand controller is active");
                 capture(mc,"controller-keyboard-offhand");WirelessControllerClient.stop(false);wait=0;stage=7;
-                require(WirelessControllerClient.modelFoldTime(mc.player.getOffhandItem())<0.1,"exiting begins at the unfolded pose");
             } else if (stage == 7 && wait >= 10) {
                 require(WirelessControllerClient.modelPressed().isEmpty(),"stopping clears depressed keycaps");
-                double time=WirelessControllerClient.modelFoldTime(mc.player.getOffhandItem());
-                require(time>0&&time<1.5,"exit animation advances forward before reaching the idle pose");
-                capture(mc,"controller-keyboard-closing");wait=0;stage=8;
+                double progress = WirelessControllerClient.modelCenterProgress(mc.player.getOffhandItem());
+                require(progress > 0 && progress < .1, "exiting smoothly returns the open keyboard to the side");
+                capture(mc,"controller-keyboard-returning");wait=0;stage=8;
             } else if (stage == 8 && wait >= 24) {
-                require(WirelessControllerClient.modelFoldTime(mc.player.getOffhandItem())==1.5,"exit finishes at the original final frame");
-                capture(mc,"controller-keyboard-closed");
+                capture(mc,"controller-keyboard-inactive");
                 mount(mc);wait=0;stage=9;
             } else if(stage==9&&wait>=40) {
                 System.out.println("LECTERN CLIENT: active="+WirelessControllerClient.active()+", focus="+mc.isWindowActive()+", pos="+mc.player.position()+", target="+lecternPos+", range="+WirelessLecternControllerBlockEntity.playerInRange(mc.player,mc.level,lecternPos));
@@ -153,14 +149,13 @@ public final class KeyboardControllerClientChecks {
             } else if(stage==16&&wait>=5) {
                 capture(mc,"controller-keyboard-blue");WirelessControllerClient.stop(false);stage=17;wait=0;
             } else if(stage==17&&wait>=35) {
-                capture(mc,"controller-keyboard-blue-folded");
+                capture(mc,"controller-keyboard-blue-inactive");
                 apiSoundsBefore=controllerSounds;beginApiCheck(mc);stage=18;wait=0;
             } else if(stage==18&&wait>=10&&apiCheck.isDone()) {
                 require(apiCheck.join(),"server starts and inputs the functional API session");
                 require(!WirelessControllerClient.active(),"API session does not start the visual client controller");
                 var mounted=(WirelessLecternControllerBlockEntity)mc.level.getBlockEntity(lecternPos);
                 require(!mounted.inUse()&&mounted.visualPressed().isEmpty(),"API control does not synchronize animation or keycap inputs");
-                require(mounted.animationTime(mc.level.getGameTime(),KeyboardControllerModel.animationLength())==KeyboardControllerModel.animationLength(),"API keeps the mounted model folded");
                 require(controllerSounds==apiSoundsBefore,"API activation and input are silent");
                 var playerId=mc.player.getUUID();var server=mc.getSingleplayerServer();
                 apiCheck=server.submit(()->com.hooya.stabilizedturret.api.remote.RemoteControllerApi.stopControl(server.getPlayerList().getPlayer(playerId),apiHandle));
@@ -172,17 +167,16 @@ public final class KeyboardControllerClientChecks {
                 require(apiCheck.join(),"oriented lectern preview is ready");
                 var mounted=(WirelessLecternControllerBlockEntity)mc.level.getBlockEntity(lecternPos);
                 require(mounted.inUse()&&mounted.getBlockState().getValue(WirelessLecternControllerBlock.FACING)==PREVIEW_FACINGS[previewFacing],"client renders the requested lectern orientation");
-                require(mounted.animationTime(mc.level.getGameTime(),KeyboardControllerModel.animationLength())==0,"oriented lectern fully unfolds");
                 capture(mc,"controller-lectern-"+PREVIEW_FACINGS[previewFacing].getSerializedName()+"-open");
                 var server=mc.getSingleplayerServer();var playerId=mc.player.getUUID();
                 apiCheck=server.submit(()->{((WirelessLecternControllerBlockEntity)server.overworld().getBlockEntity(lecternPos)).endUsing(playerId);return true;});
                 stage=21;wait=0;
             } else if(stage==21&&wait>=40&&apiCheck.isDone()) {
                 require(apiCheck.join(),"oriented lectern closes");
-                capture(mc,"controller-lectern-"+PREVIEW_FACINGS[previewFacing].getSerializedName()+"-closed");
+                capture(mc,"controller-lectern-"+PREVIEW_FACINGS[previewFacing].getSerializedName()+"-inactive");
                 if(++previewFacing<PREVIEW_FACINGS.length) {previewLectern(mc);stage=20;wait=0;return;}
                 Files.writeString(Path.of("controller-keyboard-result.txt"),"PASS");
-                System.out.println("PASS: all four lectern orientations open/closed, handheld placement, silent functional API, palettes, damping, Lightspeed reload and native animations");
+                System.out.println("PASS: all four lectern orientations active/idle, handheld placement, silent functional API, palettes, damping, Lightspeed reload and keycap response");
                 stage=99;mc.stop();
             }
         } catch(Throwable error) {
@@ -278,25 +272,20 @@ public final class KeyboardControllerClientChecks {
     }
 
     private static void checkModels(Minecraft mc)throws Exception {
-        for(String variant:List.of("active","folded")) {
-            Field field=KeyboardControllerModel.class.getDeclaredField(variant);field.setAccessible(true);
-            var model=(KeyboardControllerModel.Variant)field.get(null);
-            require(model!=null,"model variant loads");
-            List<KeyboardControllerModel.Part> parts=new ArrayList<>();collect(model.nodes(),parts);
-            require(parts.stream().allMatch(part->mc.getModelManager().getModel(part.model())!=mc.getModelManager().getMissingModel()),"all keyboard parts are baked");
-            for(String color:ControllerSettings.COLORS)for(var part:parts) {
-                var baked=mc.getModelManager().getModel(KeyboardControllerModel.colored(part.model(),color));
-                require(baked!=mc.getModelManager().getMissingModel(),"every animated and active palette part is baked");
-                if(!color.equals("default"))require(baked.getParticleIcon().contents().name().getPath().equals("item/keyboard_"+color),"palette "+color+" model "+part.model()+" uses "+baked.getParticleIcon().contents().name());
-            }
-            if(variant.equals("active")) {
-                require(parts.stream().filter(p->p.input().equals("key_65")).count()==1,"gamepad A is decorative");
-                require(parts.stream().anyMatch(p->p.input().equals("key_265")),"D-pad maps to arrow up");
-                require(parts.stream().noneMatch(p->p.input().equals("mouse_2")),"missing middle key remains without a cap");
-                require(parts.stream().filter(p->p.input().startsWith("mouse_")).allMatch(p->p.depth()==0.08),"mouse depression is 0.08px");
-                require(parts.stream().filter(p->p.input().startsWith("key_")).allMatch(p->p.depth()==0.3),"keyboard depression is 0.3px");
-            } else require(model.length()==1.5,"original animation lasts 1.5 seconds");
+        List<KeyboardControllerModel.Part> parts = new ArrayList<>();
+        collect(KeyboardControllerModel.activeNodes(), parts);
+        require(!parts.isEmpty(), "always-open keyboard loaded");
+        for (String color : ControllerSettings.COLORS) for (var part : parts) {
+            var baked = mc.getModelManager().getModel(KeyboardControllerModel.colored(part.model(),color));
+            require(baked != mc.getModelManager().getMissingModel(), "open palette part is baked");
+            if (!color.equals("default")) require(baked.getParticleIcon().contents().name().getPath().equals("item/keyboard_"+color),
+                    "palette "+color+" model "+part.model()+" uses "+baked.getParticleIcon().contents().name());
         }
+        require(parts.stream().filter(p->p.input().equals("key_65")).count()==1,"gamepad A is decorative");
+        require(parts.stream().anyMatch(p->p.input().equals("key_265")),"D-pad maps to arrow up");
+        require(parts.stream().noneMatch(p->p.input().equals("mouse_2")),"missing middle key remains without a cap");
+        require(parts.stream().filter(p->p.input().startsWith("mouse_")).allMatch(p->p.depth()==0.08),"mouse depression is 0.08px");
+        require(parts.stream().filter(p->p.input().startsWith("key_")).allMatch(p->p.depth()==0.3),"keyboard depression is 0.3px");
         var extensions=IClientItemExtensions.of(ModItems.WIRELESS_CONTROLLER.get());
         require(extensions.getCustomRenderer() instanceof KeyboardControllerRenderer,"own keyboard renderer is registered");
         require(!extensions.applyForgeHandTransform(new PoseStack(),mc.player,HumanoidArm.RIGHT,mc.player.getMainHandItem(),0,0,0),"idle item keeps regular hand placement");
@@ -304,7 +293,7 @@ public final class KeyboardControllerClientChecks {
             require(sound.isRelative()&&sound.getAttenuation()==net.minecraft.client.resources.sounds.SoundInstance.Attenuation.NONE,"controller sounds have no directional attenuation");
             require(sound.getX()==0&&sound.getY()==0&&sound.getZ()==0,"controller sounds originate at the listener for equal left/right volume");
         }
-        System.out.println("PASS: all baked keyboard parts, original animation, key mappings and depression distances");
+        System.out.println("PASS: all baked keyboard parts, always-open model, key mappings and depression distances");
     }
 
     private static void collect(List<KeyboardControllerModel.Node> nodes,List<KeyboardControllerModel.Part> parts) {

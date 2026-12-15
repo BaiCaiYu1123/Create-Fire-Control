@@ -38,9 +38,7 @@ public final class WirelessControllerClient {
     private static double modelEnabledAt;
     private static Set<String> modelPressed = Set.of();
     private static com.hooya.stabilizedturret.content.controller.BindingRef lectern;
-    private static UUID closingController;
-    private static boolean closingMounted;
-    private static double closingAt, closingFrom;
+    private static UUID returningController;
     private static final LerpedFloat equipProgress=LerpedFloat.linear().startWithValue(0);
     public static void register(IEventBus bus) { bus.addListener(WirelessControllerClient::keys); }
     private static void keys(RegisterKeyMappingsEvent event) { event.register(SELECT_CHANNEL); }
@@ -48,22 +46,8 @@ public final class WirelessControllerClient {
     public static boolean activeFor(net.minecraft.world.item.ItemStack stack) {
         return active() && lectern==null && stack.is(ModItems.WIRELESS_CONTROLLER.get()) && controller.equals(ControllerSettings.id(stack));
     }
-    private static double visualClock() {
-        Minecraft mc=Minecraft.getInstance();
-        return mc.level==null?0:mc.level.getGameTime()+mc.getTimer().getGameTimeDeltaPartialTick(false);
-    }
-    private static boolean closingFor(net.minecraft.world.item.ItemStack stack) {
-        return !closingMounted&&closingController!=null&&closingController.equals(ControllerSettings.id(stack))
-                &&closingFrom+(visualClock()-closingAt)/20<KeyboardControllerModel.animationLength();
-    }
-    public static double modelFoldTime(net.minecraft.world.item.ItemStack stack) {
-        double length=KeyboardControllerModel.animationLength();
-        if(activeFor(stack))return Math.max(0,length-modelElapsedSeconds());
-        if(closingFor(stack))return Math.min(length,closingFrom+(visualClock()-closingAt)/20);
-        return length;
-    }
     public static double modelCenterProgress(net.minecraft.world.item.ItemStack stack) {
-        if(!activeFor(stack)&&!closingFor(stack))return 0;
+        if (!activeFor(stack) && (returningController == null || !returningController.equals(ControllerSettings.id(stack)))) return 0;
         double progress=equipProgress.getValue(Minecraft.getInstance().getTimer().getGameTimeDeltaPartialTick(false));
         return progress*progress*(3-2*progress);
     }
@@ -79,7 +63,6 @@ public final class WirelessControllerClient {
         if (code < 0 || readingPhysical) return false;
         String channel = ControllerInput.channel(mouse, code);
         if (ROUTING.blocks(channel) || (active() && channel.equals(exitChannel))) return true;
-        if (RadarKeyHandler.blocks((mouse ? InputConstants.Type.MOUSE : InputConstants.Type.KEYSYM).getOrCreate(code))) return true;
         if (!(mouse ? SELECT_CHANNEL.matchesMouse(code) : SELECT_CHANNEL.matches(code, 0))) return false;
         Minecraft mc = Minecraft.getInstance();
         return mc != null && mc.screen == null && ControllerWireBridge.available() && ControllerWireClient.canSelect();
@@ -89,7 +72,6 @@ public final class WirelessControllerClient {
             return blocks(key.getType() == InputConstants.Type.MOUSE, key.getValue());
         }
         if (readingPhysical || key.getValue() < 0) return false;
-        if (RadarKeyHandler.blocks(key)) return true;
         for (ControllerInput input : ControllerInput.ALL) {
             if (!input.mouse() && GLFW.glfwGetKeyScancode(input.code()) == key.getValue()
                     && blocks(false, input.code())) return true;
@@ -129,6 +111,7 @@ public final class WirelessControllerClient {
         if (!data.hasUUID("Session") || !data.hasUUID("Id")) return;
         if (payload.mode() == WirelessControllerStatePayload.ACTIVE) {
             stop(false); session = data.getUUID("Session"); controller = data.getUUID("Id");
+            returningController = null;
             lectern=data.contains("Lectern")?com.hooya.stabilizedturret.content.controller.BindingRef.loadTag(data.getCompound("Lectern")):null;
             hand = data.getBoolean("Offhand") ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND;
             slot = mc.player.getInventory().selected; ticks = 0; sent = Set.of();
@@ -175,40 +158,32 @@ public final class WirelessControllerClient {
             return true;
         }
         InputConstants.Key key = mouse ? InputConstants.Type.MOUSE.getOrCreate(code) : InputConstants.getKey(code, scanCode);
-        boolean radarInput = RadarKeyHandler.input(key, action);
         if (!ROUTING.blocks(channel)) {
-            if (radarInput) {
-                if (active() && !sent.equals(routedPressed())) sendInput();
-                KeyMapping.set(key, false);
-                return true;
-            }
             if (!(mouse ? SELECT_CHANNEL.matchesMouse(code) : SELECT_CHANNEL.matches(code, scanCode))
                     || !ControllerWireBridge.available() || !ControllerWireClient.canSelect()) return false;
             if (action == GLFW.GLFW_PRESS) openSelector();
             return true;
         }
         if (active() && action != GLFW.GLFW_RELEASE) {
-            pressInputs(mc, Set.of(channel), radarInput ? Set.of(channel) : Set.of());
+            pressInputs(mc, Set.of(channel));
         } else {
             ROUTING.event(channel, action != GLFW.GLFW_RELEASE);
         }
         KeyMapping.set(key, false);
         sendInput(); return true;
     }
-    private static void pressInputs(Minecraft mc, Set<String> channels, Set<String> radarInputs) {
-        // Radar already plays the controller's key sound for a shared press.
-        for (String channel : radarInputs) if (channels.contains(channel)) ROUTING.event(channel, true);
-        Set<String> before = ControllerChords.outputs(routedPressed(), outputUses, chords, exitChannel);
+    private static void pressInputs(Minecraft mc, Set<String> channels) {
+        Set<String> before = ControllerChords.outputs(ROUTING.pressed(), outputUses, chords, exitChannel);
         for (String channel : channels) ROUTING.event(channel, true);
-        for (String output : ControllerChords.outputs(routedPressed(), outputUses, chords, exitChannel)) {
+        for (String output : ControllerChords.outputs(ROUTING.pressed(), outputUses, chords, exitChannel)) {
             if (!before.contains(output)) mc.getSoundManager().play(keySound());
         }
     }
 
-    static void recoverPhysicalPresses(Minecraft mc, Set<String> physical, Set<String> radarInputs) {
+    static void recoverPhysicalPresses(Minecraft mc, Set<String> physical) {
         // Some input mods consume a callback first. Recover only owned keys that are physically down.
         Set<String> missing = ROUTING.missingPresses(physical);
-        if (!missing.isEmpty()) pressInputs(mc, missing, radarInputs);
+        if (!missing.isEmpty()) pressInputs(mc, missing);
     }
 
     public static boolean scroll(long window,double delta) {
@@ -216,15 +191,11 @@ public final class WirelessControllerClient {
         String channel=ControllerInput.scrollChannel(delta);
         if(window!=mc.getWindow().getWindow()||mc.player==null||mc.screen!=null||!active()||channel.isEmpty())return false;
         if(channel.equals(exitChannel)) {stop(true);return true;}
-        boolean radarInput = RadarKeyHandler.scroll(channel, physicallyDown(), exitChannel);
-        if (RadarKeyHandler.claimsChordKey(channel)) {
-            sendInput();
-            return true;
-        }
-        if(!ROUTING.blocks(channel))return radarInput;
+        if(!ROUTING.blocks(channel))return false;
         sendInput();
-        Set<String> pulse=new HashSet<>(routedPressed());pulse.add(channel);
-        if(!radarInput&&!ControllerChords.outputs(pulse,outputUses,chords,exitChannel).equals(ControllerChords.outputs(routedPressed(),outputUses,chords,exitChannel)))
+        Set<String> pulse=new HashSet<>(ROUTING.pressed());pulse.add(channel);
+        RadarKeyHandler.syncSearchSight(ROUTING.pressed(), pulse);
+        if(!ControllerChords.outputs(pulse,outputUses,chords,exitChannel).equals(ControllerChords.outputs(ROUTING.pressed(),outputUses,chords,exitChannel)))
             mc.getSoundManager().play(keySound());
         CompoundTag data=new CompoundTag();data.putUUID("Session",session);data.putString("Wheel",channel);data.putInt("Steps",ControllerInput.scrollSteps(delta));
         PacketDistributor.sendToServer(new WirelessControllerActionPayload(WirelessControllerActionPayload.SCROLL,data));return true;
@@ -235,20 +206,15 @@ public final class WirelessControllerClient {
     private static void sendInput() {
         if (session == null) return;
         CompoundTag data = new CompoundTag(); data.putUUID("Session", session);
-        sent = routedPressed(); data.put("Pressed", ControllerSessions.strings(sent));
+        Set<String> pressed = ROUTING.pressed();
+        RadarKeyHandler.syncSearchSight(sent, pressed);
+        sent = pressed;
+        data.put("Pressed", ControllerSessions.strings(sent));
         if(lectern!=null)data.put("VisualPressed",ControllerSessions.strings(modelPressed));
         PacketDistributor.sendToServer(new WirelessControllerActionPayload(WirelessControllerActionPayload.INPUT, data));
     }
-    private static Set<String> routedPressed() {
-        Set<String> keys = new HashSet<>(ROUTING.pressed());
-        keys.removeIf(RadarKeyHandler::claimsChordKey);
-        return Set.copyOf(keys);
-    }
     public static void stop(boolean notify) {
-        if(session!=null) {
-            closingController=controller;closingMounted=lectern!=null;closingAt=visualClock();
-            closingFrom=Math.max(0,KeyboardControllerModel.animationLength()-modelElapsedSeconds());
-        }
+        if (session != null) returningController = lectern == null ? controller : null;
         if (session != null && notify && Minecraft.getInstance().getConnection() != null) {
             CompoundTag data = new CompoundTag(); data.putUUID("Session", session);
             PacketDistributor.sendToServer(new WirelessControllerActionPayload(WirelessControllerActionPayload.STOP, data));
@@ -280,17 +246,16 @@ public final class WirelessControllerClient {
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void tick(ClientTickEvent.Pre event) {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null || mc.level == null) { session = null; controller = null; closingController=null;lectern=null;modelPressed = Set.of(); ROUTING.reset();RadarKeyHandler.resetInputs();equipProgress.startWithValue(0); return; }
+        if (mc.player == null || mc.level == null) { session = null; controller = null; returningController=null;lectern=null;modelPressed = Set.of(); ROUTING.reset();equipProgress.startWithValue(0); return; }
         if (!mc.isPaused()) equipProgress.chase(active()&&lectern==null?1:0,0.2,LerpedFloat.Chaser.EXP).tickChaser();
+        if (returningController != null && equipProgress.getValue(0) < .001f) returningController = null;
         Set<String> physical = physicallyDown(); ROUTING.reconcile(physical);
-        String reservedExit = active() || ROUTING.blocks(exitChannel) ? exitChannel : null;
-        Set<String> radarInputs = RadarKeyHandler.reconcileInputs(physical, reservedExit);
         modelPressed = active() ? Set.copyOf(physical) : Set.of();
         if (session != null && (mc.screen != null || !mc.isWindowActive() || !mc.player.isAlive()
                 || !controllerStillPresent(mc))) stop(true);
         if (session != null) {
-            recoverPhysicalPresses(mc, physical, radarInputs);
-            if (!sent.equals(routedPressed()) || ++ticks % 5 == 0) sendInput();
+            recoverPhysicalPresses(mc, physical);
+            if (!sent.equals(ROUTING.pressed()) || ++ticks % 5 == 0) sendInput();
         }
         releaseMappings();
         if (mc.screen == null && ControllerWireBridge.available() && ControllerWireClient.canSelect()

@@ -7,8 +7,15 @@ import software.bernie.geckolib.animation.AnimationState;
 import software.bernie.geckolib.model.GeoModel;
 
 public class MzLoaderModel extends GeoModel<MzLoaderBlockEntity> {
+    private final boolean updated;
+    private final ResourceLocation geometry;
+    private final ResourceLocation texture;
+    private final ResourceLocation animation;
+
     /** Bind rotation (degrees) of the rack drum bone "1" in the model; keeps the rest pose aligned. */
     public static final float WHEEL_BIND_DEG = 105.0f;
+    public static final float NEW_WHEEL_BIND_DEG = -15.0f;
+    private static final float NEW_SPENT_CASE_Y = -3.0f;
 
     /**
      * Horizontal center of the lower roulette/drum in model pixels. The rear loading rod,
@@ -73,19 +80,42 @@ public class MzLoaderModel extends GeoModel<MzLoaderBlockEntity> {
             "Propellant19"
     };
 
+    MzLoaderModel(boolean updated) {
+        this.updated = updated;
+        String name = updated ? "mz_loader_new" : "mz_loader";
+        geometry = ResourceLocation.fromNamespaceAndPath(StabilizedTurret.MOD_ID, "geo/" + name + ".geo.json");
+        texture = ResourceLocation.fromNamespaceAndPath(StabilizedTurret.MOD_ID, "textures/block/" + name + ".png");
+        animation = ResourceLocation.fromNamespaceAndPath(StabilizedTurret.MOD_ID, "animations/" + name + ".animation.json");
+    }
+
+    String shellBone(int slot) {
+        return updated ? "mz_shell_" + (slot + 1) : SHELL_BONES[slot];
+    }
+
+    String propellantBone(int slot) {
+        return updated ? "mz_charge_" + (slot + 1) : PROP_CHARGE_BONES[slot];
+    }
+
     @Override
     public ResourceLocation getModelResource(MzLoaderBlockEntity animatable) {
-        return ResourceLocation.fromNamespaceAndPath(StabilizedTurret.MOD_ID, "geo/mz_loader.geo.json");
+        return geometry;
     }
 
     @Override
     public ResourceLocation getTextureResource(MzLoaderBlockEntity animatable) {
-        return ResourceLocation.fromNamespaceAndPath(StabilizedTurret.MOD_ID, "textures/block/mz_loader.png");
+        return texture;
     }
 
     @Override
     public ResourceLocation getAnimationResource(MzLoaderBlockEntity animatable) {
-        return ResourceLocation.fromNamespaceAndPath(StabilizedTurret.MOD_ID, "animations/mz_loader.animation.json");
+        return animation;
+    }
+
+    @Override
+    public void handleAnimations(MzLoaderBlockEntity loader, long id,
+                                 AnimationState<MzLoaderBlockEntity> state, float partialTick) {
+        loader.sampleAnimationTime(partialTick);
+        super.handleAnimations(loader, id, state, partialTick);
     }
 
     @Override
@@ -96,16 +126,28 @@ public class MzLoaderModel extends GeoModel<MzLoaderBlockEntity> {
     ) {
         super.setCustomAnimations(animatable, instanceId, animationState);
         int slots = animatable.getSlots();
+        int spentCaseSlots = animatable.getSpentCaseSlots();
+        int animatedSlot = animatable.isBusy() ? animatable.activeSlot() : -1;
         for (int i = 0; i < SHELL_BONES.length; i++) {
-            // Empty slots hide only the shell body and the propellant charge.
-            // The shell casing (Shell_casing) and all rack structure stay visible and rotate with the rack.
+            // The casing stays visible even when its round has been transferred.
             boolean visible = (slots & (1 << i)) != 0;
-            getBone(SHELL_BONES[i]).ifPresent(bone -> bone.setHidden(!visible));
-            getBone(PROP_CHARGE_BONES[i]).ifPresent(bone -> bone.setHidden(!visible));
+            getBone(shellBone(i)).ifPresent(bone -> bone.setHidden(!visible));
+            getBone(propellantBone(i)).ifPresent(bone -> bone.setHidden(!visible));
+            if (updated && i != animatedSlot) {
+                float y = (spentCaseSlots & (1 << i)) != 0 ? NEW_SPENT_CASE_Y : 0.0f;
+                getBone("mz_casing_" + (i + 1)).ifPresent(bone -> {
+                    // Reapply the resting pose because block entities share the baked bones.
+                    bone.setPosX(0.0f);
+                    bone.setPosY(y);
+                    bone.setPosZ(0.0f);
+                    bone.setScaleX(1.0f);
+                    bone.setScaleY(1.0f);
+                    bone.setScaleZ(1.0f);
+                });
+            }
         }
-        // The drum rests at its bind angle plus one 15-degree step per completed shot, and swings
-        // +15 degrees during the loading animation. Set absolutely every frame (no accumulation).
-        float wheelDeg = WHEEL_BIND_DEG + animatable.getWheelIndex() * 15.0f
+        // Absolute rotation prevents drift across wraps and consecutive cycles.
+        float wheelDeg = (updated ? NEW_WHEEL_BIND_DEG : WHEEL_BIND_DEG) + animatable.getWheelIndex() * 15.0f
                 + animatable.getWheelSwingDegrees();
         float wheelRot = (float) -Math.toRadians(wheelDeg);
         getBone("1").ifPresent(bone -> bone.setRotY(wheelRot));

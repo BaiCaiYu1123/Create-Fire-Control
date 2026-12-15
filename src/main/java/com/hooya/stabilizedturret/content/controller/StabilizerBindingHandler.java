@@ -14,6 +14,7 @@ import dev.simulated_team.simulated.content.blocks.swivel_bearing.link_block.Swi
 import com.hooya.stabilizedturret.client.ClientBindingState;
 import com.hooya.stabilizedturret.network.BindingSessionPayload;
 import com.hooya.stabilizedturret.content.loader.MzLoaderAutomation;
+import com.hooya.stabilizedturret.network.MzSettingsPayload;
 import com.hooya.stabilizedturret.content.loader.CannonAutoLoader;
 import com.simibubi.create.AllItems;
 import com.simibubi.create.content.contraptions.actors.seat.SeatBlock;
@@ -100,9 +101,17 @@ public final class StabilizerBindingHandler {
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void onRightClickBlock(PlayerInteractEvent.RightClickBlock event) {
+        if (com.hooya.stabilizedturret.content.magazine.MountEditor.interact(event)) return;
         Level level = event.getLevel();
         BlockPos clickedPos = event.getPos();
         boolean wrench = AllItems.WRENCH.isIn(event.getItemStack());
+        if (!wrench && event.getEntity().isShiftKeyDown()
+                && event.getHand() == net.minecraft.world.InteractionHand.MAIN_HAND
+                && level.getBlockEntity(clickedPos) instanceof CannonAutoLoader loader) {
+            consume(event);
+            if (event.getEntity() instanceof ServerPlayer player) MzSettingsPayload.open(player, loader);
+            return;
+        }
         if (level.isClientSide) {
             // Client-side cancellation must NOT call protectedBearing() ->
             // findBoundAssembledBearing() -> Sable.HELPER.getContaining().
@@ -193,7 +202,7 @@ public final class StabilizerBindingHandler {
                         level.getGameTime() + BINDING_TIMEOUT_TICKS,new BindingSourceLease(player.serverLevel(),loaderRef)));
                 sendCandidates(player,bindingPayloadFor(player,loader));
                 player.displayClientMessage(Component.translatable(
-                        "message.create_fire_control.loader_binding.select_mount"), true);
+                        "message.create_fire_control.mz.select"), true);
             }
             consume(event);
             return;
@@ -220,10 +229,17 @@ public final class StabilizerBindingHandler {
                             "message.create_fire_control.binding.cancelled"), true);
                     return;
                 }
+                RemoteControllerCompat.Type terminal = loaderTerminal(level, clickedPos);
+                if (terminal != null) {
+                    loader.selection().bindTerminal(terminal, BindingRef.capture(level, clickedPos));
+                    sendCandidates(player, bindingPayloadFor(player, loader));
+                    player.displayClientMessage(Component.translatable("message.create_fire_control.mz.bound"), true);
+                    return;
+                }
                 if (!MzLoaderAutomation.isSupportedMount(level, clickedPos)) {
                     sendCandidates(player,bindingPayloadFor(player,loader));
                     player.displayClientMessage(Component.translatable(
-                            "message.create_fire_control.loader_binding.invalid_mount"), true);
+                            "message.create_fire_control.mz.select"), true);
                     return;
                 }
                 loader.bindCannonMount(BindingRef.capture(level, clickedPos));
@@ -520,7 +536,7 @@ public final class StabilizerBindingHandler {
             BindingRef ref = device.ref();
             if (!ref.isCustomBearing()) boundTargets.add(new BoundTarget(ref.pos(), ref.subLevelId()));
         }
-        var candidates = new java.util.ArrayList<>(findBindingCandidates(level, controller.getBlockPos(), boundTargets, false));
+        var candidates = new java.util.ArrayList<>(findBindingCandidates(level, controller.getBlockPos(), boundTargets, false, false));
         Vec3 observer = BINDING_OBSERVER.get();
         if (observer == null) observer = Sable.HELPER.projectOutOfSubLevel(level, controller.getBlockPos().getCenter());
         candidates.addAll(CustomBearings.bindingCandidates(level, observer, controller::hasBearingBinding));
@@ -537,18 +553,31 @@ public final class StabilizerBindingHandler {
         if (binding != null) {
             boundTargets.add(new BoundTarget(binding.pos(), binding.subLevelId()));
         }
-        return findBindingCandidates(level, loader.getBlockPos(), boundTargets, true);
+        for (var type : List.of(RemoteControllerCompat.Type.ADVANCED, RemoteControllerCompat.Type.WIRELESS)) {
+            BindingRef ref = loader.selection().terminal(type);
+            if (ref != null && loader.selection().connected(type)) boundTargets.add(new BoundTarget(ref.pos(), ref.subLevelId()));
+        }
+        return findBindingCandidates(level, loader.getBlockPos(), boundTargets, true, true);
+    }
+
+    private static RemoteControllerCompat.Type loaderTerminal(Level level, BlockPos pos) {
+        if (RemoteControllerCompat.isTerminal(level, pos, RemoteControllerCompat.Type.WIRELESS))
+            return RemoteControllerCompat.Type.WIRELESS;
+        if (RemoteControllerCompat.isTerminal(level, pos, RemoteControllerCompat.Type.ADVANCED))
+            return RemoteControllerCompat.Type.ADVANCED;
+        return null;
     }
 
     private static java.util.List<BindingSessionPayload.Candidate> findBindingCandidates(
-            Level level, BlockPos sourcePos, java.util.Set<BoundTarget> boundTargets, boolean cannonMountsOnly) {
+            Level level, BlockPos sourcePos, java.util.Set<BoundTarget> boundTargets, boolean loader, boolean mz) {
         java.util.LinkedHashSet<BindingSessionPayload.Candidate> candidates=new java.util.LinkedHashSet<>();
         for(BoundTarget bound:boundTargets)
             candidates.add(new BindingSessionPayload.Candidate(bound.pos(),bound.subLevelId(),true));
         Vec3 observer=BINDING_OBSERVER.get();
         if(observer==null)observer=Sable.HELPER.projectOutOfSubLevel(level,Vec3.atCenterOf(sourcePos));
         BindingCandidateCollector.collect(level,sourcePos,observer,(pos,body)->{
-            if(cannonMountsOnly?!MzLoaderAutomation.isSupportedMount(level,pos):detectBindingSlot(level,pos)==null)return;
+            if (loader ? !MzLoaderAutomation.isSupportedMount(level, pos) && !(mz && loaderTerminal(level, pos) != null)
+                    : detectBindingSlot(level, pos) == null) return;
             candidates.add(new BindingSessionPayload.Candidate(pos,body,boundTargets.contains(new BoundTarget(pos,body))));
         });
         return java.util.List.copyOf(candidates);

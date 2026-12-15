@@ -15,33 +15,39 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
-/** One client task for a flare salvo instead of one task per flare per tick. */
+/** One client task for a batch of mathematical flares and chaff clouds. */
 public record CountermeasureSalvoPayload(ResourceLocation dimension, long serverTick,
-                                         List<State> flares, List<UUID> removed) implements CustomPacketPayload {
-    public static final int MAX_FLARES = 192;
+                                         List<State> rounds, List<UUID> removed) implements CustomPacketPayload {
+    public static final int MAX_ROUNDS = 192;
+    public static final double VISUAL_RANGE_SQR = 20000.0 * 20000.0;
     public static final Type<CountermeasureSalvoPayload> TYPE = new Type<>(ResourceLocation.fromNamespaceAndPath(
             StabilizedTurret.MOD_ID, "countermeasure_salvo"));
     public static final StreamCodec<RegistryFriendlyByteBuf, CountermeasureSalvoPayload> STREAM_CODEC =
             StreamCodec.of(CountermeasureSalvoPayload::write, CountermeasureSalvoPayload::read);
 
     public CountermeasureSalvoPayload {
-        flares = List.copyOf(flares);
+        rounds = List.copyOf(rounds);
         removed = List.copyOf(removed);
-        if (flares.size() > MAX_FLARES || removed.size() > MAX_FLARES) {
+        if (rounds.size() > MAX_ROUNDS || removed.size() > MAX_ROUNDS) {
             throw new IllegalArgumentException("Countermeasure batch too large");
         }
     }
 
-    public record State(UUID id, Vec3 position, Vec3 velocity) {}
+    public record State(UUID id, Vec3 position, Vec3 velocity, boolean chaff) {}
 
     private static void write(RegistryFriendlyByteBuf buffer, CountermeasureSalvoPayload payload) {
         buffer.writeResourceLocation(payload.dimension);
         buffer.writeLong(payload.serverTick);
-        buffer.writeVarInt(payload.flares.size());
-        for (State flare : payload.flares) {
-            buffer.writeUUID(flare.id);
-            buffer.writeDouble(flare.position.x); buffer.writeDouble(flare.position.y); buffer.writeDouble(flare.position.z);
-            buffer.writeDouble(flare.velocity.x); buffer.writeDouble(flare.velocity.y); buffer.writeDouble(flare.velocity.z);
+        buffer.writeVarInt(payload.rounds.size());
+        for (State round : payload.rounds) {
+            buffer.writeUUID(round.id);
+            buffer.writeDouble(round.position.x);
+            buffer.writeDouble(round.position.y);
+            buffer.writeDouble(round.position.z);
+            buffer.writeDouble(round.velocity.x);
+            buffer.writeDouble(round.velocity.y);
+            buffer.writeDouble(round.velocity.z);
+            buffer.writeBoolean(round.chaff);
         }
         buffer.writeVarInt(payload.removed.size());
         payload.removed.forEach(buffer::writeUUID);
@@ -51,19 +57,19 @@ public record CountermeasureSalvoPayload(ResourceLocation dimension, long server
         ResourceLocation dimension = buffer.readResourceLocation();
         long tick = buffer.readLong();
         int count = boundedSize(buffer);
-        List<State> flares = new ArrayList<>(count);
-        for (int i = 0; i < count; i++) flares.add(new State(buffer.readUUID(),
+        List<State> rounds = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) rounds.add(new State(buffer.readUUID(),
                 new Vec3(buffer.readDouble(), buffer.readDouble(), buffer.readDouble()),
-                new Vec3(buffer.readDouble(), buffer.readDouble(), buffer.readDouble())));
+                new Vec3(buffer.readDouble(), buffer.readDouble(), buffer.readDouble()), buffer.readBoolean()));
         count = boundedSize(buffer);
         List<UUID> removed = new ArrayList<>(count);
         for (int i = 0; i < count; i++) removed.add(buffer.readUUID());
-        return new CountermeasureSalvoPayload(dimension, tick, flares, removed);
+        return new CountermeasureSalvoPayload(dimension, tick, rounds, removed);
     }
 
     private static int boundedSize(RegistryFriendlyByteBuf buffer) {
         int count = buffer.readVarInt();
-        if (count < 0 || count > MAX_FLARES) throw new IllegalArgumentException("Invalid countermeasure batch size");
+        if (count < 0 || count > MAX_ROUNDS) throw new IllegalArgumentException("Invalid countermeasure batch size");
         return count;
     }
 

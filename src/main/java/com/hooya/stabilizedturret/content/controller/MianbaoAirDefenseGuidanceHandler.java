@@ -139,11 +139,11 @@ public final class MianbaoAirDefenseGuidanceHandler {
         return false;
     }
 
-    /** Applies the flare rule only to the vehicle-launched high-speed AA missile. */
+    /** Applies chaff to the vehicle-launched radar-guided AA missile. */
     public static int tryCountermeasureDecoy(
             MianbaoCountermeasureManager.TrackedFlare flare
     ) {
-        if (flare == null || flare.entity() == null || flare.carrierIds().isEmpty()) return 0;
+        if (flare == null || !flare.chaff() || flare.entity() == null || flare.carrierIds().isEmpty()) return 0;
         Set<UUID> carrierIds = flare.carrierIds();
         Entity countermeasure = flare.entity();
         int decoyed = 0;
@@ -154,25 +154,15 @@ public final class MianbaoAirDefenseGuidanceHandler {
                 if (missile == null || missile.isRemoved() || !missile.isAlive()
                         || state.countermeasureDecoyed
                         || !MianbaoAirDefenseCompat.isHighSpeedMissile(missile)
+                        || MianbaoMissileCompat.getRootServerLevel(missile) != countermeasure.level()
                         || !state.targetsAny(carrierIds)) {
                     continue;
                 }
                 if (!state.countermeasureAttempts.add(countermeasure.getUUID())) continue;
-                double approachMismatch =
-                        MianbaoCountermeasureManager.approachSpeedMismatchMetersPerSecond(
-                                MianbaoMissileCompat.getWorldPosition(missile),
-                                MianbaoMissileCompat.getWorldVelocity(missile),
-                                state.targetPositionAt(missile.level().getGameTime()),
-                                state.lastTargetVelocity);
-                if (!Double.isFinite(approachMismatch)
-                        || Math.abs(approachMismatch)
-                        > MianbaoCountermeasureManager.MAX_DECOY_RELATIVE_SPEED_METERS_PER_SECOND) {
-                    continue;
-                }
-                if (countermeasure.getRandom().nextDouble()
-                        >= MianbaoCountermeasureManager.DECOY_CHANCE) {
-                    continue;
-                }
+                if (!MianbaoCountermeasureManager.radarSpeedEligible(
+                        MianbaoMissileCompat.getWorldPosition(missile),
+                        state.targetPositionAt(missile.level().getGameTime()), state.lastTargetVelocity)) continue;
+                if (!flare.succeeds()) continue;
                 state.applyCountermeasureDecoy(missile, countermeasure);
                 decoyed++;
             }
@@ -449,7 +439,7 @@ public final class MianbaoAirDefenseGuidanceHandler {
         private void applyCountermeasureDecoy(Entity missile, Entity countermeasure) {
             Vec3 missilePosition = MianbaoMissileCompat.getWorldPosition(missile);
             Vec3 currentVelocity = MianbaoMissileCompat.getWorldVelocity(missile);
-            Vec3 flarePosition = MianbaoMissileCompat.getWorldPosition(countermeasure);
+            Vec3 flarePosition = countermeasure.position();
             Vec3 toFlare = flarePosition.subtract(missilePosition);
             boolean canTurnTowardFlare = toFlare.lengthSqr() >= 1.0e-8
                     && currentVelocity.dot(toFlare.normalize()) > 0.0;
@@ -476,7 +466,7 @@ public final class MianbaoAirDefenseGuidanceHandler {
                 return velocity;
             }
             Vec3 position = MianbaoMissileCompat.getWorldPosition(missile);
-            Vec3 toFlare = MianbaoMissileCompat.getWorldPosition(countermeasureTarget)
+            Vec3 toFlare = countermeasureTarget.position()
                     .subtract(position);
             if (toFlare.lengthSqr() < 1.0e-8
                     || velocity.dot(toFlare.normalize()) <= 0.0) {

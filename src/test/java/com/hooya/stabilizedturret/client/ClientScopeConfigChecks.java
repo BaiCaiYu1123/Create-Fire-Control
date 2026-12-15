@@ -35,18 +35,23 @@ public final class ClientScopeConfigChecks {
                 && ClientScopeConfig.getPodMinZoom() == 1 && ClientScopeConfig.getPodMaxZoom() == 32,
                 "Old wheel selection changed the requested 1-32x defaults");
         require(ClientScopeConfig.getZoom() == 1 && ClientScopeConfig.getPodZoom() == 1, "New sessions must start at their minimum");
+        for (int zoom = 2; zoom <= 32; zoom++) {
+            ClientScopeConfig.scrollZoom(false, 1);
+            require(ClientScopeConfig.getZoom() == zoom, "Default range must advance by one per notch");
+        }
         ClientScopeConfig.setZoom(100); ClientScopeConfig.setPodZoom(100);
         require(ClientScopeConfig.getZoom() == 32 && ClientScopeConfig.getPodZoom() == 32, "Default maximum was not applied");
         set("minZoom", 4); set("maxZoom", 100); set("podMinZoom", 2); set("podMaxZoom", 70);
         ClientScopeConfig.SPEC.save();
         byte[] saved = Files.readAllBytes(file);
-        for (int i = 0; i < 150; i++) ClientScopeConfig.setZoom(ClientScopeConfig.getZoom() + 1);
+        double sightLastStep = checkScrollRange(false, 4, 100);
         require(ClientScopeConfig.getZoom() == 100 && ClientScopeConfig.getPodZoom() == 32, "Sight range is not independent");
-        for (int i = 0; i < 150; i++) ClientScopeConfig.setPodZoom(ClientScopeConfig.getPodZoom() + 1);
+        double podLastStep = checkScrollRange(true, 2, 70);
+        require(sightLastStep > podLastStep, "Wider configured range must have larger high-zoom steps");
         require(ClientScopeConfig.getPodZoom() == 70, "Pod range is not independent");
-        for (int i = 0; i < 150; i++) {
-            ClientScopeConfig.setZoom(ClientScopeConfig.getZoom() - 1);
-            ClientScopeConfig.setPodZoom(ClientScopeConfig.getPodZoom() - 1);
+        for (int i = 0; i < 32; i++) {
+            ClientScopeConfig.scrollZoom(false, -1);
+            ClientScopeConfig.scrollZoom(true, -1);
         }
         require(ClientScopeConfig.getZoom() == 4 && ClientScopeConfig.getPodZoom() == 2, "Minimum range was not enforced");
         require(Arrays.equals(saved, Files.readAllBytes(file)), "Wheel selections wrote into the global limits file");
@@ -58,12 +63,47 @@ public final class ClientScopeConfigChecks {
         ClientScopeConfig.setZoom(100); ClientScopeConfig.setPodZoom(70);
         set("maxZoom", 8); set("podMaxZoom", 6);
         require(ClientScopeConfig.getZoom() == 8 && ClientScopeConfig.getPodZoom() == 6, "Live range narrowing did not clamp current zoom");
+        ClientScopeConfig.scrollZoom(false, -1);
+        require(ClientScopeConfig.getZoom() == 7, "Scroll did not use the newly configured range");
+        set("maxZoom", 100);
+        ClientScopeConfig.scrollZoom(false, 1);
+        double firstStepOnNewRange = ClientScopeConfig.getZoom();
+        require(firstStepOnNewRange > 7 && firstStepOnNewRange < 8, "Expanded range must select the next stop above the previous zoom");
+        ClientScopeConfig.scrollZoom(false, -1);
+        require(ClientScopeConfig.getZoom() < 7 && ClientScopeConfig.getZoom() + 2 > firstStepOnNewRange,
+                "Reversing the wheel did not select the previous stop on the expanded range");
+        set("maxZoom", 8);
         set("minZoom", 80); set("podMinZoom", 90);
         require(ClientScopeConfig.getMinZoom() == 8 && ClientScopeConfig.getPodMinZoom() == 6,
                 "Inverted limits escaped their configured maximum");
+        ClientScopeConfig.scrollZoom(false, -1);
+        ClientScopeConfig.scrollZoom(true, 1);
+        require(ClientScopeConfig.getZoom() == 8 && ClientScopeConfig.getPodZoom() == 6, "Wheel escaped a fixed zoom range");
         tracker.unloadConfigs(ModConfig.Type.CLIENT);
-        System.out.println("PASS: old current-zoom TOML migration, default 1-32x, independent scope/pod bounds up to 100x, "
-                + "wheel selection does not write limits, live clamping and persistence/reload");
+        System.out.println("PASS: TOML migration and persistence, independent adaptive wheel stops through 100x, "
+                + "reversible scrolling, boundary clamping and live range changes");
+    }
+
+    private static double checkScrollRange(boolean pod, int min, int max) {
+        if (pod) ClientScopeConfig.setPodZoom(min);
+        else ClientScopeConfig.setZoom(min);
+        double previous = min;
+        double previousStep = 1.0;
+        for (int i = 0; i < 31; i++) {
+            ClientScopeConfig.scrollZoom(pod, 1);
+            double next = pod ? ClientScopeConfig.getPodZoom() : ClientScopeConfig.getZoom();
+            double step = next - previous;
+            require(step + 1.0e-9 >= previousStep && step > 0, "Wide-range wheel steps must get larger as zoom increases");
+            ClientScopeConfig.scrollZoom(pod, -1);
+            require((pod ? ClientScopeConfig.getPodZoom() : ClientScopeConfig.getZoom()) == previous, "Wheel stops must be reversible");
+            ClientScopeConfig.scrollZoom(pod, 1);
+            previous = next;
+            previousStep = step;
+        }
+        require(previous == max, "Wide ranges must reach the exact configured maximum in 31 notches");
+        ClientScopeConfig.scrollZoom(pod, 1);
+        require((pod ? ClientScopeConfig.getPodZoom() : ClientScopeConfig.getZoom()) == max, "Wheel exceeded the configured maximum");
+        return previousStep;
     }
     private static void set(String name, int value) {
         ModConfigSpec.ConfigValue<Integer> field = ClientScopeConfig.SPEC.getValues().get("scope." + name);

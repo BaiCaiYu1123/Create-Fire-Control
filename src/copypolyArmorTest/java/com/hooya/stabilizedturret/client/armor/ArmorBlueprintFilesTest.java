@@ -3,9 +3,11 @@ package com.hooya.stabilizedturret.client.armor;
 import com.hooya.stabilizedturret.content.armor.ArmorMesh;
 import com.hooya.stabilizedturret.content.armor.EditableArmorMesh;
 import com.hooya.stabilizedturret.copypoly.api.PolyShape;
+import com.hooya.stabilizedturret.copypoly.api.SurfaceMaterials;
 import com.hooya.stabilizedturret.copypoly.geometry.Polyhedron;
 import com.hooya.stabilizedturret.copypoly.geometry.ShapeBounds;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -14,6 +16,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -62,6 +65,26 @@ class ArmorBlueprintFilesTest {
         var solid = restored.toShape(ShapeBounds.BLOCK,List.of(BlockPos.ZERO)).compile().geometry();
         assertTrue(solid.contains(13.3,8,8));
         assertFalse(solid.contains(13.4,8,8));
+    }
+
+    @Test void unpaintedDividersRoundTripInGroupAndSingleBlueprints() throws Exception {
+        var files = new ArmorBlueprintFiles(directory);
+        var bounds = new ShapeBounds(32,16,16);
+        var cells = List.of(BlockPos.ZERO,BlockPos.ZERO.east());
+        var id = UUID.randomUUID();
+        var section = new SurfaceMaterials.WorldSection(new Vec3(0,1,.5),new Vec3(2,1,.5),new Vec3(0,1,0));
+        var shape = box(bounds,0,32).withProjectedStrokes(List.of(new SurfaceMaterials.WorldStroke(id,List.of(section))),Vec3.ZERO);
+        var group = new ArmorBlueprint.Shape(shape,cells);
+        var exported = assertInstanceOf(ArmorBlueprint.Shape.class,files.read(files.save("Group divider",group)));
+        assertEquals(group,exported);
+        assertFalse(exported.document().hasFaceAppearances());
+        assertEquals(id,exported.document().materials().strokes().getFirst().id());
+
+        var single = exported.singleCell(cells.getLast());
+        var restored = assertInstanceOf(ArmorBlueprint.Shape.class,files.read(files.save("Cell divider",single)));
+        assertEquals(single,restored);
+        assertFalse(restored.document().hasFaceAppearances());
+        assertEquals(id,restored.document().materials().strokes().getFirst().id());
     }
 
     @Test void sharedLibraryShowsLegacyAndNewFilesTogether() throws Exception {

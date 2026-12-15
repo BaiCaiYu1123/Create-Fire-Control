@@ -78,6 +78,10 @@ public final class ModBlockEntities {
                     ModBlocks.MZ_LOADER.get()
             ).build(null));
 
+    public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<MzLoaderBlockEntity>> MZ_LOADER_NEW =
+            REGISTER.register("mz_loader_new", () -> BlockEntityType.Builder.of(
+                    MzLoaderBlockEntity::new, ModBlocks.MZ_LOADER_NEW.get()).build(null));
+
     public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<Type10LoaderBlockEntity>> TYPE_10_LOADER =
             REGISTER.register("type_10_loader", () -> BlockEntityType.Builder.of(
                     Type10LoaderBlockEntity::new, ModBlocks.TYPE_10_LOADER.get()).build(null));

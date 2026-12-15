@@ -6,8 +6,13 @@ import com.hooya.stabilizedturret.content.missile.impact.BallisticImpact;
 import com.hooya.stabilizedturret.network.MathematicalMissilePayload;
 import com.hooya.stabilizedturret.network.MissileRemoteRemovalPayload;
 import com.hooya.stabilizedturret.network.MissileRemoteStatePayload;
+import com.hooya.stabilizedturret.network.WeaponViewPayload;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
+import dev.ryanhcode.sable.api.sublevel.SubLevelContainer;
+import dev.ryanhcode.sable.companion.math.Pose3d;
+import dev.ryanhcode.sable.sublevel.ClientSubLevel;
+import dev.ryanhcode.sable.sublevel.storage.SubLevelRemovalReason;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.screens.TitleScreen;
@@ -101,6 +106,9 @@ public final class MathematicalMissileClientChecks {
             MathematicalMissileVisuals.accept(new MathematicalMissilePayload(mc.level.dimension().location(), age, states, List.of()));
             require(IDS.stream().allMatch(id -> MathematicalMissileVisuals.find(id) != null), "Missing native model adapters");
             if (stage == 1 && wait == 0) {
+                verifyLaunchContinuity(mc);
+                verifyObservedDrop(mc, false);
+                verifyObservedDrop(mc, true);
                 verifyRenderedLaunchPose(mc);
                 verifyRenderedTurn(mc);
             }
@@ -124,6 +132,123 @@ public final class MathematicalMissileClientChecks {
         } catch (Throwable failure) { finish(mc, failure); }
     }
     private static void require(boolean condition, String message) { if (!condition) throw new AssertionError(message); }
+
+    private static void verifyLaunchContinuity(Minecraft mc) {
+        var dimension = mc.level.dimension().location();
+        float partial = mc.getTimer().getGameTimeDeltaPartialTick(true);
+        UUID launch = UUID.randomUUID(), handoff = UUID.randomUUID();
+        Vec3 mount = new Vec3(3, 234, 24), velocity = new Vec3(28, -1, 4);
+        var first = new MathematicalMissilePayload.State(launch, MICA_TYPE, mount, mount,
+                velocity, 0, 0, 0, 0, 0, 0, 0, 0);
+        MathematicalMissileVisuals.accept(new MathematicalMissilePayload(dimension, age, List.of(first), List.of()));
+        require(MathematicalMissileVisuals.renderPosition(launch, partial).distanceToSqr(mount) < 1e-12,
+                "first mathematical frame starts at the rack");
+        var advanced = new MathematicalMissilePayload.State(launch, MICA_TYPE, mount, mount.add(velocity),
+                velocity, 0, 0, 0, 0, 1, 1, 0, 0);
+        MathematicalMissileVisuals.accept(new MathematicalMissilePayload(dimension, age, List.of(advanced), List.of()));
+        require(MathematicalMissileVisuals.find(launch).position().equals(mount.add(velocity)),
+                "same-tick first movement remains authoritative");
+        require(MathematicalMissileVisuals.renderPosition(launch, partial).distanceToSqr(mount) < 1e-12,
+                "same-tick first movement keeps the displayed launch position");
+
+        MissileLongRangeEffects.acceptRemoteState(new MissileRemoteStatePayload(handoff, MICA_TYPE,
+                mount.x, mount.y, mount.z, velocity.x, velocity.y, velocity.z,
+                0, 0, 0, 1, false, age, 5, -2, 1F));
+        var oldVisual = MissileLongRangeEffects.getRemoteVisual(handoff);
+        require(oldVisual != null, "powered release has a pre-handoff model");
+        Vec3 lastShown = oldVisual.getPosition(partial);
+        var switched = new MathematicalMissilePayload.State(handoff, MICA_TYPE, mount.add(velocity),
+                mount.add(velocity.scale(2)), velocity, 0, 0, 0, 0, 15, 5, 0, 0);
+        MathematicalMissileVisuals.accept(new MathematicalMissilePayload(dimension, age, List.of(switched), List.of()));
+        require(MathematicalMissileVisuals.renderPosition(handoff, partial).distanceToSqr(lastShown) < 1e-12,
+                "mathematical handoff starts at the displayed flight model");
+        require(oldVisual.isRemoved() && MissileLongRangeEffects.getRemoteVisual(handoff) == null,
+                "the old model cannot reappear after the mathematical missile is removed");
+        MathematicalMissileVisuals.accept(new MathematicalMissilePayload(dimension, age, List.of(), List.of(launch, handoff)));
+        System.out.println("PASS: continuous fast rack launch, same-tick snapshot, and powered mathematical handoff");
+        verifyCarrierFrameContinuity(mc, partial);
+        verifyTrackedCarrierLaunch(mc, partial);
+    }
+
+    private static void verifyTrackedCarrierLaunch(Minecraft mc, float partial) {
+        var level = mc.level;
+        var container = SubLevelContainer.getContainer(level);
+        require(container != null, "Sable client plot container");
+        Vec3 velocity = new Vec3(34.03, 0, 0);
+        Vec3 localRack = new Vec3(2.5, 1, 3.5);
+        var pose = new Pose3d();
+        pose.position().set(-3 * velocity.x, 233, 24);
+        var body = (ClientSubLevel) container.allocateNewSubLevel(pose);
+        body.updateRenderData();
+        var dimension = level.dimension().location();
+        try {
+            body.logicalPose().position().add(velocity.x, 0, 0);
+            Vec3 displayedRack = body.renderPose(partial).transformPosition(localRack);
+            Vec3 serverRack = localRack.add(0, 233, 24);
+            for (boolean drop : new boolean[] { false, true }) {
+                UUID missile = UUID.randomUUID();
+                var type = drop ? ResourceLocation.parse("mianbaos_modernwarfare:farmissile_1tanshe") : MICA_TYPE;
+                var release = drop ? new net.minecraft.nbt.CompoundTag() : null;
+                var state = new MathematicalMissilePayload.State(missile, type, serverRack, serverRack, velocity,
+                        0, 0, 0, 0, 0, drop ? -1 : 0, 0, 0);
+                var frame = new MathematicalMissilePayload.CarrierFrame(
+                        new MathematicalMissilePayload(dimension, age, List.of(state), List.of()), body.getUniqueId(),
+                        localRack, serverRack, serverRack, velocity, release);
+                MathematicalMissileVisuals.accept(frame);
+                require(MathematicalMissileVisuals.renderPosition(missile, partial).distanceToSqr(displayedRack) < 1e-20,
+                        "Mach 2 model starts at the tracked Sable rack with a two-to-three-tick pose offset");
+                MathematicalMissileVisuals.accept(new MathematicalMissilePayload(dimension, age, List.of(), List.of(missile)));
+            }
+        } finally {
+            container.removeSubLevel(body, SubLevelRemovalReason.REMOVED);
+        }
+        System.out.println("PASS: the Mach 2 model starts at a tracked Sable client rack for direct launch and drop");
+    }
+
+    private static void verifyCarrierFrameContinuity(Minecraft mc, float partial) {
+        var dimension = mc.level.dimension().location();
+        var type = ResourceLocation.parse("mianbaos_modernwarfare:farmissile_1tanshe");
+        Vec3 origin = new Vec3(3, 234, 24);
+        UUID body = UUID.randomUUID();
+        for (double speed : new double[] { 0, 34.03, 68.06 }) {
+            Vec3 velocity = new Vec3(speed, 0, 0);
+            Vec3 separation = new Vec3(0, -.3, 0);
+            UUID missile = UUID.randomUUID();
+            for (int tick = 0; tick <= 14; tick++) {
+                Vec3 priorAnchor = origin.add(velocity.scale(Math.max(0, tick - 1)));
+                Vec3 anchor = origin.add(velocity.scale(tick));
+                Vec3 prior = priorAnchor.add(separation.scale(Math.max(0, tick - 1)));
+                Vec3 position = anchor.add(separation.scale(tick));
+                var state = new MathematicalMissilePayload.State(missile, type, prior, position,
+                        velocity.add(separation), 0, 0, 0, 0, tick, tick < 10 ? -1 : tick - 10, 0, 0);
+                var release = new net.minecraft.nbt.CompoundTag();
+                release.putInt("VisualAge", tick);
+                release.putBoolean("SoundPlayed", tick >= 10);
+                var frame = new MathematicalMissilePayload.CarrierFrame(
+                        new MathematicalMissilePayload(dimension, age + tick, List.of(state), List.of()), body,
+                        Vec3.ZERO, priorAnchor, anchor, velocity, release);
+                for (double elapsed : new double[] { 0, .25, .75, 1, 1.75 }) {
+                    double sample = Math.max(0, tick - 1) + elapsed;
+                    Vec3 serverPosition = origin.add(velocity.add(separation).scale(sample));
+                    for (double offset : new double[] { -3, -2, .5, 2 }) {
+                        Vec3 displayedAnchor = origin.add(velocity.scale(sample + offset));
+                        Vec3 shown = MathematicalMissileVisuals.followCarrier(serverPosition, frame, displayedAnchor, elapsed);
+                        require(shown.subtract(displayedAnchor).distanceToSqr(separation.scale(sample)) < 1e-20,
+                                "carrier clock offset changes neither separation nor drop movement at " + speed + " blocks/tick");
+                    }
+                }
+                Vec3 lastShown = tick == 0 ? null : MathematicalMissileVisuals.renderPosition(missile, partial);
+                MathematicalMissileVisuals.accept(frame);
+                var model = MathematicalMissileVisuals.find(missile);
+                require(model != null && model.getPersistentData().getCompound("MianbaoFarRackRelease").equals(release),
+                        "the native renderer receives the drop and ignition pose");
+                if (lastShown != null) require(MathematicalMissileVisuals.renderPosition(missile, partial).distanceToSqr(lastShown) < 1e-20,
+                        "the drop and ignition snapshots retain a continuous visible model");
+            }
+            MathematicalMissileVisuals.accept(new MathematicalMissilePayload(dimension, age + 15, List.of(), List.of(missile)));
+        }
+        System.out.println("PASS: launch and drop remain continuous at Mach 2 and Mach 4 with a three-tick carrier pose offset");
+    }
 
     private static void verifyRemoteImpact(Minecraft mc) throws Exception {
         var server = mc.getSingleplayerServer();
@@ -165,6 +290,55 @@ public final class MathematicalMissileClientChecks {
         }
         StabilizedTurret.LOGGER.info("REMOTE IMPACT CHECK: ballistic particles rendered with no client or server impact chunk");
         finish(mc, null);
+    }
+
+    private static void verifyObservedDrop(Minecraft mc, boolean privatePose) throws ReflectiveOperationException {
+        var dimension = mc.level.dimension().location();
+        var type = ResourceLocation.parse("mianbaos_modernwarfare:farmissile_1tanshe");
+        var id = UUID.randomUUID();
+        var body = UUID.randomUUID();
+        var modelField = ClientWeaponViewState.class.getDeclaredField("visual");
+        modelField.setAccessible(true);
+        Vec3 rack = new Vec3(0, 230, 15), down = new Vec3(0, -.3, 0);
+        try {
+            for (int tick : new int[] { 0, 6, 10, 15 }) {
+                Vec3 position = rack.add(down.scale(tick));
+                Vec3 movement = tick < 10 ? down : new Vec3(0, 0, 1);
+                var release = new net.minecraft.nbt.CompoundTag();
+                release.putDouble("QY", Math.sqrt(.5));
+                release.putDouble("QW", Math.sqrt(.5));
+                release.putInt("Age", Math.min(tick, 10));
+                release.putInt("VisualAge", tick);
+                release.putBoolean("SoundPlayed", tick >= 10);
+                var view = new WeaponViewPayload(dimension, id, type, position, movement, age + tick);
+                if (tick == 6) ClientWeaponViewState.clear();
+                if (privatePose) {
+                    // The observer need not have a tracked carrier, entity or public model.
+                    ClientWeaponViewState.accept(view, tick < 15 ? release : null);
+                } else {
+                    var state = new MathematicalMissilePayload.State(id, type, position.subtract(movement), position,
+                            movement, 0, 0, 0, 0, tick, tick < 10 ? -1 : tick - 10, 0, 0);
+                    if (tick == 0) ClientWeaponViewState.accept(view);
+                    MathematicalMissileVisuals.accept(new MathematicalMissilePayload.CarrierFrame(
+                            new MathematicalMissilePayload(dimension, age + tick, List.of(state), List.of()),
+                            body, Vec3.ZERO, rack, rack, Vec3.ZERO, tick < 15 ? release : null));
+                    if (tick != 0) ClientWeaponViewState.accept(view);
+                }
+                if (tick == 15) ClientWeaponViewState.accept(
+                        new WeaponViewPayload(dimension, id, type, rack, down, age), release);
+                ClientWeaponViewState.prepareExhaust(null);
+                var model = (net.minecraft.world.entity.Entity) modelField.get(null);
+                verifyModelHeading(mc, model, tick < 15, "rack drop in weapon view at tick " + tick);
+                require(model.getDeltaMovement().equals(movement), "Observer changed the displayed movement");
+                var data = model.getPersistentData();
+                require(tick < 15 ? data.getCompound("MianbaoFarRackRelease").equals(release)
+                        : !data.contains("MianbaoFarRackRelease"), "Stale observer release pose at tick " + tick);
+            }
+        } finally {
+            ClientWeaponViewState.clear();
+            MathematicalMissileVisuals.accept(new MathematicalMissilePayload(dimension, age + 16, List.of(), List.of(id)));
+        }
+        System.out.println("PASS: immediate weapon view, re-entry, drop orientation and transition, privatePose=" + privatePose);
     }
 
     private static void verifyRenderedLaunchPose(Minecraft mc) {

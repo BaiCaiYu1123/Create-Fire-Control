@@ -26,6 +26,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiConsumer;
 
 @EventBusSubscriber(modid = StabilizedTurret.MOD_ID)
 public final class FoldingMagazineLaunches {
@@ -65,6 +66,32 @@ public final class FoldingMagazineLaunches {
         return links.pairs.stream()
                 .filter(link -> link.rack.equals(rack) && link.rack.isSameTarget(level) && link.door.isSameTarget(level))
                 .map(Link::door).toList();
+    }
+
+    public static void forEachBindingWithin(ServerLevel level, Set<BlockPos> positions,
+                                            BiConsumer<BlockPos, BlockPos> action) {
+        Links links = level.getDataStorage().get(FACTORY, DATA_NAME);
+        if (links == null) return;
+        for (Link link : links.pairs) {
+            BlockPos door = link.door.pos(), rack = link.rack.pos();
+            if (positions.contains(door) && positions.contains(rack)
+                    && link.door.resolve(level) instanceof FoldingMagazineBlockEntity
+                    && supportsRack(level.getBlockState(rack)) && link.rack.isSameTarget(level)) {
+                action.accept(door, rack);
+            }
+        }
+    }
+
+    public static void restoreBinding(ServerLevel level, BlockPos doorPos, BlockPos rackPos) {
+        if (!level.hasChunkAt(doorPos) || !level.hasChunkAt(rackPos)
+                || !(level.getBlockEntity(doorPos) instanceof FoldingMagazineBlockEntity door) || door.isRemoved()
+                || !supportsRack(level.getBlockState(rackPos))) return;
+        Link pair = new Link(BindingRef.capture(level, doorPos), BindingRef.capture(level, rackPos));
+        Links links = level.getDataStorage().computeIfAbsent(FACTORY, DATA_NAME);
+        // Reapplying the same blueprint data refreshes the targets without toggling the link off.
+        links.pairs.remove(pair);
+        links.pairs.add(pair);
+        links.setDirty();
     }
 
     static void removeDoor(ServerLevel level, BlockPos pos) {

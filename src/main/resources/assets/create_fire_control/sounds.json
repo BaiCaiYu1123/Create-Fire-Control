@@ -7,6 +7,10 @@
     "subtitle": "subtitles.create_fire_control.controller_plug_out",
     "sounds": [{"name": "create_fire_control:controller/plug_out"}]
   },
+  "medium_cannon_breech_open": {
+    "subtitle": "subtitles.create_fire_control.medium_cannon_breech_open",
+    "sounds": [{"name": "create_fire_control:medium_cannon_breech_open", "preload": true}]
+  },
   "type_10_loader": {
     "subtitle": "subtitles.create_fire_control.type_10_loader",
     "sounds": [{"name": "create_fire_control:type_10_loader", "attenuation_distance": 16}]

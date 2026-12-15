@@ -17,7 +17,7 @@ public record TargetLockTelemetry(
         Vec3 lineOfSight = target.subtract(observer);
         double distance = lineOfSight.length();
         double closing = distance < 1.0e-6 ? 0.0
-                : -targetVelocity.subtract(observerVelocity).dot(lineOfSight.scale(1.0 / distance)) * 20.0;
+                : -targetVelocity.subtract(observerVelocity).dot(lineOfSight) / distance * 20.0;
         return new TargetLockTelemetry(targetVelocity, distance, closing,
                 Double.isFinite(groundHeight) ? Math.max(0.0, target.y - groundHeight) : Double.NaN);
     }

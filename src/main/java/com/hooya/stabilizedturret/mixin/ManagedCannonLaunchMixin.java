@@ -1,7 +1,6 @@
 package com.hooya.stabilizedturret.mixin;
 
 import com.hooya.stabilizedturret.content.controller.CannonMountCompat;
-import com.hooya.stabilizedturret.content.controller.ManagedCannonDamage;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import net.minecraft.world.level.Level;
@@ -18,9 +17,8 @@ public abstract class ManagedCannonLaunchMixin {
                     + "(Lnet/minecraft/world/level/Level;Lrbasamoyai/createbigcannons/cannon_control/contraption/PitchOrientedContraptionEntity;)V"))
     private void fireControl$markAutomaticRounds(AbstractMountedCannonContraption contraption, Level level,
                                                   PitchOrientedContraptionEntity cannon, Operation<Void> original) {
-        if (!level.isClientSide() && cannon.getController() instanceof BlockEntity mount
-                && CannonMountCompat.isAutomaticFireActive(mount)) {
-            ManagedCannonDamage.runLaunch(() -> original.call(contraption, level, cannon));
+        if (!level.isClientSide() && cannon.getController() instanceof BlockEntity mount) {
+            CannonMountCompat.runAutomaticLaunch(mount, () -> original.call(contraption, level, cannon));
         } else {
             original.call(contraption, level, cannon);
         }

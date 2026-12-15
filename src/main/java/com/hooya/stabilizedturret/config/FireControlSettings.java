@@ -87,9 +87,9 @@ public final class FireControlSettings {
         ARMOR_MAX_EDIT_BLOCKS = server.comment("Maximum number of connected polyhedral armor blocks in one editing session.")
                 .translation("create_fire_control.configuration.polyhedralArmor.maxEditBlocks")
                 .defineInRange("maxEditBlocks", 64, 2, ShapeBounds.MAX_BLOCK_SPAN);
-        ARMOR_MAX_EDIT_VERTICES = server.comment("Maximum vertex count in one polyhedral armor group edit.")
+        ARMOR_MAX_EDIT_VERTICES = server.comment("Vertex allowance per selected block in a polyhedral armor group edit. Values above the single-block capacity (256) are treated as 256.")
                 .translation("create_fire_control.configuration.polyhedralArmor.maxEditVertices")
-                .defineInRange("maxEditVertices", 256, 4, ShapeBounds.MAX_GROUP_POINTS);
+                .defineInRange("maxEditVertices", 256, 4, 1024);
         ARMOR_MAX_HOLES_PER_BLOCK = server.comment("Maximum projectile bores per armor block. Zero disables the bore mechanic and enables ordinary projectile damage.")
                 .translation("create_fire_control.configuration.polyhedralArmor.maxHolesPerBlock")
                 .defineInRange("maxHolesPerBlock", 36, 0, Integer.MAX_VALUE);
@@ -178,8 +178,9 @@ public final class FireControlSettings {
     }
 
     /** Existing drafts above a lowered limit can still be edited and reduced. */
-    public static boolean allowsArmorVertices(int originalCount, int proposedCount) {
-        return proposedCount <= Math.max(originalCount, armorMaxEditVertices());
+    public static int armorGroupVertexLimit(int blockCount, int originalCount) {
+        int perBlock = Math.min(armorMaxEditVertices(), ShapeBounds.BLOCK.maxPoints());
+        return Math.max(originalCount, Math.min(ShapeBounds.MAX_GROUP_POINTS, blockCount * perBlock));
     }
 
     private static int armorLimit(String path, ModConfigSpec.IntValue field) {

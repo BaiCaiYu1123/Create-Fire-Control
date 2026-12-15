@@ -43,13 +43,14 @@ public final class CustomBearingFireControl implements StabilizerAxis {
     private final Map<BindingRef, Control> controls = new HashMap<>();
     private @Nullable RotaryConstraintHandle joint;
     private boolean legacyOwnsJoint;
+    private boolean pending;
     private @Nullable BindingRef appliedOwner;
 
     public record Settings(boolean yaw, boolean stabilizeWorld, boolean reaction, double speed,
                            double depression, double elevation, YawLimits limits) {}
 
     private record Aim(DirectionSample measured, Vec3 requested, double sign, List<FiniteAimTarget> targets,
-                       @Nullable Vec3 operatorDirection) {}
+                       @Nullable Vec3 operatorDirection, boolean automaticTraverse) {}
 
     private record DirectionSample(UUID bodyId, Vec3 localDirection) {
         @Nullable Vec3 worldDirection(@Nullable SubLevelContainer container) {
@@ -182,6 +183,7 @@ public final class CustomBearingFireControl implements StabilizerAxis {
         var ref = BindingRef.capture(bearing.level(), host.getBlockPos());
         Control control = controls.computeIfAbsent(ref, ignored -> new Control(host instanceof StabilizerControllerBlockEntity));
         control.settings = settings;
+        pending = true;
         long now = bearing.level().getGameTime();
         if (control.heartbeat != now) {
             control.heartbeat = now;
@@ -202,6 +204,11 @@ public final class CustomBearingFireControl implements StabilizerAxis {
 
     public void aim(BlockEntity host, Settings settings, Vec3 measured, Vec3 requested, double sign,
                     List<FiniteAimTarget> targets, @Nullable Vec3 operatorDirection) {
+        aim(host, settings, measured, requested, sign, targets, operatorDirection, false);
+    }
+
+    public void aim(BlockEntity host, Settings settings, Vec3 measured, Vec3 requested, double sign,
+                    List<FiniteAimTarget> targets, @Nullable Vec3 operatorDirection, boolean automaticTraverse) {
         if (!isAssembled() || measured == null || requested == null
                 || measured.lengthSqr() < 1e-8 || requested.lengthSqr() < 1e-8) return;
         maintain(host, settings);
@@ -209,7 +216,7 @@ public final class CustomBearingFireControl implements StabilizerAxis {
         if (control == null) return;
         DirectionSample sample = sampleDirection(measured, control.source);
         if (sample == null) return;
-        control.aim = new Aim(sample, requested, sign, targets, operatorDirection);
+        control.aim = new Aim(sample, requested, sign, targets, operatorDirection, automaticTraverse);
         control.aimTick = bearing.level().getGameTime();
     }
 
@@ -237,7 +244,14 @@ public final class CustomBearingFireControl implements StabilizerAxis {
         control.neutralTick = bearing.level().getGameTime();
     }
 
+    // Block entities can publish after the attachment's entity tick. Consume those
+    // inputs before the same physics step that takes over a native swivel bearing.
+    void applyPending(ServerLevel level) {
+        if (pending) tick(level);
+    }
+
     void tick(ServerLevel level) {
+        pending = false;
         long now = level.getGameTime();
         Control selected = null;
         BindingRef source = null;
@@ -279,6 +293,11 @@ public final class CustomBearingFireControl implements StabilizerAxis {
             Vec3 currentDirection = aim.measured().worldDirection(container);
             if (currentDirection == null) return;
             Vec3 target = BearingStabilizer.scaleAimDirection(worldAxis(), currentDirection, aim.requested(), aim.sign());
+            if (aim.automaticTraverse()) {
+                BearingStabilizer.commandAutomaticAim(this, currentDirection, target, options.yaw(), options.speed(),
+                        options.depression(), options.elevation(), Vec3.ZERO);
+                return;
+            }
             BearingStabilizer.commandFiniteAim(this, currentDirection, target, options.yaw(), options.speed(),
                     options.depression(), options.elevation(), Vec3.ZERO,
                     Math.abs(aim.sign() - 1) < 1e-9 ? aim.targets() : List.of(),
@@ -293,6 +312,7 @@ public final class CustomBearingFireControl implements StabilizerAxis {
 
     void clearControl() {
         resetStabilizer();
+        pending = false;
         controls.clear();
     }
 

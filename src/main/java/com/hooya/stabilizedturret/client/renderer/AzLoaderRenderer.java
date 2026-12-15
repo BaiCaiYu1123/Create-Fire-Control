@@ -1,6 +1,13 @@
 package com.hooya.stabilizedturret.client.renderer;
 
 import com.hooya.stabilizedturret.content.loader.AzLoaderBlockEntity;
+import com.hooya.stabilizedturret.content.loader.MzAmmo;
+import net.minecraft.client.Minecraft;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.item.ItemDisplayContext;
+import net.minecraft.world.item.ItemStack;
+import software.bernie.geckolib.util.RenderUtil;
+import java.util.EnumMap;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.math.Axis;
@@ -11,14 +18,14 @@ import net.minecraft.core.Direction;
 import net.minecraft.world.level.block.HorizontalDirectionalBlock;
 import software.bernie.geckolib.cache.object.BakedGeoModel;
 import software.bernie.geckolib.cache.object.GeoBone;
-import software.bernie.geckolib.renderer.GeoBlockRenderer;
 
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 
-public class AzLoaderRenderer extends GeoBlockRenderer<AzLoaderBlockEntity> {
+public class AzLoaderRenderer extends LoaderRenderer<AzLoaderBlockEntity> {
     private static final Map<String, Integer> SLOT_BONE_INDEX = new HashMap<>();
+    private final Map<MzAmmo, ItemStack> roundModels = new EnumMap<>(MzAmmo.class);
     private static final Set<String> CASING_BONES = Set.of(AzLoaderModel.CASING_BONES);
 
     static {
@@ -65,8 +72,26 @@ public class AzLoaderRenderer extends GeoBlockRenderer<AzLoaderBlockEntity> {
             bone.setHidden(false);
         }
         Integer slot = SLOT_BONE_INDEX.get(bone.getName());
-        if (slot != null && (animatable.getSlots() & (1 << slot)) == 0) {
-            bone.setHidden(true);
+        if (slot != null) {
+            MzAmmo ammo = animatable.ammoAt(slot);
+            if (ammo == null) return;
+            if (ammo != MzAmmo.STANDARD && bone.getName().equals(AzLoaderModel.SHELL_BONES[slot])) {
+                ItemStack round = roundModels.computeIfAbsent(ammo,
+                        type -> BuiltInRegistries.ITEM.get(type.round).getDefaultInstance());
+                if (!round.isEmpty()) {
+                    if (!isReRender && bone.getScaleX() > 0.001f) {
+                        poseStack.pushPose();
+                        RenderUtil.prepMatrixForBone(poseStack, bone);
+                        RenderUtil.translateToPivotPoint(poseStack, bone);
+                        poseStack.translate(-0.01 / 16, -7.475 / 16, -1.0 / 16);
+                        MzLoaderRenderer.fitProjectile(poseStack, ammo);
+                        Minecraft.getInstance().getItemRenderer().renderStatic(round, ItemDisplayContext.NONE,
+                                packedLight, packedOverlay, poseStack, bufferSource, animatable.getLevel(), slot);
+                        poseStack.popPose();
+                    }
+                    return;
+                }
+            }
         }
         if (CASING_BONES.contains(bone.getName())) {
             bone.setHidden(false);

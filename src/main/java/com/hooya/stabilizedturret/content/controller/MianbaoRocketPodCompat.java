@@ -3,7 +3,9 @@ package com.hooya.stabilizedturret.content.controller;
 import com.hooya.stabilizedturret.StabilizedTurret;
 import dev.ryanhcode.sable.Sable;
 import dev.ryanhcode.sable.api.sublevel.SubLevelContainer;
+import dev.ryanhcode.sable.mixinterface.clip_overwrite.ClipContextExtension;
 import dev.ryanhcode.sable.sublevel.SubLevel;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.tags.FluidTags;
@@ -11,6 +13,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
@@ -45,6 +48,18 @@ public final class MianbaoRocketPodCompat {
     private static final Map<ResourceLocation, RocketWarhead> ROCKETS = rocketEntities();
     private static final Map<PodFamily, Optional<Method>> FIRE_METHODS = new ConcurrentHashMap<>();
     private static final Map<RocketWarhead, Optional<Method>> FLIGHT_METHODS = new ConcurrentHashMap<>();
+    private static final ClassValue<Optional<Method>> NATIVE_MUZZLE = new ClassValue<>() {
+        @Override protected Optional<Method> computeValue(Class<?> blockClass) {
+            try {
+                Class<?> geometry = Class.forName("net.mcreator.myfirstmod.util.RackLaunchGeometry", false,
+                        blockClass.getClassLoader());
+                return Optional.of(geometry.getMethod("rocketMuzzle", BlockGetter.class,
+                        BlockState.class, BlockPos.class, Direction.class));
+            } catch (ReflectiveOperationException | LinkageError unavailable) {
+                return Optional.empty();
+            }
+        }
+    };
 
     private enum PodFamily {
         STANDARD("rocketpod", 14, "RocketpodfireProcedure"),
@@ -183,8 +198,9 @@ public final class MianbaoRocketPodCompat {
     public static @Nullable Vec3 muzzle(Level level, BindingRef ref) {
         PodContext context = resolve(level, ref);
         if (context == null) return null;
-        return Sable.HELPER.projectOutOfSubLevel(
-                context.level(), localMuzzle(context));
+        Vec3 muzzle = resolvedLocalMuzzle(context);
+        SubLevel carrier = Sable.HELPER.getContaining(context.level(), context.pos());
+        return carrier == null ? muzzle : carrier.logicalPose().transformPosition(muzzle);
     }
 
     /**
@@ -199,7 +215,7 @@ public final class MianbaoRocketPodCompat {
                 .getSubLevel(ref.subLevelId());
         if (carrier == null || carrier.isRemoved()) return Vec3.ZERO;
 
-        Vec3 localMuzzle = localMuzzle(context);
+        Vec3 localMuzzle = resolvedLocalMuzzle(context);
         Vector3d localPoint = new Vector3d(
                 localMuzzle.x, localMuzzle.y, localMuzzle.z);
         try {
@@ -237,14 +253,9 @@ public final class MianbaoRocketPodCompat {
     public static @Nullable Vec3 launchDirection(Level level, BindingRef ref) {
         PodContext context = resolve(level, ref);
         if (context == null) return null;
-        Direction facing = facing(context.state());
-        Vec3 localOrigin = Vec3.atCenterOf(context.pos());
-        Vec3 localForward = localOrigin.add(
-                facing.getStepX(), facing.getStepY(), facing.getStepZ());
-        Vec3 worldOrigin = Sable.HELPER.projectOutOfSubLevel(context.level(), localOrigin);
-        Vec3 worldForward = Sable.HELPER.projectOutOfSubLevel(context.level(), localForward);
-        Vec3 direction = worldForward.subtract(worldOrigin);
-        return direction.lengthSqr() < 1.0e-8 ? null : direction.normalize();
+        Vec3 axis = Vec3.atLowerCornerOf(facing(context.state()).getNormal());
+        SubLevel carrier = Sable.HELPER.getContaining(context.level(), context.pos());
+        return carrier == null ? axis : carrier.logicalPose().transformNormal(axis).normalize();
     }
 
     public static double muzzleSpeed(Level level, BindingRef ref) {
@@ -287,7 +298,7 @@ public final class MianbaoRocketPodCompat {
     public static double firstTickDrag(Level level, BindingRef ref) {
         PodContext context = resolve(level, ref);
         return context != null && context.level().getFluidState(
-                net.minecraft.core.BlockPos.containing(localMuzzle(context))).is(FluidTags.WATER)
+                BlockPos.containing(resolvedLocalMuzzle(context))).is(FluidTags.WATER)
                 ? WATER_DRAG : AIR_DRAG;
     }
 
@@ -350,9 +361,12 @@ public final class MianbaoRocketPodCompat {
             double closestDistanceSqr = Double.POSITIVE_INFINITY;
 
             if (isSegmentLoaded(root, position, next)) {
-                BlockHitResult terrain = root.clip(new ClipContext(
+                ClipContext context = new ClipContext(
                         position, next, ClipContext.Block.COLLIDER,
-                        ClipContext.Fluid.NONE, CollisionContext.empty()));
+                        ClipContext.Fluid.NONE, CollisionContext.empty());
+                // The structure sweep below returns world-space contacts and can exclude the carrier.
+                ((ClipContextExtension) context).sable$setSubLevelIgnoring(subLevel -> true);
+                BlockHitResult terrain = root.clip(context);
                 if (terrain.getType() != HitResult.Type.MISS) {
                     closest = terrain.getLocation();
                     closestDistanceSqr = position.distanceToSqr(closest);
@@ -489,6 +503,24 @@ public final class MianbaoRocketPodCompat {
         return Direction.NORTH;
     }
 
+    private static Vec3 resolvedLocalMuzzle(PodContext context) {
+        // These families use the adjustable muzzle in newer Mianbao builds.
+        if (context.family().isModern() || context.family().isHeavy()) {
+            Method nativeMuzzle = NATIVE_MUZZLE.get(context.state().getBlock().getClass()).orElse(null);
+            if (nativeMuzzle != null) {
+                try {
+                    Vec3 muzzle = (Vec3) nativeMuzzle.invoke(null, context.level(), context.state(), context.pos(),
+                            facing(context.state()));
+                    if (finite(muzzle)) return muzzle;
+                } catch (ReflectiveOperationException | LinkageError unavailable) {
+                    // Older installations and legacy pods use the fixed muzzle below.
+                }
+            }
+        }
+        return localMuzzle(context);
+    }
+
+    // Some Mianbao builds apply their pose adjustment at the return of this fallback.
     private static Vec3 localMuzzle(PodContext context) {
         Direction facing = facing(context.state());
         return Vec3.atCenterOf(context.pos()).add(

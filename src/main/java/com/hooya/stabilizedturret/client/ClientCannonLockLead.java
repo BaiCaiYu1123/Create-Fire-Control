@@ -89,7 +89,8 @@ public final class ClientCannonLockLead {
 
     public static @Nullable CannonLockLeadPayload.Track radar() {
         var track = fresh() ? current.radar() : null;
-        return track != null && track.id() != null && ClientRadarState.isActive() && !ClientRadarState.isAircraftMode()
+        return track != null && track.id() != null && !ClientRadarState.isInterfered(track.id())
+                && ClientRadarState.isActive() && !ClientRadarState.isAircraftMode()
                 && Objects.equals(track.id(), ClientRadarState.getLockedTarget()) ? track : null;
     }
 

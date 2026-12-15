@@ -1,6 +1,7 @@
 package com.hooya.stabilizedturret.compat.touhoumaid;
 
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
+import com.hooya.stabilizedturret.content.loader.MaidCannonLoading;
 import com.hooya.stabilizedturret.network.MaidLoadingAnimationPayload;
 import com.hooya.stabilizedturret.registry.ModSounds;
 import dev.ryanhcode.sable.Sable;
@@ -28,9 +29,15 @@ final class MaidLoadingAnimationSync {
         send(maid, false);
     }
 
-    static void playBreechSound(EntityMaid maid, Vec3 worldPosition, boolean opening) {
+    static void playBreechSound(EntityMaid maid, MaidCannonLoading.Target target, boolean opening) {
         ServerLevel root = rootLevel(maid);
         if (root == null) return;
+        Vec3 worldPosition = target.breechWorldCenter();
+        if (opening && target.usesMediumBreechSound()) {
+            sendPositionalSound(root, worldPosition, ModSounds.MEDIUM_CANNON_BREECH_OPEN.get(),
+                    SoundSource.BLOCKS, 1.0F, 1.0F, BREECH_SOUND_RANGE_SQR);
+            return;
+        }
         SoundEvent sound = opening ? SoundEvents.IRON_TRAPDOOR_OPEN
                 : SoundEvents.IRON_TRAPDOOR_CLOSE;
         sendPositionalSound(root, worldPosition, sound, SoundSource.BLOCKS,

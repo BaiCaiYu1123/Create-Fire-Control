@@ -24,4 +24,21 @@ class WorldEditorCameraTest {
         near(slow.scale(3),WorldEditorCamera.step(145,20,1,0,0,.6));
         near(slow.scale(-1),WorldEditorCamera.step(145,20,-1,0,0,.2));
     }
+
+    @Test void scrollingChangesSpeedWithinBoundsForThisEditorOnly() {
+        var camera=new WorldEditorCamera();
+        assertEquals(100,camera.speedPercent());
+        camera.adjustSpeed(.5);
+        camera.adjustSpeed(.5);
+        assertEquals(125,camera.speedPercent());
+        camera.adjustSpeed(-2);
+        assertEquals(80,camera.speedPercent());
+        camera.adjustSpeed(-100);
+        assertEquals(10,camera.speedPercent());
+        camera.adjustSpeed(100);
+        assertEquals(300,camera.speedPercent());
+        assertEquals(100,new WorldEditorCamera().speedPercent());
+        camera.resetSpeed();
+        assertEquals(100,camera.speedPercent());
+    }
 }

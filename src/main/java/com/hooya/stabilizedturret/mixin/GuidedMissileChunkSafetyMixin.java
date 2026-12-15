@@ -2,7 +2,6 @@ package com.hooya.stabilizedturret.mixin;
 
 import com.hooya.stabilizedturret.content.controller.AircraftCarrierCollision;
 import com.hooya.stabilizedturret.content.controller.MianbaoAirDefenseCompat;
-import com.hooya.stabilizedturret.content.controller.MianbaoCountermeasureCompat;
 import com.hooya.stabilizedturret.content.controller.MianbaoMissileCompat;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
@@ -42,33 +41,6 @@ public abstract class GuidedMissileChunkSafetyMixin {
         if (level.isClientSide()
                 && missile.getPersistentData().getBoolean("CreateFireControlRemoteVisual")) {
             ci.cancel();
-            return;
-        }
-        if (!level.isClientSide()
-                && MianbaoCountermeasureCompat.isCountermeasure(missile)
-                && missile.getPersistentData().getBoolean(
-                MianbaoCountermeasureCompat.TRACKED_TAG)) {
-            MianbaoMissileCompat.noteNativeMissileTick(missile);
-            ServerLevel root = MianbaoMissileCompat.getRootServerLevel(missile);
-            if (root == null) {
-                ci.cancel();
-                return;
-            }
-            Vec3 start = MianbaoMissileCompat.getWorldPosition(missile);
-            Vec3 movement = MianbaoMissileCompat.getWorldVelocity(missile);
-            int samples = Math.max(1, Mth.ceil(Math.max(
-                    Math.abs(movement.x), Math.abs(movement.z)) / 8.0));
-            for (int i = 0; i <= samples; i++) {
-                double fraction = (double) i / samples;
-                int blockX = Mth.floor(start.x + movement.x * fraction);
-                int blockZ = Mth.floor(start.z + movement.z * fraction);
-                if (root.getChunkSource().getChunkNow(blockX >> 4, blockZ >> 4) == null) {
-                    MianbaoMissileCompat.advanceWithoutRootChunkCollision(missile);
-                    MianbaoCountermeasureCompat.applySkippedArrowPhysics(missile);
-                    ci.cancel();
-                    return;
-                }
-            }
             return;
         }
         if (level.isClientSide() || !MianbaoAirDefenseCompat.isAnyFireControlMissile(missile)) return;

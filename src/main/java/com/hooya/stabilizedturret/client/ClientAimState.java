@@ -149,7 +149,7 @@ public final class ClientAimState {
     private static final Map<SightSource,MarkerContact> renderMarkerContacts=new java.util.LinkedHashMap<>();
     // Local geometry at plot coordinates can jitter by a few floating-point bits.
     // Keep display history per physical cannon rather than per exact vector sample.
-    private record SightSource(UUID bodyId,long x,long y,long z) {
+    record SightSource(UUID bodyId,long x,long y,long z) {
         static SightSource of(AimGroupSessionPayload.MuzzleFrame frame) {
             Vec3 origin=frame.localOrigin();
             return new SightSource(frame.bodyId(),Math.round(origin.x*16),
@@ -223,6 +223,7 @@ public final class ClientAimState {
     }
 
     private static void resetConnectionView(boolean resetAcquisitions) {
+        ThirdPersonAimHudRenderer.clearTransitions();
         ClientScopeOrientation.clear();
         ScopeAmmoHud.clear();
         VirtualScopeVisibility.clear();
@@ -311,6 +312,11 @@ public final class ClientAimState {
             // Before first-person suppression becomes active, Sable returns
             // the fully transformed world look vector here.
             captureStableWorldLook(player.getLookAngle());
+        }
+        if (headAim != payload.headAim() || scoped != payload.scoped() || podView != payload.podView()
+                || !Objects.equals(cannonMountPos, payload.cannonMountPos())
+                || !Objects.equals(cannonMountSubLevelId, payload.cannonMountSubLevelId())) {
+            ThirdPersonAimHudRenderer.clearTransitions();
         }
         active = true;
         remoteControl = payload.remoteControl();
@@ -709,15 +715,11 @@ public final class ClientAimState {
 
     @SubscribeEvent
     public static void onMouseScroll(InputEvent.MouseScrollingEvent event) {
-        if (!isOpticalView() || Math.abs(event.getScrollDeltaY()) < 1.0e-6) {
+        double scrollDelta = event.getScrollDeltaY();
+        if (!isOpticalView() || Math.abs(scrollDelta) < 1.0e-6) {
             return;
         }
-        double step = Math.signum(event.getScrollDeltaY());
-        if (isPodView()) {
-            ClientScopeConfig.setPodZoom(ClientScopeConfig.getPodZoom() + step);
-        } else {
-            ClientScopeConfig.setZoom(ClientScopeConfig.getZoom() + step);
-        }
+        ClientScopeConfig.scrollZoom(isPodView(), scrollDelta);
         event.setCanceled(true);
     }
 
@@ -2194,13 +2196,7 @@ public final class ClientAimState {
         if (!renderAimGroups.isEmpty()) {
             List<Vec3> points=new ArrayList<>();
             for (int index=0;index<renderAimGroups.size();index++) {
-                var group=renderAimGroups.get(index);
-                Vec3 point=renderCannonPoint(group,partialTick);
-                if (point==null && !hasRenderMuzzle(group)) {
-                    int stored=cannonAimGroupIndices.indexOf(index);
-                    if (stored>=0) point=previousCannonAimGroupPoints.get(stored)
-                            .lerp(cannonAimGroupPoints.get(stored),Mth.clamp(partialTick,0,1));
-                }
+                Vec3 point = groupMarkerPoint(index, partialTick, null);
                 if (point!=null) points.add(point);
             }
             return List.copyOf(points);
@@ -2216,6 +2212,33 @@ public final class ClientAimState {
             interpolated.add(previous.lerp(current, alpha));
         }
         return List.copyOf(interpolated);
+    }
+
+    static int hudMarkerCount() {
+        return hasAimGroups() ? renderAimGroups.size() : hasCannonAimPoint() ? 1 : 0;
+    }
+
+    /** Null for trajectory markers. Unframed groups have only their original packet slot as identity. */
+    static @Nullable SightSource hudMarkerSource(int index) {
+        if (!hasAimGroups()) return new SightSource(null, -1, 0, 0);
+        var group = renderAimGroups.get(index);
+        if (group.ballistic() != null) return null;
+        return group.frame() == null ? new SightSource(null, index, 0, 0) : SightSource.of(group.frame());
+    }
+
+    static @Nullable Vec3 hudMarkerPoint(int index, float partialTick, @Nullable Vec3 transitionCamera) {
+        if (hasAimGroups()) return groupMarkerPoint(index, partialTick, transitionCamera);
+        if (transitionCamera == null) return getCannonAimPoint(partialTick);
+        return ReticleDepthTransition.packetPoint(previousCannonAimPoint, cannonAimPoint, partialTick, transitionCamera);
+    }
+
+    private static @Nullable Vec3 groupMarkerPoint(int index, float partialTick, @Nullable Vec3 transitionCamera) {
+        var group = renderAimGroups.get(index);
+        Vec3 live = renderCannonPoint(group, partialTick);
+        if (live != null || hasRenderMuzzle(group)) return live;
+        int stored = cannonAimGroupIndices.indexOf(index);
+        return stored < 0 ? null : ReticleDepthTransition.packetPoint(previousCannonAimGroupPoints.get(stored),
+                cannonAimGroupPoints.get(stored), partialTick, transitionCamera);
     }
 
     /** A camera-relative far point projects as a direction, without muzzle parallax or terrain queries. */
@@ -2248,6 +2271,7 @@ public final class ClientAimState {
         }
         while (renderMotionHistory.size()>128) renderMotionHistory.remove(renderMotionHistory.keySet().iterator().next());
         if (payload.groups().isEmpty()) {
+            ThirdPersonAimHudRenderer.clearTransitions();
             groupAimOwnsMarker = false;
             directionalGroupMarkers = false;
             renderMotionHistory.clear();
@@ -2378,12 +2402,21 @@ public final class ClientAimState {
                 ballistic.quadraticDrag(),ballistic.maxTicks());
         long renderTick=minecraft.level.getGameTime();
         MarkerContact contact=renderMarkerContacts.get(source);
-        // The point itself must follow the rendered bore at FPS, not the 20 Hz query clock.
-        // Leaving the finite cached voxel requires an immediate new terrain query.
-        Vec3 lodPoint=ballistic==null && contact!=null && contact.lodHit()!=null
-                ? contact.lodHit().ray(origin,direction,AimRayLimits.LOD_DISTANCE) : null;
-        if (contact==null || contact.tick()!=renderTick || !contact.profile().equals(profile)
-                || (ballistic==null && contact.lodHit()!=null && lodPoint==null)) {
+        boolean refresh = contact == null || contact.tick() != renderTick || !contact.profile().equals(profile);
+        Vec3 impact = null;
+        if (!refresh) {
+            impact = contact.point();
+            // Leaving a cached face says nothing about what lies beyond its edge.
+            // Query the scene again in this frame before treating the ray as a miss.
+            if (ballistic == null && contact.lodHit() != null) {
+                impact = contact.lodHit().ray(origin, direction, AimRayLimits.LOD_DISTANCE);
+                refresh = impact == null;
+            } else if (ballistic == null && contact.face() != null) {
+                impact = cachedMarkerPoint(minecraft, contact.face(), partialTick, launch, direction, null);
+                refresh = impact == null;
+            }
+        }
+        if (refresh) {
             long sweepStarted=System.nanoTime();
             MarkerFace[] surface={null};
             VoxyLodRaycaster.RayHit lodHit=null;
@@ -2392,7 +2425,9 @@ public final class ClientAimState {
                 SightRaycastResult hit=clipSightRayIgnoringStructures(minecraft,minecraft.player,origin,
                         origin.add(direction.scale(AIM_RAY_DISTANCE)),direction,ignored);
                 sampled=hit.hit()?hit.target():null;
-                surface[0]=markerSurface(minecraft,hit);
+                // Starting inside a block supplies no reusable entrance face.
+                if (!(hit.rawResult() instanceof net.minecraft.world.phys.BlockHitResult block && block.isInside()))
+                    surface[0]=markerSurface(minecraft,hit);
                 lodHit=hit.lodHit();
             } else sampled=VoxyLodRaycaster.clipCannonBallistic(minecraft.level,origin,
                     launch.velocity(),ballistic.maxTicks(),ballistic.gravity(),ballistic.drag(),ballistic.quadraticDrag(),
@@ -2407,7 +2442,7 @@ public final class ClientAimState {
             CannonMarkerSurface queriedSurface = surface[0] == null ? null : surface[0].rendered(minecraft.level, partialTick);
             if (queriedSurface!=null && (sampled==null || queriedSurface.point().distanceToSqr(sampled)>1e-8)) surface[0]=null;
             contact=new MarkerContact(renderTick,profile,sampled,surface[0],lodHit);
-            lodPoint=lodHit==null ? null : lodHit.ray(origin,direction,AimRayLimits.LOD_DISTANCE);
+            impact = sampled;
             long elapsed=System.nanoTime()-sweepStarted;
             markerSweepCount++;
             markerSweepNanos+=elapsed;
@@ -2415,24 +2450,9 @@ public final class ClientAimState {
             renderMarkerContacts.put(source,contact);
             while (renderMarkerContacts.size()>128) renderMarkerContacts.remove(renderMarkerContacts.keySet().iterator().next());
         }
-        Vec3 impact=ballistic==null && contact.lodHit()!=null ? lodPoint : contact.point();
-        CannonMarkerSurface currentSurface = contact.face() == null ? null : contact.face().rendered(minecraft.level, partialTick);
-        if (currentSurface!=null) {
-            Vec3 current=ballistic==null ? currentSurface.ray(origin,direction,AIM_RAY_DISTANCE)
-                    : currentSurface.trajectory(launch,ballistic.gravity(),ballistic.drag(),ballistic.quadraticDrag(),
-                    ballistic.maxTicks(),minecraft.level.getMinBuildHeight()-64.0);
-            // Continue the exact rendered trajectory across a flat face only
-            // while the current contact is still a real loaded collision face.
-            // Periodic scene queries refresh cached data; leaving a LOD voxel also re-queries immediately.
-            Vec3 collisionPoint = current;
-            if (current != null && contact.face().bodyId() != null) {
-                SubLevel surfaceBody = SubLevelContainer.getContainer(minecraft.level).getSubLevel(contact.face().bodyId());
-                collisionPoint = surfaceBody instanceof ClientSubLevel surfaceClient && !surfaceBody.isRemoved()
-                        ? surfaceClient.renderPose(partialTick).transformPositionInverse(current) : null;
-            }
-            boolean valid=collisionPoint!=null && validMarkerSurface(minecraft,collisionPoint,contact.face().surface().normal());
-            if (ballistic==null) impact=valid ? current : null;
-            else if (valid) impact=current;
+        if (ballistic != null && contact.face() != null) {
+            Vec3 current = cachedMarkerPoint(minecraft, contact.face(), partialTick, launch, direction, ballistic);
+            if (current != null) impact = current;
         }
         if (ballistic==null) {
             Vec3 lockPoint = opticalLockMarker(origin, direction, partialTick, impact);
@@ -2483,6 +2503,23 @@ public final class ClientAimState {
             }
         }
         return impact;
+    }
+
+    private static @Nullable Vec3 cachedMarkerPoint(Minecraft minecraft, MarkerFace face, float partialTick,
+            CannonRenderFrame launch, Vec3 direction, @Nullable AimGroupSessionPayload.BallisticAim ballistic) {
+        CannonMarkerSurface surface = face.rendered(minecraft.level, partialTick);
+        if (surface == null) return null;
+        Vec3 current = ballistic == null ? surface.ray(launch.origin(), direction, AIM_RAY_DISTANCE)
+                : surface.trajectory(launch, ballistic.gravity(), ballistic.drag(), ballistic.quadraticDrag(),
+                        ballistic.maxTicks(), minecraft.level.getMinBuildHeight() - 64.0);
+        if (current == null) return null;
+        Vec3 local = current;
+        if (face.bodyId() != null) {
+            SubLevel body = SubLevelContainer.getContainer(minecraft.level).getSubLevel(face.bodyId());
+            if (!(body instanceof ClientSubLevel client) || body.isRemoved()) return null;
+            local = client.renderPose(partialTick).transformPositionInverse(current);
+        }
+        return validMarkerSurface(minecraft, local, face.surface().normal()) ? current : null;
     }
 
     private static MarkerFace markerSurface(Minecraft minecraft,SightRaycastResult clipped) {

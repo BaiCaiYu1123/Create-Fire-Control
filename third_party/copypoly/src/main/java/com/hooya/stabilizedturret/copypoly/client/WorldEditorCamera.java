@@ -18,12 +18,17 @@ import org.lwjgl.glfw.GLFW;
 
 /** A local-only camera entity. It is never spawned, synchronized, or used to move the player. */
 final class WorldEditorCamera {
+    private static final double DEFAULT_SPEED=.4;
+    private static final double SCROLL_SPEED_FACTOR=1.25;
+    private static final double MIN_SPEED_MULTIPLIER=.1;
+    private static final double MAX_SPEED_MULTIPLIER=3;
+
     private final Set<KeyMapping> held=new HashSet<>();
     private CameraEntity camera;
     private ClientLevel level;
     private Vec3 initialPosition;
     private float initialYaw,initialPitch;
-    private double speed=.4;
+    private double speedMultiplier=1;
     private Vec3 velocity=Vec3.ZERO;
 
     void start() {
@@ -87,11 +92,15 @@ final class WorldEditorCamera {
         velocity=Vec3.ZERO;
         camera.setOldPosAndRot();
     }
-    void dolly(double amount) {
-        if(!active())return;
-        camera.setPos(camera.position().add(Vec3.directionFromRotation(camera.getXRot(),camera.getYRot()).scale(amount*1.6)));
-        velocity=Vec3.ZERO;
-        camera.setOldPosAndRot();
+    void adjustSpeed(double scroll) {
+        if (!Double.isFinite(scroll)) return;
+        speedMultiplier=Math.clamp(speedMultiplier*Math.pow(SCROLL_SPEED_FACTOR,scroll),MIN_SPEED_MULTIPLIER,MAX_SPEED_MULTIPLIER);
+    }
+    void resetSpeed() {
+        speedMultiplier=1;
+    }
+    int speedPercent() {
+        return (int)Math.round(speedMultiplier*100);
     }
     private double mouseSensitivity() {
         var options=Minecraft.getInstance().options;
@@ -109,7 +118,8 @@ final class WorldEditorCamera {
         double forward=(down(options.keyUp)?1:0)-(down(options.keyDown)?1:0);
         double side=(down(options.keyRight)?1:0)-(down(options.keyLeft)?1:0);
         double vertical=(down(options.keyJump)?1:0)-(down(options.keyShift)?1:0);
-        Vec3 step=step(camera.getYRot(),camera.getXRot(),forward,side,vertical,speed*(down(options.keySprint)?3:1));
+        double speed=DEFAULT_SPEED*speedMultiplier*(down(options.keySprint)?3:1);
+        Vec3 step=step(camera.getYRot(),camera.getXRot(),forward,side,vertical,speed);
         velocity=velocity.lerp(step,1-Math.exp(-14*.05));
         camera.setPos(camera.position().add(velocity));
     }

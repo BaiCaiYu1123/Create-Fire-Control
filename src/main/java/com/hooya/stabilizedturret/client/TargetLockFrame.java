@@ -59,6 +59,15 @@ final class TargetLockFrame {
             GuiGraphics graphics, Minecraft minecraft, int x, int y, int guiHeight,
             Style style, int color, Vec3 target, TargetLockTelemetry telemetry
     ) {
+        Camera camera = minecraft.gameRenderer.getMainCamera();
+        render(graphics, x, y, guiHeight, style, color, telemetry,
+                motionIndicator(telemetry.velocity(), target.subtract(camera.getPosition())));
+    }
+
+    static void render(
+            GuiGraphics graphics, int x, int y, int guiHeight, Style style, int color,
+            TargetLockTelemetry telemetry, MotionIndicator indicator
+    ) {
         if ((color >>> 24) < 4) return;
         // Draw frames and telemetry at the reference screen proportions.
         float scale = guiHeight / REFERENCE_HEIGHT;
@@ -93,8 +102,6 @@ final class TargetLockFrame {
         text(graphics, kilometres(telemetry.heightAboveGround()) + " km",
                 0, ALTITUDE_Y, true, black, alpha);
 
-        Camera camera = minecraft.gameRenderer.getMainCamera();
-        MotionIndicator indicator = motionIndicator(telemetry.velocity(), target.subtract(camera.getPosition()));
         int circleY = HEADING_Y;
         if (indicator.extension() > 0.0) {
             line(graphics, indicator.x() * 10.0, circleY + indicator.y() * 10.0,
@@ -115,12 +122,21 @@ final class TargetLockFrame {
         double length = Math.hypot(x, y);
         if (length < 1.0e-6) {
             // Pure vertical flight still has a useful up/down direction.
-            if (Math.abs(velocity.y) < 1.0e-6) return new MotionIndicator(0.0, 0.0, 0.0);
+            if (Math.abs(velocity.y) < 1.0e-6) return MotionIndicator.HIDDEN;
             y = -Math.signum(velocity.y);
             length = 1.0;
         }
-        // 0.08 reference pixels per m/s: faster targets always have longer ticks.
-        return new MotionIndicator(x / length, y / length, velocity.length() * 20.0 * 0.08);
+        return new MotionIndicator(x / length, y / length, speedTickLength(velocity));
+    }
+
+    static MotionIndicator radarMotionIndicator(Vec3 velocity, double dx, double dy) {
+        double length = Math.hypot(dx, dy);
+        if (!(length > AircraftRadarHud.MIN_CONTACT_PLOT_MOTION)) return MotionIndicator.HIDDEN;
+        return new MotionIndicator(dx / length, dy / length, speedTickLength(velocity));
+    }
+
+    private static double speedTickLength(Vec3 velocity) {
+        return velocity.length() * 20.0 * 0.08;
     }
 
     private static String kilometres(double metres) {
@@ -223,7 +239,9 @@ final class TargetLockFrame {
         graphics.pose().popPose();
     }
 
-    record MotionIndicator(double x, double y, double extension) {}
+    record MotionIndicator(double x, double y, double extension) {
+        static final MotionIndicator HIDDEN = new MotionIndicator(0.0, 0.0, 0.0);
+    }
 
     private TargetLockFrame() {
     }

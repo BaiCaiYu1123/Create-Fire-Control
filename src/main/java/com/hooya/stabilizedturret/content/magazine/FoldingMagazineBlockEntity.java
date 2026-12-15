@@ -1,6 +1,7 @@
 package com.hooya.stabilizedturret.content.magazine;
 
 import com.hooya.stabilizedturret.content.magazine.FoldingMagazineGeometry.Dimensions;
+import com.hooya.stabilizedturret.content.magazine.FoldingMagazineGeometry.Placement;
 import com.hooya.stabilizedturret.registry.ModBlockEntities;
 import com.simibubi.create.content.decoration.copycat.CopycatBlockEntity;
 import net.minecraft.core.BlockPos;
@@ -13,6 +14,9 @@ import net.minecraft.world.level.block.state.BlockState;
 public final class FoldingMagazineBlockEntity extends CopycatBlockEntity {
     private static final int FRAMES_PER_TICK = 2;
     private Dimensions dimensions = FoldingMagazineGeometry.DEFAULT_DIMENSIONS;
+    private FoldingMagazineAdjustment adjustment = FoldingMagazineAdjustment.DEFAULT;
+    private int rowHalfSteps;
+    private Placement placement = Placement.of(adjustment, 0);
     private int textureRotation;
     private int startFrame;
     private long startTick = Long.MIN_VALUE;
@@ -25,10 +29,23 @@ public final class FoldingMagazineBlockEntity extends CopycatBlockEntity {
     @Override
     public void onLoad() {
         super.onLoad();
-        if (level instanceof ServerLevel server) server.scheduleTick(worldPosition, getBlockState().getBlock(), 1);
+        updatePlacement();
+        if (level instanceof ServerLevel server) {
+            server.scheduleTick(worldPosition, getBlockState().getBlock(), 1);
+            if (isMoving(server.getGameTime())) FoldingMagazinePhysics.animate(server, worldPosition);
+        }
     }
 
     public Dimensions dimensions() { return dimensions; }
+    public FoldingMagazineAdjustment adjustment() { return adjustment; }
+    public Placement placement() { return placement; }
+    public int rowHalfSteps() { return rowHalfSteps; }
+
+    private void updatePlacement() {
+        placement = Placement.of(adjustment, rowHalfSteps);
+        FoldingMagazineSpaceBlock.trackDistant(this, placement.displacement().lengthSqr() > 0);
+    }
+
     public int textureRotation() { return textureRotation; }
 
     @Override
@@ -49,6 +66,19 @@ public final class FoldingMagazineBlockEntity extends CopycatBlockEntity {
     void setDimensions(Dimensions dimensions) {
         if (this.dimensions.equals(dimensions)) return;
         this.dimensions = dimensions;
+        changed();
+    }
+
+    void setAdjustment(FoldingMagazineAdjustment adjustment) {
+        setLayout(dimensions, adjustment, rowHalfSteps);
+    }
+
+    void setLayout(Dimensions dimensions, FoldingMagazineAdjustment adjustment, int rowHalfSteps) {
+        if (this.dimensions.equals(dimensions) && this.adjustment.equals(adjustment) && this.rowHalfSteps == rowHalfSteps) return;
+        this.dimensions = dimensions;
+        this.adjustment = adjustment;
+        this.rowHalfSteps = rowHalfSteps;
+        updatePlacement();
         changed();
     }
 
@@ -84,14 +114,27 @@ public final class FoldingMagazineBlockEntity extends CopycatBlockEntity {
         startFrame = frame;
         startTick = time;
         changed();
+        if (level instanceof ServerLevel server) FoldingMagazinePhysics.animate(server, worldPosition);
     }
 
-    void copyMotion(FoldingMagazineBlockEntity source) {
-        if (dimensions.equals(source.dimensions) && startFrame == source.startFrame && startTick == source.startTick) return;
+    boolean isMoving(long time) {
+        boolean open = getBlockState().getValue(FoldingMagazineBlock.OPEN);
+        return frame(time, 0, open) != (open ? FoldingMagazineGeometry.DURATION : 0);
+    }
+
+    void copyMotion(FoldingMagazineBlockEntity source, int rowHalfSteps) {
+        if (dimensions.equals(source.dimensions) && adjustment.equals(source.adjustment)
+                && startFrame == source.startFrame && startTick == source.startTick && this.rowHalfSteps == rowHalfSteps) return;
         dimensions = source.dimensions;
+        adjustment = source.adjustment;
+        this.rowHalfSteps = rowHalfSteps;
+        updatePlacement();
         startFrame = source.startFrame;
         startTick = source.startTick;
         changed();
+        if (level instanceof ServerLevel server && isMoving(server.getGameTime())) {
+            FoldingMagazinePhysics.animate(server, worldPosition);
+        }
     }
 
     private void changed() {
@@ -105,6 +148,8 @@ public final class FoldingMagazineBlockEntity extends CopycatBlockEntity {
         tag.putInt("Width", dimensions.width());
         tag.putInt("FixedWidthTenths", dimensions.fixedTenths());
         tag.putInt("TextureRotation", textureRotation);
+        tag.put("DrillTransform", adjustment.write());
+        tag.putInt("RowHalfSteps", rowHalfSteps);
         if (launchHeld) tag.putBoolean("LaunchHeld", true);
         if (startTick != Long.MIN_VALUE) {
             tag.putInt("FoldFrame", startFrame);
@@ -118,6 +163,8 @@ public final class FoldingMagazineBlockEntity extends CopycatBlockEntity {
         tag.putInt("Width", dimensions.width());
         tag.putInt("FixedWidthTenths", dimensions.fixedTenths());
         tag.putInt("TextureRotation", textureRotation);
+        tag.put("DrillTransform", adjustment.write());
+        tag.putInt("RowHalfSteps", rowHalfSteps);
     }
 
     @Override
@@ -127,6 +174,9 @@ public final class FoldingMagazineBlockEntity extends CopycatBlockEntity {
                 FoldingMagazineGeometry.MAX_WIDTH) : FoldingMagazineGeometry.DEFAULT_WIDTH;
         dimensions = tag.contains("FixedWidthTenths") ? new Dimensions(width, tag.getInt("FixedWidthTenths")) : Dimensions.uniform(width);
         textureRotation = tag.getInt("TextureRotation") & 3;
+        adjustment = FoldingMagazineAdjustment.read(tag.getCompound("DrillTransform"));
+        rowHalfSteps = tag.getInt("RowHalfSteps");
+        updatePlacement();
         launchHeld = tag.getBoolean("LaunchHeld");
         startFrame = Math.clamp(tag.getInt("FoldFrame"), 0, FoldingMagazineGeometry.DURATION);
         startTick = tag.contains("FoldStart") ? tag.getLong("FoldStart") : Long.MIN_VALUE;
